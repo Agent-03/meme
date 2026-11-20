@@ -1,41 +1,256 @@
-import{createServer}from'node:http';import{readFileSync,writeFileSync,mkdirSync}from'node:fs';import{resolve}from'node:path';import{scoreEvidence,marketActivity}from'./signals.mjs';import{loadTokenMetadata,metadataUriAllowed}from'./metadata.mjs';
-try{for(const line of readFileSync('.env','utf8').split(/\r?\n/)){const m=line.match(/^([A-Z_]+)=(.*)$/);if(m&&!process.env[m[1]])process.env[m[1]]=m[2].trim()}}catch{}
-const demo=process.argv.includes('--demo'),key=process.env.PUMPDEV_API_KEY||'',port=Number(process.env.PORT||8787),limit=Math.min(20,Math.max(0,Number(process.env.MAX_TRACKED_TOKENS||5))),duration=Number(process.env.TRACK_DURATION_SECONDS||22)*1000,budget=Number(process.env.DAILY_TRADE_MESSAGE_BUDGET||1200);
-const items=new Map(),listeners=new Set(),active=new Set();let ws,retry=1000,connected=false,authed=false,launches=0,messageCount=0,notice='',usage={day:new Date().toISOString().slice(0,10),count:0};const usagePath='.data/usage.json';
-try{const u=JSON.parse(readFileSync(usagePath,'utf8'));if(u.day===usage.day&&Number.isSafeInteger(u.count))usage=u}catch{}
-const today=()=>new Date().toISOString().slice(0,10);
-function remaining(){if(usage.day!==today())usage={day:today(),count:0};return Math.max(0,budget-usage.count)}
-function count(){remaining();usage.count++;messageCount++;try{mkdirSync('.data',{recursive:true});writeFileSync(usagePath,JSON.stringify(usage))}catch{}}
-function emit(){for(const res of listeners)try{res.write('data: {}\n\n')}catch{listeners.delete(res)}}
-function safe(s,n=120){return typeof s==='string'?s.slice(0,n):''}
-function create(x){if(typeof x.mint!=='string'||x.mint.length<30||items.has(x.mint))return;let item={mint:x.mint,name:safe(x.name)||'Unnamed',symbol:safe(x.symbol)||'—',launched:Date.now(),description:'',image:null,links:{},metadata:'pending',metadataError:null,metadataSource:null,trades:[],evidence:[],cap:Number.isFinite(x.marketCapSol)?x.marketCapSol:null,uri:safe(x.uri,600),tracking:false};items.set(x.mint,item);launches++;while(items.size>220)items.delete(items.keys().next().value);if(!demo)enqueueMetadata(item);else item.metadata='demo';emit()}
-const pendingMetadata=[];let metadataInflight=0;
+import {createServer} from 'node:http';
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {scoreEvidence} from './signals.mjs';
+import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './market.mjs';
+import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
+
+// Research only: no wallet, transactions or order-execution paths.
+try{
+ for(const line of readFileSync('.env','utf8').split(/\r?\n/)){
+  const m=line.match(/^([A-Z_]+)=(.*)$/);
+  if(m&&!process.env[m[1]])process.env[m[1]]=m[2].trim();
+ }
+}catch{}
+const demo=process.argv.includes('--demo');
+const apiKey=process.env.PUMPDEV_API_KEY||'';
+const port=Number(process.env.PORT||8787);
+const maxSubscriptions=Math.max(0,Math.min(25,Number(process.env.MAX_TRACKED_TOKENS||8)));
+const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
+const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
+const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
+const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
+const resetTimestamp=Date.parse(resetAt);
+const items=new Map(),listeners=new Set(),active=new Set();
+let ws,connected=false,authed=false,retry=1000,launches=0,totalTrades=0,notice='';
+let solUsd=Number(process.env.SOL_USD_PRICE)||null,solUsdTime=solUsd?Date.now():null,solUsdSource=solUsd?'manual':'unavailable';
+let usage={cycleResetAt:resetAt,count:0,startedAt:new Date().toISOString()};
+const usageFile='.data/usage.json';
+try{
+ const u=JSON.parse(readFileSync(usageFile,'utf8'));
+ if(u.cycleResetAt===resetAt&&Number.isSafeInteger(u.count))usage={...usage,...u};
+ else if(u.day&&Number.isSafeInteger(u.count)&&new Date(u.day).getTime()<=Date.now())usage.count=u.count; // migrate old local counter
+}catch{}
+function writeUsage(){
+ try{mkdirSync('.data',{recursive:true});writeFileSync(usageFile,JSON.stringify(usage))}catch{}
+}
+let usageFlush=null;
+function queueUsageWrite(){
+ if(usageFlush)return;
+ usageFlush=setTimeout(()=>{usageFlush=null;writeUsage()},350);
+ usageFlush.unref?.();
+}
+function rollCycle(){
+ if(Number.isFinite(resetTimestamp)&&Date.now()>=Date.parse(usage.cycleResetAt)){
+  // Account reset date comes from the user's PumpDev profile, configured in .env.
+  // Do not infer a different provider cycle based only on local start time.
+  let next=new Date(usage.cycleResetAt);
+  do{next.setUTCMonth(next.getUTCMonth()+1)}while(next.getTime()<=Date.now());
+  usage={cycleResetAt:next.toISOString(),count:0,startedAt:new Date().toISOString()};
+  writeUsage();
+ }
+}
+function available(){
+ rollCycle();
+ return Math.max(0,quota-usage.count-reserve);
+}
+function countTradeMessage(){
+ rollCycle();usage.count++;totalTrades++;queueUsageWrite();
+}
+process.on('SIGINT',()=>{writeUsage();process.exit(0)});
+process.on('SIGTERM',()=>{writeUsage();process.exit(0)});
+const safe=(s,max=140)=>typeof s==='string'?s.slice(0,max):'';
+let emitting=false;
+function emit(){
+ if(emitting)return;
+ emitting=true;
+ setTimeout(()=>{
+  emitting=false;
+  for(const res of listeners)try{res.write('data: {}\n\n')}catch{listeners.delete(res)}
+ },180).unref?.();
+}
+function normalizeMetadataToken(x){
+ const capSol=normalizeMarketCap(x);
+ return {
+  mint:x.mint,name:safe(x.name)||'Unnamed',symbol:safe(x.symbol)||'—',
+  launched:Date.now(),description:'',image:null,links:{},
+  metadata:'pending',metadataError:null,metadataSource:null,uri:safe(x.uri,600),
+  trades:[],evidence:[],capSol,capObserved:capSol===null?null:Date.now(),
+  quoteMint:safe(x.quoteMint,60),tracking:false
+ };
+}
+const metadataQueue=[];let metadataInflight=0;
 function enqueueMetadata(t){
- if(!metadataUriAllowed(t.uri)&&!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t.mint)){t.metadata='unsupported';t.metadataError='Unrecognized metadata URI and invalid mint';return}
- if(pendingMetadata.length>=120){const oldest=pendingMetadata.pop();if(oldest){oldest.metadata='skipped';oldest.metadataError='Too many launches; prioritizing newer tokens'}}
- pendingMetadata.unshift(t);t.metadata='queued';drainMetadata();
+ if(!metadataUriAllowed(t.uri)&&!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(t.mint)){
+  t.metadata='unsupported';t.metadataError='Metadata URI unsupported and no valid mint for fallback';return;
+ }
+ if(metadataQueue.length>=140){
+  const old=metadataQueue.pop();if(old){old.metadata='skipped';old.metadataError='Metadata queue full'}
+ }
+ metadataQueue.unshift(t);t.metadata='queued';drainMetadata();
 }
 function drainMetadata(){
- while(metadataInflight<8&&pendingMetadata.length){
-  const t=pendingMetadata.shift();
+ while(metadataInflight<8&&metadataQueue.length){
+  const t=metadataQueue.shift();
   if(!items.has(t.mint))continue;
   metadataInflight++;t.metadata='loading';
   void loadTokenMetadata(t.uri,{mint:t.mint}).then(m=>{
    if(!items.has(t.mint))return;
-   t.description=m.description||t.description;t.image=m.image||null;t.links=m.links;
-   t.metadata=m.image?'loaded':'partial';t.metadataError=m.image?null:'Image not present in metadata response';t.metadataSource=m.metadataSource;
-  }).catch(err=>{
-   t.metadata='unavailable';t.metadataError=safe(String(err?.message||err),180);
-  }).finally(()=>{metadataInflight--;emit();drainMetadata()});
+   t.description=m.description||t.description;t.image=m.image||null;t.links=m.links||{};
+   t.metadata=m.image?'loaded':'partial';t.metadataError=m.image?null:'No image in resolved metadata';
+   t.metadataSource=m.metadataSource;
+  }).catch(e=>{t.metadata='unavailable';t.metadataError=safe(String(e?.message||e),180)})
+   .finally(()=>{metadataInflight--;emit();drainMetadata()});
  }
 }
-function send(method,keys){if(ws?.readyState===1)ws.send(JSON.stringify(keys?{method,keys}:{method}))}
-function sync(){if(!authed||!connected)return;const want=new Set(remaining()>0?[...items.values()].filter(x=>Date.now()-x.launched<=duration).slice(-limit).map(x=>x.mint):[]);const del=[...active].filter(x=>!want.has(x)),add=[...want].filter(x=>!active.has(x));if(del.length)send('unsubscribeTokenTrade',del);if(add.length)send('subscribeTokenTrade',add);del.forEach(x=>active.delete(x));add.forEach(x=>active.add(x));for(const t of items.values())t.tracking=active.has(t.mint);if(add.length||del.length)emit()}
-function frame(raw){let e;try{e=JSON.parse(typeof raw.data==='string'?raw.data:String(raw.data))}catch{return}if(e.type==='auth'){authed=e.status==='ok';if(!authed)notice='Authentication failed; trade subscriptions disabled';send('subscribeNewToken');sync();emit();return}if(e.type==='error'||e.type==='notice'){notice=safe(e.message||e.code,200);emit();return}if(e.type)return;if(e.txType==='create'){create(e);sync()}else if(e.txType==='buy'||e.txType==='sell'){count();let t=items.get(e.mint);if(t){t.trades.push({side:e.txType,at:Date.now(),wallet:safe(e.traderPublicKey,50)});t.trades=t.trades.filter(x=>Date.now()-x.at<=35000).slice(-130);if(Number.isFinite(e.marketCapSol))t.cap=e.marketCapSol;emit()}if(remaining()===0)sync()}}
-function connect(){connected=false;authed=false;ws=new WebSocket('wss://pumpdev.io/ws');ws.addEventListener('open',()=>{connected=true;retry=1000;if(key)ws.send(JSON.stringify({method:'auth',key}));else send('subscribeNewToken');emit()});ws.addEventListener('message',frame);ws.addEventListener('error',()=>{notice='WebSocket transport issue';emit()});ws.addEventListener('close',()=>{connected=false;authed=false;active.clear();setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit()})}
-if(!demo)connect();else{let i=0;const names=[['Nothing Ever Happens','NEVER'],['Cat In A Suit','CAT'],['Moon Frog','FROG']];function next(){const n=names[i%3],mint=('Demo'+String(i).padStart(4,'0')+'abcdef123456789ABCDEFGHJKLMNPQRSTUVWXYZ').slice(0,44);create({mint,name:n[0],symbol:n[1],marketCapSol:35+i*4});items.get(mint).metadata='demo';items.get(mint).description='Synthetic data, not a real token';i++}next();next();setInterval(next,10000).unref?.()}
-setInterval(()=>{sync();emit()},2500).unref?.();
-function state(){const now=Date.now();return{mode:demo?'DEMO':'LIVE',connected:demo||connected,authed,notice,launches,subscriptions:active.size,trades:messageCount,quota:{used:usage.count,remaining:remaining(),limit:budget},tokens:[...items.values()].reverse().slice(0,120).map(t=>({mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,description:t.description,image:t.image,links:t.links,metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,cap:t.cap,tracking:t.tracking,market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)}))}}
+function create(event){
+ if(!event||typeof event.mint!=='string'||event.mint.length<30||items.has(event.mint))return;
+ const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
+ while(items.size>240){const first=items.keys().next().value;items.delete(first)}
+ if(!demo)enqueueMetadata(t);else t.metadata='demo';
+ emit();
+}
+function send(method,keys){
+ if(ws?.readyState===1)ws.send(JSON.stringify(keys?{method,keys}:{method}));
+}
+function sync(){
+ if(!connected||demo||!authed){return}
+ const want=new Set(available()>0?[...items.values()].filter(t=>Date.now()-t.launched<trackingMs).slice(-maxSubscriptions).map(t=>t.mint):[]);
+ const remove=[...active].filter(m=>!want.has(m)),add=[...want].filter(m=>!active.has(m));
+ if(remove.length)send('unsubscribeTokenTrade',remove);
+ if(add.length)send('subscribeTokenTrade',add);
+ remove.forEach(m=>active.delete(m));add.forEach(m=>active.add(m));
+ for(const t of items.values())t.tracking=active.has(t.mint);
+ if(remove.length||add.length)emit();
+}
+function handleMessage(raw){
+ let e;try{e=JSON.parse(typeof raw.data==='string'?raw.data:String(raw.data))}catch{return}
+ if(e.type==='auth'){
+  authed=e.status==='ok';
+  if(!authed){notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';active.clear()}
+  else notice='';
+  send('subscribeNewToken');sync();emit();return;
+ }
+ if(e.type==='error'||e.type==='notice'){notice=safe(e.message||e.code,220);emit();return}
+ if(e.type)return;
+ if(e.txType==='create'){create(e);sync();return}
+ if(e.txType==='buy'||e.txType==='sell'){
+  // Quota is message-based, not unique-trade-based.
+  countTradeMessage();
+  const t=items.get(e.mint);
+  if(t){
+   const now=Date.now(),trade=normalizeTrade(e,now);
+   if(trade){
+    appendTrade(t.trades,trade,now);
+    if(trade.capSol!==null){t.capSol=trade.capSol;t.capObserved=now}
+   }
+   emit();
+  }
+  if(available()<=0)sync();
+ }
+}
+function connect(){
+ connected=false;authed=false;
+ ws=new WebSocket('wss://pumpdev.io/ws');
+ ws.addEventListener('open',()=>{
+  connected=true;retry=1000;notice='';
+  if(apiKey)ws.send(JSON.stringify({method:'auth',key:apiKey}));
+  else{send('subscribeNewToken');notice='Keyless mode: live launches available; 50k free-key quota requires authentication.'}
+  emit();
+ });
+ ws.addEventListener('message',handleMessage);
+ ws.addEventListener('error',()=>{notice='PumpDev WebSocket transport issue';emit()});
+ ws.addEventListener('close',()=>{
+  connected=false;authed=false;active.clear();for(const t of items.values())t.tracking=false;
+  setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
+ });
+}
+async function refreshSolPrice(){
+ if(process.env.SOL_USD_PRICE)return;
+ try{
+  const r=await fetch('https://api.coinbase.com/v2/prices/SOL-USD/spot',{
+   headers:{accept:'application/json'},signal:AbortSignal.timeout(5000),redirect:'error'});
+  if(!r.ok)throw Error('spot unavailable');
+  const body=await r.json(),price=Number(body?.data?.amount);
+  if(!Number.isFinite(price)||price<=0)throw Error('bad price');
+  solUsd=price;solUsdTime=Date.now();solUsdSource='Coinbase SOL-USD spot';
+ }catch{if(solUsdTime&&Date.now()-solUsdTime>300000){solUsd=null;solUsdSource='unavailable'}}
+ emit();
+}
+if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.()}
+else{
+ solUsd=150;solUsdTime=Date.now();solUsdSource='synthetic demo';
+ const names=[['Nothing Ever Happens','NEVER'],['Cat In A Suit','CAT'],['Moon Frog','FROG'],['Neon Trader','NEON']];
+ let i=0;
+ function next(){
+  const [name,symbol]=names[i%names.length];
+  const mint=('Demo'+String(i).padStart(6,'0')+'abcdef123456789ABCDEFGHJKLMNPQRSTUVWXYZ').slice(0,44);
+  create({mint,name,symbol,marketCapSol:25+Math.random()*14});
+  const t=items.get(mint);t.description='Synthetic demo token, not on-chain';i++;
+ }
+ next();next();next();setInterval(next,14000).unref?.();
+ setInterval(()=>{
+  const newest=[...items.values()].slice(-5);
+  for(const t of newest){
+   const now=Date.now(),side=Math.random()>.43?'buy':'sell';
+   const x={at:now,side,wallet:'DemoWallet'+Math.floor(Math.random()*30),sol:Math.random()*.4,
+    capSol:Math.max(3,(t.capSol||28)+(Math.random()-.47)*1.2)};
+   appendTrade(t.trades,x,now);t.capSol=x.capSol;t.capObserved=now;
+  }
+  emit();
+ },270).unref?.();
+}
+setInterval(()=>{sync();emit()},1000).unref?.();
+function state(){
+ const now=Date.now();
+ return {
+  mode:demo?'DEMO':'LIVE',connected:demo||connected,authed:demo||authed,notice,launches,
+  subscriptions:demo?Math.min(5,items.size):active.size,trades:totalTrades,
+  quota:{
+   tier:'FREE',limit:quota,localUsed:usage.count,localRemaining:Math.max(0,quota-usage.count),
+   available:available(),reserve,resetAt:usage.cycleResetAt,
+   source:'local estimate; PumpDev dashboard is authoritative',
+   note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
+  },
+  price:{solUsd,at:solUsdTime,source:solUsdSource},
+  tokens:[...items.values()].reverse().slice(0,120).map(t=>({
+   mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
+   description:t.description,image:t.image,links:t.links,
+   metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
+   cap:t.capSol,capSol:t.capSol,capUsd:t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
+   capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
+   market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
+  }))
+ };
+}
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
-createServer(async(req,res)=>{const u=new URL(req.url,'http://localhost');if(req.method==='GET'&&u.pathname==='/'){res.writeHead(200,{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store'});return res.end(readFileSync(new URL('./public/index.html',import.meta.url)))}if(req.method==='GET'&&(u.pathname==='/app.css'||u.pathname==='/app.js')){const file=u.pathname==='/app.css'?'app.css':'app.js';res.writeHead(200,{'Content-Type':file.endsWith('.css')?'text/css; charset=utf-8':'text/javascript; charset=utf-8','Cache-Control':'no-cache','X-Content-Type-Options':'nosniff'});return res.end(readFileSync(new URL('./public/'+file,import.meta.url)))}
-if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());if(req.method==='GET'&&u.pathname==='/api/health')return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected});if(req.method==='GET'&&u.pathname==='/api/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.write('data: {}\n\n');listeners.add(res);req.on('close',()=>listeners.delete(res));return}if(req.method==='POST'&&u.pathname==='/api/evidence'){let b='';for await(const c of req){b+=c;if(b.length>12000)return reply(res,413,{error:'Too large'})}try{let x=JSON.parse(b),t=items.get(x.mint),e=x.event;if(!t)return reply(res,404,{error:'Unknown mint'});let at=Date.parse(e.observedAt);if(!['x','telegram','other'].includes(e.source)||e.verified!==true||e.independent!==true||!/^https:\/\//.test(e.url)||!Number.isFinite(at)||at>Date.now()||Date.now()-at>3600000)return reply(res,400,{error:'Requires independently verified and recent source'});t.evidence.push({id:safe(e.id,130),source:e.source,verified:true,independent:true,url:safe(e.url,500),observedAt:at,engagement:Number(e.engagement)||0});t.evidence=t.evidence.slice(-80);emit();return reply(res,201,{ok:true})}catch{return reply(res,400,{error:'Invalid JSON'})}}reply(res,404,{error:'Not found'})}).listen(port,'127.0.0.1',()=>console.log('MEME Radar running at http://127.0.0.1:'+port));
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css']]);
+const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
+createServer(async(req,res)=>{
+ const u=new URL(req.url,'http://localhost');
+ if(req.method==='GET'&&assets.has(u.pathname)){
+  const f=assets.get(u.pathname),type=f.endsWith('.js')?'text/javascript':f.endsWith('.css')?'text/css':'text/html';
+  res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'});
+  return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
+ }
+ if(req.method==='GET'&&u.pathname==='/api/health')return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected});
+ if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
+ if(req.method==='GET'&&u.pathname==='/api/events'){
+  res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
+  res.write('data: {}\n\n');listeners.add(res);req.on('close',()=>listeners.delete(res));return;
+ }
+ if(req.method==='POST'&&u.pathname==='/api/evidence'){
+  let b='';for await(const c of req){b+=c;if(b.length>12000)return reply(res,413,{error:'Too large'})}
+  try{
+   const x=JSON.parse(b),t=items.get(x.mint),e=x.event;
+   if(!t)return reply(res,404,{error:'Unknown mint'});
+   const at=Date.parse(e.observedAt);
+   if(!['x','telegram','other'].includes(e.source)||e.verified!==true||e.independent!==true||
+    !/^https:\/\//.test(e.url)||!Number.isFinite(at)||at>Date.now()||Date.now()-at>3600000)
+    return reply(res,400,{error:'Requires independently verified recent source'});
+   t.evidence.push({id:safe(e.id,130),source:e.source,verified:true,independent:true,
+    url:safe(e.url,500),observedAt:at,engagement:Number(e.engagement)||0});
+   t.evidence=t.evidence.slice(-80);emit();return reply(res,201,{ok:true});
+  }catch{return reply(res,400,{error:'Invalid JSON'})}
+ }
+ reply(res,404,{error:'Not found'});
+}).listen(port,'127.0.0.1',()=>console.log('MEME Radar research engine http://127.0.0.1:'+port));
