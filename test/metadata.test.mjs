@@ -26,7 +26,7 @@ test('fetches metadata JSON without an API key',async()=>{
  let calls=0;
  const fetcher=async(url,opts)=>{
    calls++;
-   assert.equal(opts.redirect,'error');
+   assert.equal(opts.redirect,'manual');
    assert.equal(url,'https://ipfs.io/ipfs/bafytest/metadata.json');
    return {ok:true,headers:{get:()=>null},text:async()=>JSON.stringify({
     image:'https://ipfs.io/ipfs/bafytest/image.jpg',description:'test'
