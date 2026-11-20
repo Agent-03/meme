@@ -1,82 +1,118 @@
-// Token metadata is public JSON linked by the PumpDev launch event's "uri".
-// No PumpDev authentication or trading wallet is required.
-const metadataHosts = new Set([
-  'ipfs.io', 'ipfs.pump.fun', 'cf-ipfs.com', 'gateway.pinata.cloud',
-  'pump.mypinata.cloud', 'cloudflare-ipfs.com', 'ipfs.filebase.io',
-  'nftstorage.link', 'arweave.net', 'gateway.irys.xyz',
-  'pumpdev.io', 'pump.fun'
+// Read-only public token metadata resolver. Never fetch arbitrary URLs from user-supplied JSON.
+const metadataHosts=new Set([
+  'ipfs.io','ipfs.pump.fun','pump.mypinata.cloud','gateway.pinata.cloud',
+  'cf-ipfs.com','cloudflare-ipfs.com','ipfs.filebase.io','nftstorage.link',
+  'arweave.net','gateway.irys.xyz','pumpdev.io','pump.fun',
+  'metadata.pump.fun','ipfs.pumpdev.io'
 ]);
-function safeHttps(value, { metadata = false } = {}) {
-  if (typeof value !== 'string' || value.length > 1200) return null;
-  const raw = value.trim();
-  const normalized = raw.startsWith('ipfs://')
-    ? 'https://ipfs.io/ipfs/' + raw.slice(7).replace(/^ipfs\//, '')
-    : raw.startsWith('ar://')
-      ? 'https://arweave.net/' + raw.slice(5)
-      : raw;
-  try {
-    const url = new URL(normalized);
-    const host = url.hostname.toLowerCase();
-    if (url.protocol !== 'https:' || url.username || url.password || url.port) return null;
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
-        host.endsWith('.internal') || /^\d+\.\d+\.\d+\.\d+$/.test(host) ||
-        host.startsWith('[')) return null;
-    if (metadata && !metadataHosts.has(host)) return null; // Avoid server-side requests to arbitrary URLs.
-    return url.href;
-  } catch { return null; }
+const clean=(v,max=900)=>typeof v==='string'?v.trim().slice(0,max):'';
+const isLocalHost=(h)=>h==='localhost'||h.endsWith('.localhost')||h.endsWith('.local')||
+  h.endsWith('.internal')||h.startsWith('[')||/^[0-9.]+$/.test(h);
+const ipfsGateways=['https://ipfs.io/ipfs/','https://pump.mypinata.cloud/ipfs/','https://gateway.pinata.cloud/ipfs/'];
+function resolveURL(value,{metadata=false}={}){
+  if(typeof value!=='string'||!value.trim()||value.length>1600)return null;
+  let s=value.trim();
+  if(s.startsWith('ipfs://'))s=ipfsGateways[0]+s.slice(7).replace(/^ipfs\//,'');
+  else if(s.startsWith('ar://'))s='https://arweave.net/'+s.slice(5);
+  else if(s.startsWith('/ipfs/'))s='https://ipfs.io'+s;
+  try{
+    const u=new URL(s);
+    if(u.protocol!=='https:'||u.port||u.username||u.password||isLocalHost(u.hostname))return null;
+    if(metadata&&!metadataHosts.has(u.hostname.toLowerCase()))return null;
+    return u.href;
+  }catch{return null}
 }
-function candidates(uri) {
-  const primary = safeHttps(uri, {metadata:true});
-  if (!primary) return [];
-  const result = [primary];
-  const match = new URL(primary).pathname.match(/\/ipfs\/([^?#]+)/);
-  if (match) for (const host of ['ipfs.io', 'gateway.pinata.cloud', 'ipfs.pump.fun']) {
-    const fallback = 'https://' + host + '/ipfs/' + match[1];
-    if (!result.includes(fallback)) result.push(fallback);
+function uris(uri){
+ const u=resolveURL(uri,{metadata:true});if(!u)return[];
+ const a=[u];let parsed=new URL(u);
+ const p=parsed.pathname.match(/^\/ipfs\/(.+)$/i);
+ if(p)for(const base of ipfsGateways){
+  const v=base+p[1]+parsed.search;
+  if(!a.includes(v))a.push(v);
+ }
+ return a.slice(0,4);
+}
+export function metadataUriAllowed(uri){return uris(uri).length>0}
+export function imageUrl(value){return resolveURL(value)}
+export function imageProxyAllowed(value){
+ const u=resolveURL(value);return !!u&&metadataHosts.has(new URL(u).hostname.toLowerCase());
+}
+export function parseTokenMetadata(obj){
+ if(!obj||typeof obj!=='object'||Array.isArray(obj))throw Error('Invalid token metadata JSON');
+ const nested=obj.socials&&typeof obj.socials==='object'?obj.socials:{};
+ const links={};
+ for(const[k,v]of Object.entries({
+  x:obj.twitter||obj.x||nested.twitter||nested.x,
+  telegram:obj.telegram||nested.telegram,
+  website:obj.website||nested.website
+ })){
+  const url=resolveURL(v);if(url)links[k]=url.slice(0,500);
+ }
+ return {
+  name:clean(obj.name,90),symbol:clean(obj.symbol,35),
+  image:resolveURL(obj.image||obj.image_uri||obj.imageUri||obj.imageUrl||obj.image_url||obj.logoURI||obj.logo),
+  description:clean(obj.description,1200),
+  links
+ };
+}
+async function getJson(initialUrl,{fetcher,timeoutMs,api=false}){
+ let url=initialUrl;
+ for(let i=0;i<3;i++){
+  const ctl=new AbortController();
+  const t=setTimeout(()=>ctl.abort(),timeoutMs);t.unref?.();
+  let res;
+  try{res=await fetcher(url,{redirect:'manual',signal:ctl.signal,headers:{accept:'application/json'}})}
+  finally{clearTimeout(t)}
+  if([301,302,303,307,308].includes(res.status)){
+   const next=res.headers.get('location');const target=next?new URL(next,url).href:null;
+   // Official Pump.fun endpoint is fixed; allow its own redirects only onto approved hosts.
+   if(!target||(!api&&!resolveURL(target,{metadata:true}))||
+     (api&&(!resolveURL(target)||!(['frontend-api-v3.pump.fun','pump.fun'].includes(new URL(target).hostname)))))throw Error('Redirect blocked');
+   url=target;continue;
   }
-  return result.slice(0, 3);
+  if(!res.ok)throw Error('HTTP '+res.status);
+  const len=Number(res.headers.get('content-length')||0);
+  if(len>130000)throw Error('Metadata response too large');
+  const raw=await res.text();
+  if(raw.length>130000)throw Error('Metadata response too large');
+  return JSON.parse(raw);
+ }
+ throw Error('Too many metadata redirects');
 }
-const str = (v,max) => typeof v === 'string' ? v.slice(0,max) : '';
-export function parseTokenMetadata(obj) {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) throw Error('Invalid JSON object');
-  const links = {};
-  const social = obj.socials && typeof obj.socials === 'object' ? obj.socials : {};
-  for (const [label, field] of Object.entries({
-    x: obj.twitter || obj.x || social.twitter || social.x,
-    telegram: obj.telegram || social.telegram,
-    website: obj.website || social.website
-  })) {
-    const value = safeHttps(field);
-    if (value) links[label] = value.slice(0,500);
+const VALID_MINT=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+async function fromOfficial(mint,{fetcher,timeoutMs}){
+ if(!VALID_MINT.test(mint||''))throw Error('Invalid mint for official fallback');
+ const url='https://frontend-api-v3.pump.fun/coins-v2/'+mint;
+ const data=await getJson(url,{fetcher,timeoutMs,api:true});
+ return {...parseTokenMetadata(data),metadataSource:'pump.fun coins-v2'};
+}
+export async function loadTokenMetadata(uri,{mint='',fetcher=fetch,timeoutMs=6000}={}){
+ const options={fetcher,timeoutMs};
+ let result=null;let err='URI not supported';
+ const candidates=uris(uri);
+ for(const url of candidates){
+  try{
+   const data=await getJson(url,options);
+   result={...parseTokenMetadata(data),metadataSource:url};
+   break;
+  }catch(e){err=clean(String(e?.message||e),140)}
+ }
+ // If metadata lacks an image, or cannot be retrieved, use Pump.fun's coin endpoint
+ // as an independent fallback. The endpoint is public and must be requested server-side.
+ if((!result||!result.image)&&VALID_MINT.test(mint)){
+  try{
+   const official=await fromOfficial(mint,options);
+   result=result?{
+    ...result,
+    image:result.image||official.image,
+    description:result.description||official.description,
+    links:{...official.links,...result.links},
+    metadataSource:result.image?result.metadataSource:result.metadataSource+' + pump.fun'
+   }:official;
+  }catch(e){
+   if(!result)err+='; fallback: '+clean(String(e?.message||e),120);
   }
-  const image = safeHttps(obj.image || obj.image_uri || obj.imageUrl || obj.image_url);
-  return {
-    name: str(obj.name,80),
-    symbol: str(obj.symbol,32),
-    description: str(obj.description,900),
-    image: image || null,
-    links
-  };
+ }
+ if(!result)throw Error(err);
+ return result;
 }
-export async function loadTokenMetadata(uri, {fetcher = fetch, timeoutMs = 6500} = {}) {
-  const urls = candidates(uri);
-  if (!urls.length) throw Error('unsupported metadata URI host or scheme');
-  let lastError = 'unknown error';
-  for (const url of urls) {
-    try {
-      const response = await fetcher(url, {
-        signal: AbortSignal.timeout(timeoutMs),
-        redirect: 'error',
-        headers: {Accept:'application/json'}
-      });
-      if (!response.ok) throw Error('HTTP ' + response.status);
-      const length = Number(response.headers?.get?.('content-length') || 0);
-      if (length > 100000) throw Error('metadata too large');
-      const raw = await response.text();
-      if (raw.length > 100000) throw Error('metadata too large');
-      return {...parseTokenMetadata(JSON.parse(raw)), metadataSource: url};
-    } catch (error) { lastError = String(error?.message || error).slice(0,120); }
-  }
-  throw Error('metadata request failed: ' + lastError);
-}
-export const metadataUriAllowed = uri => candidates(uri).length > 0;
