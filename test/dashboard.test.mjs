@@ -46,5 +46,8 @@ test('browser frontend parses as JavaScript',()=>{
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  assert.doesNotThrow(()=>new Function(js));
  assert.ok(js.includes('function avatar('));
- assert.ok(js.includes("document.createElement('img')"));
+ assert.ok(js.includes("function imageUrls("));
+ assert.ok(js.includes("img.src=urls[0]"));
+ assert.ok(html.includes('id="windowButtons"'));
+ assert.ok(html.includes('id="remaining"'));
 });
