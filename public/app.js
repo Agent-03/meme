@@ -2,7 +2,7 @@
 const $=id=>document.getElementById(id);
 const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n};
 const asText=v=>v===null||v===undefined||v===''?'—':String(v);
-const fmtNumber=v=>Number.isFinite(Number(v))?new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(Number(v)):'—';
+const fmtNumber=v=>v===null||v===undefined||v===''||!Number.isFinite(Number(v))?'—':new Intl.NumberFormat('en-US',{maximumFractionDigits:2}).format(Number(v));
 const fmtAge=v=>{const seconds=Math.max(0,Math.floor((Date.now()-Number(v))/1000));return seconds<60?seconds+'s':seconds<3600?Math.floor(seconds/60)+'m':Math.floor(seconds/3600)+'h'};
 const validUrl=value=>{try{const u=new URL(value);return u.protocol==='https:'?u.href:null}catch{return null}};
 const statusText={pending:'PENDING',queued:'QUEUED',loading:'LOADING',loaded:'LOADED',partial:'PARTIAL',unavailable:'FAILED',unsupported:'UNSUPPORTED',skipped:'SKIPPED',missing:'MISSING',demo:'DEMO'};
