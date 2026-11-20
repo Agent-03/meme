@@ -43,6 +43,7 @@ test('dashboard HTML terminates correctly and loads separate frontend assets',()
 });
 
 test('browser frontend parses as JavaScript',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  assert.doesNotThrow(()=>new Function(js));
  assert.ok(js.includes('function avatar('));
