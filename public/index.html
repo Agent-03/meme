@@ -5,8 +5,46 @@
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','&apos;':'&#39;'}[c]));let state={tokens:[]},selected=null,query='';function age(n){let s=Math.max(0,Math.floor((Date.now()-n)/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'}
 function tokenIcon(t){try{const u=new URL(t.image);if(u.protocol==='https:')return '<img class="token-icon" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="'+esc(u.href)+'" alt="" onerror="this.style.display=\'none\'">'}catch{}return '<div class="token-icon empty" aria-hidden="true">'+esc((t.symbol||'?').slice(0,1).toUpperCase())+'</div>'}
 function link(title,url){try{let u=new URL(url);if(u.protocol!=='https:')return '';return '<a href="'+esc(u.href)+'" target="_blank" rel="noopener noreferrer">'+esc(title)+' ↗</a>'}catch{return ''}}
-function draw(){const a=state.tokens||[];$('mode').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':'RESEARCH ONLY';$('connection').textContent=state.connected?'CONNECTED':'RECONNECTING';$('launches').textContent=state.launches||0;$('tracked').textContent=state.subscriptions||0;$('watches').textContent=a.filter(x=>x.social.classification==='SOCIAL_WATCH').length;$('budget').textContent=state.quota?.remaining??'—';$('note').textContent=a.length+' recent launches · '+(state.trades||0)+' trade messages';$('notice').textContent=state.notice||(!state.authed&&state.mode!=='DEMO'?'Trade sampling requires a valid PumpDev key.':'');
-const filtered=a.filter(x=>(x.name+' '+x.symbol+' '+x.mint).toLowerCase().includes(query));$('blank').style.display=filtered.length?'none':'block';$('rows').innerHTML=filtered.map(x=>'<tr data-mint="'+esc(x.mint)+'"><td><div class="token-cell">'+tokenIcon(x)+'<div><div class="strong">'+esc(x.name)+'</div><div class="ticker"><td class="score">'+(x.social.count?x.social.score+'/100':'—')+'</td><td>'+ (x.social.count?x.social.confidence+'%':'No evidence')+'</td><td>'+(x.market.momentum??'—')+'</td><td><span class="tag '+(x.tracking?'active':'')+'">'+(x.tracking?'LIVE':'PASSIVE')+'</span></td></tr>').join('');document.querySelectorAll('tr[data-mint]').forEach(el=>el.onclick=()=>{selected=el.dataset.mint;draw()});const t=a.find(x=>x.mint===selected);if(!t)return;$('detail').innerHTML='<div class="detail-hero">'+tokenIcon(t)+'<div><h2>'+esc(t.name)+'</h2><p>+[['Social signal',t.social.classification],['Verified score',t.social.count?t.social.score+'/100':'Unavailable'],['Confidence',t.social.confidence+'%'],['Recent buys',t.market.buys],['Recent sells',t.market.sells],['Distinct buyers',t.market.buyers],['Market cap SOL',t.cap??'Unknown'],['Metadata',t.metadata]].map(([k,v])=>'<div class="kv"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'<p>'+esc(t.description||'No description available')+'</p>'+(t.metadataError?'<div class="meta-error">Metadata: '+esc(t.metadataError)+'</div>':'')+(t.metadataSource?'<div class="links">'+link('Metadata source',t.metadataSource)+'</div>':'')+'<small>CREATOR LINKS — NOT VERIFIED</small><div class="links">'+Object.entries(t.links||{}).map(([k,v])=>link(k,v)).join('')+'</div><p>Independent social sources: '+t.social.count+'</p><div class="links">'+t.social.evidence.map(e=>link(e.source,e.url)).join('')+'</div><div class="links">'+link('Pump.fun','https://pump.fun/coin/'+encodeURIComponent(t.mint))+'</div>'}
+function draw(){
+ const a=state.tokens||[];
+ $('mode').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':'RESEARCH ONLY';
+ $('connection').textContent=state.connected?'CONNECTED':'RECONNECTING';
+ $('launches').textContent=state.launches||0;
+ $('tracked').textContent=state.subscriptions||0;
+ $('watches').textContent=a.filter(x=>x.social?.classification==='SOCIAL_WATCH').length;
+ $('budget').textContent=state.quota?.remaining??'—';
+ $('note').textContent=a.length+' recent launches · '+(state.trades||0)+' trade messages';
+ $('notice').textContent=state.notice||(!state.authed&&state.mode!=='DEMO'?'Trade sampling requires a valid PumpDev key.':'');
+ const filtered=a.filter(x=>(x.name+' '+x.symbol+' '+x.mint).toLowerCase().includes(query));
+ $('blank').style.display=filtered.length?'none':'block';
+ $('rows').innerHTML=filtered.map(x=>{
+  const social=x.social||{count:0},market=x.market||{};
+  return '<tr data-mint="'+esc(x.mint)+'"><td><div class="token-cell">'+tokenIcon(x)+
+  '<div><div class="strong">'+esc(x.name)+'</div><div class="ticker">$'+esc(x.symbol)+' · '+esc(x.mint.slice(0,6))+
+  '…</div><span class="meta-status '+esc(x.metadata)+'">'+esc(x.metadata||'pending')+'</span></div></div></td>'+
+  '<td>'+age(x.launched)+'</td><td class="score">'+(social.count?social.score+'/100':'—')+
+  '</td><td>'+(social.count?social.confidence+'%':'No evidence')+'</td>'+
+  '<td>'+(market.momentum??'—')+'</td><td><span class="tag '+(x.tracking?'active':'')+'">'+
+  (x.tracking?'LIVE':'PASSIVE')+'</span></td></tr>';
+ }).join('');
+ document.querySelectorAll('tr[data-mint]').forEach(el=>el.onclick=()=>{selected=el.dataset.mint;draw()});
+ const t=a.find(x=>x.mint===selected);
+ if(!t)return;
+ const social=t.social||{count:0,confidence:0,evidence:[],classification:'NO_VERIFIED_SOCIAL'},market=t.market||{};
+ const kv=[['Social signal',social.classification],['Verified score',social.count?social.score+'/100':'Unavailable'],
+  ['Confidence',social.confidence+'%'],['Recent buys',market.buys??0],['Recent sells',market.sells??0],
+  ['Distinct buyers',market.buyers??0],['Market cap SOL',t.cap??'Unknown'],['Metadata',t.metadata]]
+  .map(([k,v])=>'<div class="kv"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('');
+ $('detail').innerHTML='<div class="detail-hero">'+tokenIcon(t)+'<div><h2>'+esc(t.name)+
+  '</h2><p>$'+esc(t.symbol)+' · '+esc(t.mint)+'</p></div></div>'+kv+
+  '<p>'+esc(t.description||'No description available')+'</p>'+
+  (t.metadataError?'<div class="meta-error">Metadata: '+esc(t.metadataError)+'</div>':'')+
+  (t.metadataSource?'<div class="links">'+link('Metadata source',t.metadataSource)+'</div>':'')+
+  '<small>CREATOR LINKS — NOT VERIFIED</small><div class="links">'+Object.entries(t.links||{}).map(([k,v])=>link(k,v)).join('')+
+  '</div><p>Independent social sources: '+social.count+'</p><div class="links">'+
+  (social.evidence||[]).map(e=>link(e.source,e.url)).join('')+'</div><div class="links">'+
+  link('Pump.fun','https://pump.fun/coin/'+encodeURIComponent(t.mint))+'</div>';
+}
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});state=await r.json();draw()}catch{$('connection').textContent='SERVER OFFLINE'}}$('search').oninput=e=>{query=e.target.value.toLowerCase();draw()};const stream=new EventSource('/api/events');stream.onmessage=refresh;setInterval(refresh,3500);refresh();
 </script></body></html>+esc(x.symbol)+' · '+esc(x.mint.slice(0,6))+'…</div><div class="meta-status '+esc(x.metadata)+'">'+esc(x.metadata||'pending')+'</div></div></div></td><td>'+age(x.launched)+'</td><td class="score">'+(x.social.count?x.social.score+'/100':'—')+'</td><td>'+ (x.social.count?x.social.confidence+'%':'No evidence')+'</td><td>'+(x.market.momentum??'—')+'</td><td><span class="tag '+(x.tracking?'active':'')+'">'+(x.tracking?'LIVE':'PASSIVE')+'</span></td></tr>').join('');document.querySelectorAll('tr[data-mint]').forEach(el=>el.onclick=()=>{selected=el.dataset.mint;draw()});const t=a.find(x=>x.mint===selected);if(!t)return;$('detail').innerHTML='<h2>'+esc(t.name)+'</h2><p>$'+esc(t.symbol)+' · '+esc(t.mint)+'</p>'+[['Social signal',t.social.classification],['Verified score',t.social.count?t.social.score+'/100':'Unavailable'],['Confidence',t.social.confidence+'%'],['Recent buys',t.market.buys],['Recent sells',t.market.sells],['Distinct buyers',t.market.buyers],['Market cap SOL',t.cap??'Unknown'],['Metadata',t.metadata]].map(([k,v])=>'<div class="kv"><span>'+esc(k)+'</span><b>'+esc(v)+'</b></div>').join('')+'<p>'+esc(t.description||'No description')+'</p><small>CREATOR LINKS — NOT VERIFIED</small><div class="links">'+Object.entries(t.links||{}).map(([k,v])=>link(k,v)).join('')+'</div><p>Independent social sources: '+t.social.count+'</p><div class="links">'+t.social.evidence.map(e=>link(e.source,e.url)).join('')+'</div><div class="links">'+link('Pump.fun','https://pump.fun/coin/'+encodeURIComponent(t.mint))+'</div>'}
 async function refresh(){try{const r=await fetch('/api/state',{cache:'no-store'});state=await r.json();draw()}catch{$('connection').textContent='SERVER OFFLINE'}}$('search').oninput=e=>{query=e.target.value.toLowerCase();draw()};const stream=new EventSource('/api/events');stream.onmessage=refresh;setInterval(refresh,3500);refresh();
