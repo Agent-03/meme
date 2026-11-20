@@ -14,6 +14,27 @@ npm.cmd start
 
 Open **http://127.0.0.1:8787/**. Set `PUMPDEV_API_KEY` in your local `.env` to enable quota-aware trade sampling. Never commit or paste that secret into GitHub. Without a key, launch detection remains available. Run `npm.cmd run demo` to see synthetic tokens, or `npm.cmd test` to run unit tests. No npm packages need installing.
 
+## Images, metadata and API key
+
+Token launches include a public `uri` pointing at metadata JSON. This dashboard now fetches supported HTTPS/IPFS/Arweave gateway metadata and shows token images, descriptions, creator-supplied X/Telegram/website links, and metadata load status. A creator-supplied social URL is **not** independent evidence of a real social signal.
+
+**No key is needed to load token metadata or see new launches.** A PumpDev key only enables the higher authenticated trade-stream allowance. Never commit `.env` or paste an authenticated WebSocket URL into chat, tickets or logs. If a key was exposed, regenerate it in PumpDev and replace it locally.
+
+Use `PUMPDEV_API_KEY=YOUR_NEW_RAW_KEY` in `.env` (not the complete `wss://...` URL). The server authenticates using a WebSocket `auth` message rather than embedding the key in a URL.
+
+Metadata hosts are intentionally allowlisted to avoid unsafe server-side requests. A token with a missing, unsupported, malformed or unreachable metadata URI will display a visible status and error instead of a misleading blank image. Not all tokens provide valid images.
+
+### Update a local checkout (Windows)
+
+```powershell
+# In the existing meme folder
+git pull origin main
+npm.cmd test
+npm.cmd start
+```
+
+Stop the old server first with Ctrl+C before restarting. Open http://127.0.0.1:8787/ and select a *new* launch. For tokens launched before restarting, the in-memory feed may need a new launch to appear with enriched metadata.
+
 ## Capabilities
 
 - Automatic token detection via `subscribeNewToken`; retry on WebSocket disconnect.
