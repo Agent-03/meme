@@ -197,9 +197,19 @@ function updateCard(ref,t,lane){
    paper.status==='OPEN'?'SIM OPEN'+(paper.remainingFraction<.999?' · PARTIAL TP':''):
    paper.status==='CLOSED'?'SIM CLOSED':
    paper.status==='CANCELLED'?'SIM CANCELLED':'SIM UNRESOLVED';
+  const exitInfo=paper.status==='CLOSED'?
+   ' · EXIT '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—')+
+   ' ('+(paper.lastExitReason||'UNKNOWN').replaceAll('_',' ')+')':'';
+  const markInfo=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
+   Number.isFinite(t.capUsd)?
+   ' · NOW '+usd(t.capUsd):'';
+  const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
+   ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
+   '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
   ref.paperLine.textContent='PAPER ONLY · '+label+
-   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+
-   (paper.status==='OPEN'||paper.status==='CLOSED'?' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'');
+   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+
+   (paper.status==='OPEN'||paper.status==='CLOSED'?
+    ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
   ref.paperLine.dataset.status=paper.status;
   ref.paperLine.dataset.positive=pnl>=0?'yes':'no';
  }
@@ -380,13 +390,24 @@ function updateInspector(t){
  o.paperPanel.dataset.status=paper?.status||'NONE';
  o.paperHeading.textContent=paper?'PAPER '+paper.status:'NO PAPER POSITION YET';
  o.paperDescription.textContent=paper?.reason||
-  'The scanner waits for qualified live 3-second SOL buying, then uses the NEXT observed trade as its simulated entry proxy.';
+  'The scanner waits for ~3 seconds of sustained, qualifying real trade flow before a next-trade paper entry proxy. No real orders.';
  if(paper){
-  o.paperDetails.textContent='SIGNAL '+(paper.entrySignalFdvUsd?usd(paper.entrySignalFdvUsd):'—')+
+  const confirmedTime=paper.signalAt&&paper.status==='PENDING_ENTRY'?
+   ' · TIMED CONFIRM '+num(Math.min(paper.confirmationMs||3000,
+    Math.max(0,Date.now()-paper.signalAt))/1000,1)+'/'+
+    num((paper.confirmationMs||3000)/1000,1)+'S':'';
+  const lastExit=paper.lastExitReason?
+   ' · LAST EXIT '+paper.lastExitReason.replaceAll('_',' ')+
+   ' @ '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—'):'';
+  const postExit=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
+   Number.isFinite(t.capUsd)?
+   ' · CURRENT OBSERVED FDV '+usd(t.capUsd)+
+   ' ('+num(100*(t.capUsd/paper.lastExitObservedFdvUsd-1),1)+'% AFTER SIM EXIT)':'';
+  o.paperDetails.textContent='SIGNAL '+(paper.entrySignalFdvUsd?usd(paper.entrySignalFdvUsd):'—')+confirmedTime+
    ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
    ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
    ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
-   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+
+   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+postExit+
    ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
     usd(paper.realizedProxyPnlUsd??0)+
    (paper.unrealizedProxyPnlUsd!=null?
