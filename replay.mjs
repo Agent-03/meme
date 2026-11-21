@@ -163,7 +163,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
      number(e.capSol)!==null&&number(e.solUsd)!==null?e.capSol*e.solUsd:null,
     coverage:e.coverage||null
    })),
-   caveat:'Journal records only signal transitions observed by this running collector; no future-profit guarantee.'
+   caveat:'Journal records only signal transitions observed by this running collector. No future-profit guarantee.'
   },
   candles:{intervalMs:candleMs,rows:chosen,totalBars:candles.length,truncated:candles.length>maxCandles},
   integrity:{journalEvents:unique.length,
