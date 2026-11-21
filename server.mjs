@@ -8,6 +8,7 @@ import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
+import {buildStrategyLab} from './strategy-lab.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
@@ -1505,6 +1506,10 @@ function state(){
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   firstRunner:summarizeFirstRunner(firstRunnerPositions,firstAlertPositions,firstRunnerRules.enabled),
+  strategyLab:buildStrategyLab({
+   primary:paperPositions,shadow:shadowPositions,firstAlert:firstAlertPositions,
+   runnerHold:runnerHoldPositions,firstRunner:firstRunnerPositions
+  }),
   tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,

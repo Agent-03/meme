@@ -4,6 +4,7 @@ import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {isValidMint} from './journal.mjs';
+import {auditReplayStrategies} from './replay-audit.mjs';
 import {summarizeExecution} from './execution.mjs';
 
 const number=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
@@ -346,6 +347,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    caveat:'Journal records only signal transitions observed by this running collector. No future-profit guarantee.'
   },
   candles:{intervalMs:candleMs,rows:chosen,totalBars:candles.length,truncated:candles.length>maxCandles},
+  strategyValidation:auditReplayStrategies(unique),
   integrity:{journalEvents:unique.length,
    duplicateRecordsIgnored:ordered.length-unique.length,
    observationsComplete:false,

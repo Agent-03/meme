@@ -43,6 +43,62 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update F — strategy dashboard and evidence validation
+
+The top-level **Five-strategy comparison** dashboard aggregates the
+independent Primary Paper, Momentum Shadow, First Alert, Runner Hold
+and First Runner ledgers without merging their fictional account balances.
+It displays open/pending/closed counts, win rate, original FDV-based proxy
+realized P&L, model-only execution-coverage numerator/denominator,
+median completed hold, and matched CLOSED/CLOSED comparisons.
+
+The server supplies the read-only `strategyLab` object in `GET /api/state`.
+The calculation uses the **complete persisted in-memory strategy ledgers**,
+not just the newest 160 tokens shown in the scrolling dashboard. It also
+calculates per-strategy average winning and losing trade, chronological
+**closed-exit-only** drawdown, legacy/unverified execution counts,
+tiny-reference exit observations, and modeled/stress *subsets*. Neither
+modeled-only P&L nor closed-trade drawdown is a verified or complete
+account-level result: open positions, missed trades, and intratrade risk
+are excluded. A missing modeled exit is never replaced with a profitable
+FDV proxy.
+
+Matched comparisons for Momentum Shadow vs Primary and Runner Hold vs
+First Alert require **identical token, entry FDV and observed entry
+sequence** and that **both positions are CLOSED**. First Runner vs First
+Alert matches CLOSED tokens with explicitly *different* entry timestamps
+to test the entry-timing hypothesis; it is not a same-execution
+comparison. Historic strategies introduced later are not backfilled.
+
+Every token's `/api/replay?mint=...` now includes
+`strategyValidation`, a read-only, journal-derived causal check of
+strategy entry and exit ordering. It distinguishes `VIOLATION`,
+`INCOMPLETE` (missing legacy sequence or uncertain coverage), and
+`NO_OBSERVED_VIOLATION`—none of these labels proves executable liquidity
+or complete provider history.
+
+Run **read-only full local evidence validation** whenever you collect a
+new journal export:
+
+```powershell
+npm.cmd test
+npm.cmd run validate
+# Optional: inspect a copied or archived data directory without changes
+npm.cmd run validate -- --dir "C:\\path\\to\\meme-audit-data"
+```
+
+The validation command inspects all five current ledger files and streams
+the append-only journal without editing or resetting either. It reports
+per-strategy population/coverage, missing ledgers, recorded journal
+events and causal violations. Exit status 1 means an observed violation
+or failed journal read requires review; missing/legacy evidence returns
+`INCOMPLETE` instead of inventing a clean audit. Its replay checks
+apply only to **recorded** trade events and do not prove fills, token
+sellability, full-chain history or statistical performance.
+
+No strategy thresholds, stakes, entry or exit behaviors, existing
+positions, wallet paths or trading data were changed by Update F.
+
 ## Update E — subscription fairness and journal health
 
 The subscription planner now distinguishes mandatory coverage from soft

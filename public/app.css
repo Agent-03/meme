@@ -347,3 +347,22 @@ footer{padding:13px 2px;opacity:.65}
 #feedHealthStatus[data-status="AWAITING_COVERAGE"]{color:#a1a6bd}
 #streamStatus[data-feed-status="STALE"],
 #streamStatus[data-feed-status="QUOTA_LIMITED"]{color:#ffbf78}
+
+
+/* Update F: compact read-only five-strategy comparison, never a wallet P&L. */
+.strategy-lab{margin:14px 0 18px;border:1px solid #37344f;background:linear-gradient(140deg,#181827,#10121c);border-radius:15px;overflow:hidden}
+.strategy-lab-head{display:flex;justify-content:space-between;align-items:center;gap:16px;padding:18px 20px 13px}
+.strategy-lab-head h2{font-size:20px;margin:3px 0;font-weight:800}
+.strategy-lab-head p{font-size:11px;color:#9299af;margin:0}
+.strategy-lab-health{font-size:9px;letter-spacing:.65px;color:#f0c38b;border:1px solid #64533e;border-radius:7px;padding:7px 10px;background:#302719;white-space:nowrap}
+.strategy-lab-scroll{overflow-x:auto;scrollbar-width:thin}
+.strategy-lab-table{width:100%;border-collapse:collapse;text-align:right;min-width:910px;font-variant-numeric:tabular-nums}
+.strategy-lab-table th:first-child,.strategy-lab-table td:first-child{text-align:left}
+.strategy-lab-table thead th{padding:10px 13px;background:#1d1b2b;color:#9199b2;text-transform:uppercase;letter-spacing:.65px;font-size:9px;border-bottom:1px solid #36354c}
+.strategy-lab-table tbody th,.strategy-lab-table tbody td{padding:12px 13px;border-bottom:1px solid #292b3b;font-size:11px;white-space:nowrap}
+.strategy-lab-table tbody th{font-weight:800;letter-spacing:.45px;color:#e1dbf8}
+.strategy-lab-table tbody tr:hover{background:#272337}
+.strategy-lab-pair{color:#c8b5ff}
+.strategy-lab-foot{display:flex;gap:12px;justify-content:space-between;flex-wrap:wrap;padding:10px 17px;color:#9299ae;font-size:10px;line-height:1.5}
+#strategyLabIntegrity{color:#e1bd88;font-weight:780}
+@media(max-width:700px){.strategy-lab-head{align-items:start;flex-direction:column}.strategy-lab-head h2{font-size:18px}.strategy-lab-health{white-space:normal}}

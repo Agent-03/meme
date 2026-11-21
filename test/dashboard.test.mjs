@@ -213,3 +213,18 @@ test('First Runner is displayed as a fifth independent paper strategy',()=>{
  assert.match(html,/id="firstRunnerStatus"/);
  assert.match(js,/FIRST RUNNER SIGNAL/);
 });
+
+test('Update F dashboard shows complete five-strategy execution-quality scoreboard and warnings',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ for(const id of ['strategyLabRows','strategyLabConfidence','strategyLabNote','strategyLabIntegrity'])
+  assert.ok(html.includes('id="'+id+'"'),'missing strategy lab UI '+id);
+ for(const field of ['state.strategyLab','modeledClosed','unverifiedClosed',
+  'matchedPair','winRatePct','medianHoldMs','hasKnownGaps','renderStrategyLab()'])
+  assert.ok(js.includes(field),'missing trustworthy strategy comparison '+field);
+ assert.ok(js.includes('NO VERIFIED EXECUTIONS'));
+ assert.ok(js.includes('proxy'));
+ assert.ok(css.includes('.strategy-lab-table'));
+ assert.match(html,/Five-strategy comparison|Five-strategy paper experiment scoreboard/i);
+});
