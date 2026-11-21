@@ -70,7 +70,8 @@ test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no l
   assert.ok(token.earlyCapDiagnostic);
   assert.ok(token.earlyCapDiagnostic.fdvUsd>=4000&&token.earlyCapDiagnostic.fdvUsd<=5500);
   assert.ok(state.tradeQuality.duplicatesSkipped>=1);
-  assert.equal(state.paper.total,0,'Legacy Primary engine must not record new positions');
+  assert.equal(state.paper.closed,0,'Disabled Primary engine must not record completed trades');
+  assert.equal(state.paper.open,0,'Disabled Primary engine must not open new trades');
   const alerts=JSON.parse(await readFile(join(cwd,'.data/first-alert-positions.json'),'utf8'));
   assert.equal(alerts.positions.find(p=>p.mint===MINT).status,'CLOSED');
   const holds=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
