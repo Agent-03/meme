@@ -30,7 +30,7 @@ const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
 const resetTimestamp=Date.parse(resetAt);
-const items=new Map(),listeners=new Set(),active=new Set();
+const items=new Map(),listeners=new Set(),active=new Set(),confirmed=new Set(),requestedAt=new Map();
 const rejectionFile='.data/rejections.json',persistedRejections=new Map();
 try{
  const existing=JSON.parse(readFileSync(rejectionFile,'utf8'));
@@ -151,6 +151,16 @@ function assess(t,now=Date.now()){
 function sync(){
  if(!connected||demo||!authed)return;
  const now=Date.now();
+ for(const mint of [...active]){
+  if(confirmed.has(mint))continue;
+  const requested=requestedAt.get(mint);
+  if(requested&&now-requested>10000){
+   active.delete(mint);requestedAt.delete(mint);
+   const t=items.get(mint);
+   if(t){t.stage='EXPIRED';t.decisionReason='Trade subscription not acknowledged by PumpDev within 10 seconds'}
+   notice='A token subscription was not confirmed; check provider subscription limits.';
+  }
+ }
  for(const t of items.values())assess(t,now);
  const chosen=(!enforceLocalQuota||available()>0)?
   chooseSubscriptions([...items.values()],maxSubscriptions,solUsd,rules,now):[];
@@ -160,10 +170,11 @@ function sync(){
  // Remove rejected/expired tokens immediately before allocating replacement slots.
  if(remove.length)send('unsubscribeTokenTrade',remove);
  if(add.length)send('subscribeTokenTrade',add);
- remove.forEach(m=>active.delete(m));
- add.forEach(m=>active.add(m));
+ remove.forEach(m=>{active.delete(m);confirmed.delete(m);requestedAt.delete(m)});
+ add.forEach(m=>{active.add(m);requestedAt.set(m,now)});
+
  for(const t of items.values()){
-  const was=t.tracking;t.tracking=active.has(t.mint);
+  const was=t.tracking;t.tracking=confirmed.has(t.mint);
   if(t.tracking&&!was){
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
    if(t.stage==='QUEUED')t.stage='SAMPLING';
@@ -177,6 +188,16 @@ function sync(){
 }
 function handleMessage(raw){
  let e;try{e=JSON.parse(typeof raw.data==='string'?raw.data:String(raw.data))}catch{return}
+ if(e.type==='subscribed'&&e.method==='subscribeTokenTrade'){
+  for(const mint of e.keys||[]){
+   if(active.has(mint))confirmed.add(mint);
+  }
+  sync();emit();return;
+ }
+ if(e.type==='unsubscribed'&&e.method==='unsubscribeTokenTrade'){
+  for(const mint of e.keys||[])confirmed.delete(mint);
+  emit();return;
+ }
  if(e.type==='auth'){
   authed=e.status==='ok';
   if(!authed){notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';active.clear()}
@@ -191,6 +212,10 @@ function handleMessage(raw){
   countTradeMessage();
   const t=items.get(e.mint);
   if(t){
+   if(active.has(e.mint)&&!confirmed.has(e.mint)){
+    confirmed.add(e.mint);t.tracking=true;
+    if(t.startedTrackingAt===null)t.startedTrackingAt=Date.now();
+   }
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade){
     appendTrade(t.trades,trade,now);
@@ -218,7 +243,7 @@ function connect(){
  ws.addEventListener('message',handleMessage);
  ws.addEventListener('error',()=>{notice='PumpDev WebSocket transport issue';emit()});
  ws.addEventListener('close',()=>{
-  connected=false;authed=false;active.clear();for(const t of items.values())t.tracking=false;
+  connected=false;authed=false;active.clear();confirmed.clear();requestedAt.clear();for(const t of items.values())t.tracking=false;
   setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
  });
 }
@@ -270,14 +295,14 @@ function state(){
    capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
    creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
-   subscriptionStatus:t.tracking?(t.trades.length?'observed':'requested'):'inactive',
+   subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):active.has(t.mint)?'requested':'inactive',
    decision:{...decision,flow:undefined},
    market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
   };
  });
  return {
   mode:demo?'DEMO':'LIVE',connected:demo||connected,authed:demo||authed,notice,launches,
-  subscriptions:demo?[...items.values()].filter(t=>t.tracking).length:active.size,trades:totalTrades,
+  subscriptions:demo?[...items.values()].filter(t=>t.tracking).length:confirmed.size,trades:totalTrades,
   quota:{
    tier:process.env.PUMPDEV_TIER||'configured',limit:quota,localUsed:usage.count,localRemaining:Math.max(0,quota-usage.count),
    available:available(),reserve,resetAt:usage.cycleResetAt,
