@@ -1,9 +1,10 @@
 import {createServer} from 'node:http';
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptions,DEFAULT_RULES} from './decision.mjs';
+import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -79,8 +80,8 @@ function available(){
 function countTradeMessage(){
  rollCycle();usage.count++;totalTrades++;queueUsageWrite();
 }
-process.on('SIGINT',()=>{writeUsage();process.exit(0)});
-process.on('SIGTERM',()=>{writeUsage();process.exit(0)});
+process.on('SIGINT',()=>{writeUsage();saveSnapshot();process.exit(0)});
+process.on('SIGTERM',()=>{writeUsage();saveSnapshot();process.exit(0)});
 const safe=(s,max=140)=>typeof s==='string'?s.slice(0,max):'';
 let emitting=false;
 function emit(){
@@ -98,7 +99,7 @@ function normalizeMetadataToken(x){
   mint:x.mint,name:safe(x.name)||'Unnamed',symbol:safe(x.symbol)||'—',
   launched:Date.now(),description:'',image:null,links:{},
   metadata:'pending',metadataError:null,metadataSource:null,uri:safe(x.uri,600),
-  trades:[],evidence:[],capSol,capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
+  trades:[],totals:createLedger(),evidence:[],capSol,capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
   creator,creatorInitialBuySol:Number.isFinite(x.solAmount)?x.solAmount:null,
   stage:previous?'REJECTED':'QUEUED',decisionReason:previous?.reason||'Queued for initial trade sample',
   startedTrackingAt:null,decision:null,
@@ -127,6 +128,62 @@ function drainMetadata(){
    t.metadataSource=m.metadataSource;
   }).catch(e=>{t.metadata='unavailable';t.metadataError=safe(String(e?.message||e),180)})
    .finally(()=>{metadataInflight--;emit();drainMetadata()});
+ }
+}
+const snapshotFile='.data/observations.json';
+function saveSnapshot(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tokens=[...items.values()].slice(-240).map(t=>({
+   mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
+   description:t.description,image:t.image,links:t.links,uri:t.uri,
+   metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
+   capSol:t.capSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
+   creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
+   stage:t.stage,decisionReason:t.decisionReason,totals:saveLedger(t.totals)
+  }));
+  const temporary=snapshotFile+'.tmp';
+  writeFileSync(temporary,JSON.stringify({version:1,launches,tokens}));
+  renameSync(temporary,snapshotFile);
+ }catch(error){if(!notice)notice='Could not persist trade observations: '+safe(String(error?.message||error),80)}
+}
+function restoreSnapshot(){
+ if(demo)return;
+ try{
+  const snapshot=JSON.parse(readFileSync(snapshotFile,'utf8'));
+  if(snapshot.version!==1||!Array.isArray(snapshot.tokens))return;
+  for(const saved of snapshot.tokens.slice(-240)){
+   if(typeof saved?.mint!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(saved.mint))continue;
+   if(!Number.isFinite(saved.launched)||saved.launched>Date.now())continue;
+   const t=normalizeMetadataToken({
+    mint:saved.mint,name:saved.name,symbol:saved.symbol,
+    marketCapSol:Number.isFinite(saved.capSol)?saved.capSol:null,
+    traderPublicKey:saved.creator,solAmount:saved.creatorInitialBuySol,
+    uri:saved.uri
+   });
+   t.launched=saved.launched;
+   t.description=safe(saved.description,2500);
+   t.image=typeof saved.image==='string'?saved.image:null;
+   t.links=saved.links&&typeof saved.links==='object'&&!Array.isArray(saved.links)?saved.links:{};
+   t.metadata=safe(saved.metadata,35)||'partial';
+   t.metadataSource=safe(saved.metadataSource,100)||null;
+   t.metadataError=safe(saved.metadataError,220)||null;
+   t.capObserved=Number.isFinite(saved.capObserved)?saved.capObserved:null;
+   t.peakCapSol=Number.isFinite(saved.peakCapSol)?saved.peakCapSol:t.capSol;
+   t.totals=createLedger(saved.totals);
+   t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
+   const oldStage=String(saved.stage||'');
+   t.stage=oldStage==='REJECTED'?'REJECTED':
+    oldStage!=='EXPIRED'&&Date.now()-t.launched<300000?'QUEUED':'EXPIRED';
+   t.decisionReason=t.stage==='QUEUED'?
+    'Previous session totals restored; seeking a new live trade subscription':
+    'Previous session totals restored; live observation has ended';
+   items.set(t.mint,t);
+  }
+  if(Number.isSafeInteger(snapshot.launches))launches=Math.max(snapshot.launches,items.size);
+ }catch(error){
+  if(error?.code!=='ENOENT')notice='Trade history could not be restored: '+safe(String(error?.message||error),90);
  }
 }
 function create(event){
@@ -219,6 +276,7 @@ function handleMessage(raw){
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade){
     appendTrade(t.trades,trade,now);
+    recordLedger(t.totals,trade);
     if(trade.capSol!==null){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
@@ -259,7 +317,8 @@ async function refreshSolPrice(){
  }catch{if(solUsdTime&&Date.now()-solUsdTime>300000){solUsd=null;solUsdSource='unavailable'}}
  emit();
 }
-if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.()}
+restoreSnapshot();
+if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
 else{
  solUsd=150;solUsdTime=Date.now();solUsdSource='synthetic demo';
  const names=[['Nothing Ever Happens','NEVER'],['Cat In A Suit','CAT'],['Moon Frog','FROG'],['Neon Trader','NEON']];
@@ -277,7 +336,7 @@ else{
    const now=Date.now(),side=Math.random()>.43?'buy':'sell';
    const x={at:now,side,wallet:'DemoWallet'+Math.floor(Math.random()*30),sol:Math.random()*.4,
     capSol:Math.max(3,(t.capSol||28)+(Math.random()-.47)*1.2)};
-   appendTrade(t.trades,x,now);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;assess(t,now);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;assess(t,now);
   }
   emit();
  },270).unref?.();
@@ -297,7 +356,7 @@ function state(){
    stage:t.stage,decisionReason:t.decisionReason,
    subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):active.has(t.mint)?'requested':'inactive',
    decision:{...decision,flow:undefined},
-   market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
+   market:{...marketActivity(t.trades,now),totals:publicLedger(t.totals)},social:scoreEvidence(t.evidence,now)
   };
  });
  return {
