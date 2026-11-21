@@ -217,7 +217,7 @@ const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  minimumQualityScore:Number(process.env.SELECTIVE_V21_MIN_QUALITY_SCORE??60),
  directWindowMs:Number(process.env.SELECTIVE_V21_DIRECT_WINDOW_MS??5000),
  recoveryWindowMs:Number(process.env.SELECTIVE_V21_RECOVERY_WINDOW_MS??25000),
- continuationEnabled:process.env.SELECTIVE_V21_CONTINUATION_ENABLED!=='0',
+ // Deliberately no new late-continuation entries in the early-scout release.
  continuationMinFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_FDV_USD??8000),
  continuationMaxFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MAX_FDV_USD??11000),
  continuationWindowMs:Number(process.env.SELECTIVE_V21_CONTINUATION_WINDOW_MS??25000),
