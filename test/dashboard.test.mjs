@@ -95,3 +95,19 @@ test('Update A dashboard exposes setup type, original signal and missed subscrip
   'confirmationTimeouts','waiting_capacity','capacity.pinnedWaiting'])
   assert.ok(script.includes(field),'Coverage or signal field missing: '+field);
 });
+
+
+test('fast entry/exit dashboard includes 3-second real signals and research-only exit zone',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ assert.ok(html.includes('id="fastSignals"'));
+ assert.ok(html.includes('Fast $6K–$10K entries'));
+ assert.ok(js.includes('EXIT_ZONE_WATCH'));
+ assert.ok(js.includes('POTENTIAL_RUNNER'));
+ assert.ok(js.includes('MOMENTUM_WEAKENING'));
+ assert.ok(js.includes('function observeActivity('));
+ assert.ok(js.includes('buySolPrevious3s'));
+ assert.ok(css.includes('.fast-signal-panel'));
+ assert.ok(css.includes('.intelligence-badge'));
+});
