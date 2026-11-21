@@ -691,7 +691,7 @@ function observeFeedState(now=Date.now()){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveSelectivePositions();saveRunnerHoldPositions();saveFirstRunnerPositions();saveEarlyCapPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveSelectivePositions();saveV21Positions();saveRunnerHoldPositions();saveFirstRunnerPositions();saveEarlyCapPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -805,6 +805,8 @@ function saveSnapshot(){
    description:t.description,image:t.image,links:t.links,uri:t.uri,
    metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
    capSol:t.capSol,initialCapSol:t.initialCapSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
+   firstObservedFdvUsd:t.firstObservedFdvUsd??null,peakObservedFdvUsd:t.peakObservedFdvUsd??null,
+   observedTenKCrossedAt:t.observedTenKCrossedAt??null,
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
    coverageGaps:t.coverageGaps,lastCoverageInterruptedAt:t.lastCoverageInterruptedAt,
@@ -849,6 +851,10 @@ function restoreSnapshot(){
    t.capObserved=Number.isFinite(saved.capObserved)?saved.capObserved:null;
    t.peakCapSol=Number.isFinite(saved.peakCapSol)?saved.peakCapSol:t.capSol;
    t.initialCapSol=Number.isFinite(saved.initialCapSol)?saved.initialCapSol:t.capSol;
+   t.firstObservedFdvUsd=Number.isFinite(saved.firstObservedFdvUsd)?saved.firstObservedFdvUsd:null;
+   t.peakObservedFdvUsd=Number.isFinite(saved.peakObservedFdvUsd)?saved.peakObservedFdvUsd:null;
+   t.observedTenKCrossedAt=Number.isFinite(saved.observedTenKCrossedAt)?saved.observedTenKCrossedAt:null;
+   t.lastObservedFdvUsd=null; // no inferred crossing between pre/post restart ticks
    t.firstConfirmedAt=Number.isFinite(saved.firstConfirmedAt)?saved.firstConfirmedAt:null;
    t.lastConfirmedAt=Number.isFinite(saved.lastConfirmedAt)?saved.lastConfirmedAt:null;
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
@@ -1311,6 +1317,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ t.lastObservedFdvUsd=null; // no crossing from one side of a gap to the other
  interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
   lastTradeAt:t.totals.lastObservedAt,
@@ -1519,6 +1526,8 @@ function handleMessage(raw){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
     }
+    if(Number.isFinite(trade.capSol)&&Number.isFinite(solUsd)&&solUsd>0)
+     updateObservedCrossing(t,now,trade.capSol*solUsd);
     t.paperSeq=(t.paperSeq??0)+1;
     const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
     const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
@@ -1618,6 +1627,7 @@ if(!demo){
   ...(!focusEnabled?[...shadowPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN'),
   ...[...selectivePositions].filter(([,p])=>p.status==='OPEN'),
+   ...[...v21Positions].filter(([,p])=>p.status==='OPEN'),
   ...[...runnerHoldPositions].filter(([,p])=>p.status==='OPEN'),
   ...(!focusEnabled?[...firstRunnerPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...earlyCapPositions].filter(([,p])=>p.status==='OPEN')
@@ -1625,8 +1635,8 @@ if(!demo){
   if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
   let t=items.get(mint);
   if(!t){
-   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),selective=selectivePositions.get(mint),hold=runnerHoldPositions.get(mint),early=firstRunnerPositions.get(mint),sniper=earlyCapPositions.get(mint);
-   const anchor=paper?.openedAt??alert?.alertAt??selective?.alertAt??hold?.openedAt??early?.openedAt??sniper?.openedAt??p.openedAt??Date.now();
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),selective=selectivePositions.get(mint),v21=v21Positions.get(mint),hold=runnerHoldPositions.get(mint),early=firstRunnerPositions.get(mint),sniper=earlyCapPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??selective?.alertAt??v21?.alertAt??hold?.openedAt??early?.openedAt??sniper?.openedAt??p.openedAt??Date.now();
    const original=pinnedEntries.get(mint);
    t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
     symbol:original?.symbol||'PAPER',marketCapSol:null});
@@ -1652,15 +1662,17 @@ if(!demo){
   t.shadowStatus=shadowPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
    t.selectiveFirstAlertStatus=selectivePositions.get(mint)?.status??null;
+   t.selectiveV21Status=v21Positions.get(mint)?.status??null;
   t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.firstRunnerStatus=firstRunnerPositions.get(mint)?.status??null;
   t.earlyCapStatus=earlyCapPositions.get(mint)?.status??null;
   t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
-   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),selectivePositions.get(mint),runnerHoldPositions.get(mint),firstRunnerPositions.get(mint),earlyCapPositions.get(mint)));
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),selectivePositions.get(mint),v21Positions.get(mint),runnerHoldPositions.get(mint),firstRunnerPositions.get(mint),earlyCapPositions.get(mint)));
   const firstRunnerOnly=(firstRunnerPositions.get(mint)?.status==='OPEN'||earlyCapPositions.get(mint)?.status==='OPEN')&&
    !pinnedEntries.has(mint)&&!['OPEN','PENDING_ENTRY'].includes(paperPositions.get(mint)?.status)&&
    !['OPEN','PENDING_ENTRY'].includes(firstAlertPositions.get(mint)?.status)&&
    !['OPEN','PENDING_ENTRY'].includes(selectivePositions.get(mint)?.status)&&
+   !['WATCHING','PENDING_ENTRY','OPEN'].includes(v21Positions.get(mint)?.status)&&
    runnerHoldPositions.get(mint)?.status!=='OPEN';
   if(!isPinned(t)&&!firstRunnerOnly){
    t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
