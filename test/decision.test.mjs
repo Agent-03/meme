@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyzeToken,chooseSubscriptions,DEFAULT_RULES} from '../decision.mjs';
+import {analyzeToken,chooseSubscriptions,chooseSubscriptionPlan,DEFAULT_RULES} from '../decision.mjs';
 
 const now=100_000;
 const token=(props={})=>({
