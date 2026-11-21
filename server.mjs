@@ -22,7 +22,8 @@ const rules={...DEFAULT_RULES,
  entryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
  minUniqueBuyers:Number(process.env.MIN_15S_UNIQUE_BUYERS||3),
- rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4)};
+ rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4),
+ monitorMs:Math.min(180000,trackingMs),entryMs:trackingMs};
 if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
@@ -269,15 +270,16 @@ function state(){
    capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
    creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
+   subscriptionStatus:t.tracking?(t.trades.length?'observed':'requested'):'inactive',
    decision:{...decision,flow:undefined},
    market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
   };
  });
  return {
   mode:demo?'DEMO':'LIVE',connected:demo||connected,authed:demo||authed,notice,launches,
-  subscriptions:demo?Math.min(5,items.size):active.size,trades:totalTrades,
+  subscriptions:demo?[...items.values()].filter(t=>t.tracking).length:active.size,trades:totalTrades,
   quota:{
-   tier:'FREE',limit:quota,localUsed:usage.count,localRemaining:Math.max(0,quota-usage.count),
+   tier:process.env.PUMPDEV_TIER||'configured',limit:quota,localUsed:usage.count,localRemaining:Math.max(0,quota-usage.count),
    available:available(),reserve,resetAt:usage.cycleResetAt,
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
@@ -289,7 +291,8 @@ function state(){
     launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
     queued:tokens.filter(t=>t.stage==='QUEUED').length,
     entries:tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking).length,
-    rejected:tokens.filter(t=>t.stage==='REJECTED').length
+    rejected:tokens.filter(t=>t.stage==='REJECTED').length,
+    expired:tokens.filter(t=>t.stage==='EXPIRED').length
   },
   tokens
 
