@@ -64,6 +64,13 @@ test('requires a canonical pool, SOL quote, both reserve sides and resolved quot
   assert.equal(a.model,null);
  }
 });
+test('pool reserve evidence with a different base mint is rejected',()=>{
+ const e=captureExecutionEvidence({...raw,mint:'TokenA',baseMint:'TokenB'},
+  trade(.1),100,1000);
+ const a=assessEntryExecution({stakeUsd:100,fdvUsd:6500,evidence:e});
+ assert.equal(a.status,'UNVERIFIED');
+ assert.equal(a.reason,'POOL_BASE_MINT_MISMATCH');
+});
 test('no invented reserve estimate from bond curve fields or observed trade amount',()=>{
  const e=captureExecutionEvidence({
   quoteMint:SOL,quoteContextResolved:true,isCanonicalPool:true,
