@@ -40,7 +40,7 @@ const rules={...DEFAULT_RULES,
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
  minUniqueBuyers:Number(process.env.MIN_15S_UNIQUE_BUYERS||3),
  rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4),
- earlyMinUsd:Number(process.env.EARLY_ENTRY_MIN_USD||6500),
+ earlyMinUsd:Number(process.env.EARLY_ENTRY_MIN_USD||6000),
  breakoutMaxUsd:Number(process.env.BREAKOUT_MAX_USD||25000),
  absorptionMaxUsd:Number(process.env.ABSORPTION_MAX_USD||18000),
  discoveryReserve,
@@ -48,6 +48,22 @@ const rules={...DEFAULT_RULES,
 if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
 if(rules.earlyMinUsd>rules.entryMinUsd||rules.breakoutMaxUsd<=rules.entryMaxUsd)
  throw Error('EARLY_ENTRY_MIN_USD must be <= entry minimum and BREAKOUT_MAX_USD must exceed the entry maximum');
+const intelligenceRules={...INTELLIGENCE_RULES,
+ fastEntryMinUsd:Number(process.env.FAST_ENTRY_MIN_USD||6000),
+ fastEntryMaxUsd:Number(process.env.FAST_ENTRY_MAX_USD||10000),
+ targetMinUsd:Number(process.env.EXIT_ZONE_MIN_USD||10000),
+ targetMaxUsd:Number(process.env.EXIT_ZONE_MAX_USD||11000),
+ runnerMinBuySol3s:Number(process.env.RUNNER_MIN_3S_BUY_SOL||0.6),
+ fadeCurrentToPriorRatio:Number(process.env.VOLUME_FADE_RATIO||0.42)
+};
+for(const k of ['fastEntryMinUsd','fastEntryMaxUsd','targetMinUsd','targetMaxUsd',
+ 'runnerMinBuySol3s','fadeCurrentToPriorRatio']){
+ if(!Number.isFinite(intelligenceRules[k])||intelligenceRules[k]<=0)
+  throw Error('Invalid fast-signal configuration: '+k);
+}
+if(intelligenceRules.fastEntryMaxUsd>intelligenceRules.targetMaxUsd||
+ intelligenceRules.targetMinUsd>=intelligenceRules.targetMaxUsd)
+ throw Error('Exit zone and fast entry FDV ranges conflict');
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
@@ -303,9 +319,9 @@ function send(method,keys){
  if(ws?.readyState===1)ws.send(JSON.stringify(keys?{method,keys}:{method}));
 }
 function updateSignal(t,now=Date.now()){
- const evaluation=evaluateIntelligence(t,now,solUsd,INTELLIGENCE_RULES);
+ const evaluation=evaluateIntelligence(t,now,solUsd,intelligenceRules);
  const previous=t.intelligence?.state??null;
- const next=transitionIntelligence(t.intelligence,evaluation,now,INTELLIGENCE_RULES);
+ const next=transitionIntelligence(t.intelligence,evaluation,now,intelligenceRules);
  t.intelligence=next;
  if(next.changed){
   record({type:'research_signal',mint:t.mint,at:now,
@@ -648,7 +664,10 @@ function state(){
    capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
    creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
-   intelligence:t.intelligence?{...t.intelligence,changed:undefined,pendingState:undefined,pendingAt:undefined}:null,
+   intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
+    since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
+    firstExitWarningAt:t.intelligence.firstExitWarningAt,
+    metrics:t.intelligence.metrics}:null,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
    firstSignal:t.firstSignal||null,
@@ -687,10 +706,11 @@ function state(){
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
    minUniqueBuyers:rules.minUniqueBuyers},
-  intelligenceRules:{fastEntryMinUsd:INTELLIGENCE_RULES.fastEntryMinUsd,
-   fastEntryMaxUsd:INTELLIGENCE_RULES.fastEntryMaxUsd,
-   targetMinUsd:INTELLIGENCE_RULES.targetMinUsd,targetMaxUsd:INTELLIGENCE_RULES.targetMaxUsd,
-   minBuySol3s:INTELLIGENCE_RULES.runnerMinBuySol3s},
+  intelligenceRules:{fastEntryMinUsd:intelligenceRules.fastEntryMinUsd,
+   fastEntryMaxUsd:intelligenceRules.fastEntryMaxUsd,
+   targetMinUsd:intelligenceRules.targetMinUsd,targetMaxUsd:intelligenceRules.targetMaxUsd,
+   minBuySol3s:intelligenceRules.runnerMinBuySol3s,
+   fadeRatio:intelligenceRules.fadeCurrentToPriorRatio},
   pipeline:{
     launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
     queued:tokens.filter(t=>t.stage==='QUEUED').length,
