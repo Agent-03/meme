@@ -18,8 +18,8 @@ const SIGNAL_LABELS={POTENTIAL_RUNNER:'RUNNER',ENTRY_OPPORTUNITY:'ENTRY WATCH',
  PINNED_MONITORING:'PINNED',MOMENTUM_WEAKENING:'VOLUME DOWN',
  EXIT_WARNING:'EXIT RISK',EXIT_ZONE_WATCH:'EXIT ZONE',
  DATA_STALE:'STALE',DATA_GAP:'NO STREAM',NOT_MONITORED:'',SCANNING:''};
-const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY',FAST_PAPER_ENTRY:'FAST PAPER'};
-const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery',FAST_PAPER_ENTRY:'Fast Momentum Paper Entry'};
+const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY',FAST_PAPER_ENTRY:'FAST PAPER',STANDARD_PAPER_ENTRY:'PAPER'};
+const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery',FAST_PAPER_ENTRY:'Fast Momentum Paper Entry',STANDARD_PAPER_ENTRY:'Standard Paper Entry'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
@@ -204,11 +204,14 @@ function updateCard(ref,t,lane){
   const markInfo=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
    Number.isFinite(t.capUsd)?
    ' · NOW '+usd(t.capUsd):'';
+  const exitWait=paper.pendingExit?' · EXIT PENDING '+paper.pendingExit.reason.replaceAll('_',' '):'';
+  const recovery=paper.status==='CLOSED'?' · POST EXIT PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
+   (paper.postExitMonitorStatus==='RECOVERY_CANDIDATE'?' · RECOVERY WATCH':''):'';
   const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
    ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
    '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
   ref.paperLine.textContent='PAPER ONLY · '+(paper.route==='FAST_VOLUME'?'FAST VOLUME · ':'')+label+
-   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+
+   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+exitWait+recovery+
    (paper.status==='OPEN'||paper.status==='CLOSED'?
     ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
   ref.paperLine.dataset.status=paper.status;
@@ -419,6 +422,11 @@ function updateInspector(t){
   const lastExit=paper.lastExitReason?
    ' · LAST EXIT '+paper.lastExitReason.replaceAll('_',' ')+
    ' @ '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—'):'';
+  const pendingExit=paper.pendingExit?' · PENDING EXIT '+paper.pendingExit.reason.replaceAll('_',' '):'';
+  const observedPeak=paper.status==='CLOSED'&&paper.postExitPeakObservedFdvUsd?
+   ' · POST-EXIT OBSERVED PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
+   ' · LOW '+usd(paper.postExitTroughObservedFdvUsd)+
+   ' · '+(paper.postExitMonitorStatus||'WATCHING'):'';
   const postExit=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
    Number.isFinite(t.capUsd)?
    ' · CURRENT OBSERVED FDV '+usd(t.capUsd)+
@@ -427,7 +435,7 @@ function updateInspector(t){
    ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
    ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
    ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
-   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+postExit+
+   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+pendingExit+postExit+observedPeak+
    ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
     usd(paper.realizedProxyPnlUsd??0)+
    (paper.unrealizedProxyPnlUsd!=null?
