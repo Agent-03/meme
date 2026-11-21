@@ -638,7 +638,32 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  }
  return false;
 }
+function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false){
+ if(!firstAlertRules.enabled)return false;
+ const prior=firstAlertPositions.get(t.mint)||null;
+ if(!prior&&!newAlert)return false;
+ const cap=isNewTrade?tradeCapSol:t.capSol;
+ const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
+ const current={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
+  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  quoteAt:solUsdTime
+ };
+ const {position,events,changed}=advanceFirstAlertLedger(firstAlertPositions,current,
+  prior?.ruleSnapshot||firstAlertRules,{newAlert,firstSignal:newAlert?t.firstSignal:null});
+ if(!position)return false;
+ if(changed){
+  t.firstAlertStatus=position.status;
+  if(!events.length)queueFirstAlertSave();
+ }
+ if(events.length){
+  for(const event of events)record(event);
+  saveFirstAlertPositions();emit();
+ }
+ return changed||events.length>0;
+}
 function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
+ const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
@@ -677,7 +702,10 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  }
  updateSignal(t,now);
  const paperChange=updatePaper(t,now,isNewTrade,tradeSide,tradeCapSol);
- return oldStage!==t.stage||paperChange;
+ const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
+  Number.isFinite(t.firstSignal.at);
+ const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert);
+ return oldStage!==t.stage||paperChange||firstAlertChange;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -990,6 +1018,7 @@ function state(){
  const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
  const retries=allPinned.filter(t=>t.retryAfter>now);
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
+ const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
  const capacityInfo={
   slots:maxSubscriptions,discoveryReserveConfigured:discoveryReserve,
   discoveryReserveActive:plan.reservedForFreshLaunches,
@@ -1001,7 +1030,10 @@ function state(){
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
+  unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   warning:[
+   uncoveredFirstAlert.length?uncoveredFirstAlert.length+
+    ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
    uncoveredPaper.length?uncoveredPaper.length+
     ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':null,
    pinnedWaiting.length?pinnedWaiting.length+
@@ -1034,6 +1066,7 @@ function state(){
     t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
     paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
    shadow:shadowSummary(shadowPositions.get(t.mint)||null,paperRules),
+   firstAlert:firstAlertSummary(firstAlertPositions.get(t.mint)||null),
    paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
@@ -1070,6 +1103,7 @@ function state(){
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
+  firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
