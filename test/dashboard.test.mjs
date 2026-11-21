@@ -125,3 +125,27 @@ test('paper-only HUD and token details never claim real orders',()=>{
  assert.ok(css.includes('.paper-card-line'));
  assert.ok(css.includes('.paper-detail-panel'));
 });
+
+
+test('untraded Entry cards expose standard and fast failure reasons separately',()=>{
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.ok(js.includes('paperDiagnostic'));
+ assert.ok(js.includes('WATCH ONLY · NO PAPER BUY'));
+ assert.ok(js.includes('normalFailures'));
+ assert.ok(js.includes('fastFailures'));
+ assert.ok(js.includes("paper.route==='FAST_VOLUME'"));
+ assert.ok(js.includes('NO PAPER TRADE'));
+});
+test('backup-first local reset command is guarded, Git ignores the backup, and credentials are preserved',()=>{
+ const reset=readFileSync(new URL('../scripts/reset-trading-data.ps1',import.meta.url),'utf8');
+ const ignore=readFileSync(new URL('../.gitignore',import.meta.url),'utf8');
+ assert.match(reset,/ConfirmReset/);
+ assert.match(reset,/Compress-Archive/);
+ assert.match(reset,/Remove-Item -LiteralPath \$data/);
+ assert.ok(reset.indexOf('Compress-Archive')<reset.indexOf('Remove-Item -LiteralPath $data'),
+  'Backup must finish before deletion');
+ assert.match(reset,/usage\.json/);
+ assert.match(reset,/Get-NetTCPConnection/);
+ assert.ok(ignore.includes('backups/'));
+ assert.ok(ignore.includes('.env'));
+});
