@@ -98,7 +98,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   state='EXIT_WARNING';reason='Multiple sells and heavy 5-second sell SOL volume overwhelm buyers';
  }else if(exitDrop){
   state='EXIT_WARNING';reason='Observed valuation drawdown and substantial 15-second selling pressure';
- }else if(volumeFade){
+ }else if(volumeFadeConfirmed){
   state='MOMENTUM_WEAKENING';reason='3-second buying volume has dropped sharply versus the previous 3 seconds';
  }else if(sellHeavy){
   state='MOMENTUM_WEAKENING';reason='Selling SOL volume exceeds buying in the last 5 seconds';
