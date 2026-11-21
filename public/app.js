@@ -719,7 +719,7 @@ function render(){
  // continue for live exit monitoring. Never display one in both lanes.
  const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
  const entryMints=new Set(entries.map(t=>t.mint));
- const active=tokens.filter(t=>!entryMints.has(t.mint)&&
+ const active=tokens.filter(t=>!t.entryDismissed&&!entryMints.has(t.mint)&&
   (t.tracking||t.subscriptionStatus==='requested'));
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
  updateNumber($('entryCount'),num(entries.length,0));
