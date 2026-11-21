@@ -650,7 +650,61 @@ function updateInspector(t){
  if(evidenceHash!==o.evidenceHash){o.evidenceHash=evidenceHash;const links={};evidence.forEach((x,i)=>links[(x.source||'source')+' '+(i+1)]=x.url);addLinks(o.social,links)}
  o.socialText.textContent=t.social?.count?'Verified references: '+t.social.count:'No independent social collector is connected; creator links are not scored.';
 }
+function renderStrategyLab(){
+ const lab=state.strategyLab||null;
+ const body=$('strategyLabRows');
+ if(!body)return;
+ if(!lab?.rows?.length){
+  body.replaceChildren(e('tr',null));
+  body.firstChild.append(e('td',null,'No strategy performance data'));
+  body.firstChild.firstChild.colSpan=8;
+  $('strategyLabNote').textContent='Waiting for saved strategy positions.';
+  return;
+ }
+ const signed=v=>Number.isFinite(v)?(v>=0?'+':'')+usd(v):'—';
+ const rows=lab.rows.map(result=>{
+  const tr=e('tr','strategy-lab-row');
+  const cells=[
+   result.label,
+   num(result.open??0,0)+' / '+num(result.pending??0,0),
+   num(result.closed??0,0),
+   Number.isFinite(result.winRatePct)?num(result.winRatePct,1)+'%':'—',
+   signed(result.totalClosedProxyPnlUsd),
+   num(result.modeledClosed??0,0)+'/'+num(result.closed??0,0)+
+    ' · UNVERIFIED '+num(result.unverifiedClosed??0,0),
+   Number.isFinite(result.medianHoldMs)?num(result.medianHoldMs/1000,2)+'s':'—',
+   result.matchedPair?.closedPairs?
+    signed(result.matchedPair.differenceUsd)+' / '+result.matchedPair.closedPairs+' pairs':'—'
+  ];
+  cells.forEach((value,i)=>{
+   const cell=e(i===0?'th':'td',null,value);
+   if(i===0)cell.scope='row';
+   if(i===4&&Number.isFinite(result.totalClosedProxyPnlUsd))
+    cell.classList.add(result.totalClosedProxyPnlUsd>=0?'positive':'negative');
+   if(i===7&&result.matchedPair?.closedPairs){
+    cell.title=result.matchedPair.caveat;
+    cell.classList.add('strategy-lab-pair');
+   }
+   tr.append(cell);
+  });
+  tr.dataset.strategy=result.key;
+  return tr;
+ });
+ body.replaceChildren(...rows);
+ $('strategyLabConfidence').textContent='NO VERIFIED EXECUTIONS · PROXY ONLY';
+ const closed=lab.rows.reduce((n,r)=>n+r.closed,0);
+ const modeled=lab.rows.reduce((n,r)=>n+r.modeledClosed,0);
+ $('strategyLabNote').textContent=
+  'Closed trades '+num(closed,0)+' · hypothetical pool models '+num(modeled,0)+
+  ' · open risk excluded from realized proxy P&L · matched pairs are CLOSED/CLOSED only.';
+ $('strategyLabIntegrity').textContent=state.journal?.hasKnownGaps?
+  'JOURNAL GAP · REPLAY INCOMPLETE':
+  state.feed?.status==='STALE'||state.feed?.status==='QUOTA_LIMITED'?
+   'TRADE COVERAGE INTERRUPTED':
+   'REPLAY IS OBSERVED-DATA ONLY';
+}
 function render(){
+ renderStrategyLab();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
  $('connection').replaceChildren(e('span','dot'),document.createTextNode(online?'CONNECTED':'RECONNECTING'));
