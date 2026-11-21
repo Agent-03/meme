@@ -18,6 +18,57 @@ const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
 let inspector=null;
+const reduceMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
+function updateNumber(node,value){
+ const next=String(value);
+ if(node.textContent===next)return;
+ const previous=node.textContent;
+ node.textContent=next;
+ if(previous!==''&&!reduceMotion&&node.animate&&node.isConnected){
+  node.getAnimations?.().forEach(a=>a.cancel());
+  node.animate([{opacity:.3,transform:'translateY(3px)'},{opacity:1,transform:'translateY(0)'}],
+   {duration:105,easing:'ease-out'});
+ }
+}
+let priorEvents=null;
+let lastActivityMessage='';
+function activityMessage(message){
+ if(message===lastActivityMessage)return;
+ lastActivityMessage=message;
+ const node=$('activityFeed');if(!node)return;
+ const time=new Date().toLocaleTimeString('en-US',{hour12:false});
+ node.textContent='['+time+'] '+message;
+ if(!reduceMotion&&node.animate&&node.isConnected)
+  node.animate([{opacity:.25,transform:'translateY(2px)'},{opacity:1,transform:'translateY(0)'}],
+   {duration:115,easing:'ease-out'});
+}
+function observeActivity(next){
+ const tokens=next.tokens||[];
+ const pins=new Set(tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed).map(t=>t.mint));
+ const tracked=Number(next.subscriptions)||0,launches=Number(next.launches)||0,trades=Number(next.trades)||0;
+ const event={pins,launches,trades,tracked,connected:!!next.connected};
+ if(!priorEvents){
+  activityMessage((next.mode==='DEMO'?'SYNTHETIC DEMO · ':'')+
+   (event.connected?'Launch discovery active':'Waiting for live stream')+
+   ' · '+tracked+' subscriptions · '+pins.size+' pinned entries');
+  priorEvents=event;return;
+ }
+ const newPins=[...pins].filter(x=>!priorEvents.pins.has(x));
+ if(newPins.length){
+  const t=tokens.find(x=>x.mint===newPins[0]);
+  activityMessage('ENTRY PINNED · $'+(t?.symbol||newPins[0].slice(0,7))+' · continuous monitoring requested');
+ }else if(launches>priorEvents.launches){
+  const count=launches-priorEvents.launches;
+  activityMessage('DISCOVERY · '+count+' token'+(count===1?'':'s')+' detected');
+ }else if(tracked!==priorEvents.tracked){
+  activityMessage('SUBSCRIPTIONS · '+tracked+' confirmed · '+pins.size+' entries pinned');
+ }else if(trades>priorEvents.trades){
+  activityMessage('TRADE FLOW · '+(trades-priorEvents.trades)+' messages received · '+trades+' this session');
+ }else if(event.connected!==priorEvents.connected){
+  activityMessage(event.connected?'Data connection restored':'Data connection interrupted · reconnecting');
+ }
+ priorEvents=event;
+}
 function imageUrls(source){
  const url=safeUrl(source);if(!url)return[];
  const urls=[url],parsed=new URL(url),idx=parsed.pathname.indexOf('/ipfs/');
