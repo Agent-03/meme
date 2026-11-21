@@ -52,6 +52,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const requests=unique.filter(e=>e.type==='subscription_requested');
  const timeouts=unique.filter(e=>e.type==='subscription_timeout');
  const changes=unique.filter(e=>e.type==='stage_transition');
+ const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
  const metadata=unique.filter(e=>e.type==='metadata_resolved');
  const walletSet=new Set(),walletSells=new Set(),signatures=new Set();
  let buy=0,sell=0,buySol=0,sellSol=0,known=0,missing=0,capMissing=0,slotMissing=0;
@@ -99,13 +100,20 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
   const values=sample.map(t=>val(t.capSol,t.solUsd));
   const status=asOf<until?'WINDOW_NOT_ELAPSED':
    !values.length?'NO_OBSERVED_VALUATION':'OBSERVED_PARTIAL';
-  const peak=values.length?Math.max(...values):null;
-  const trough=values.length?Math.min(...values):null;
+  const peak=values.length?values.reduce((a,b)=>Math.max(a,b),-Infinity):null;
+  const trough=values.length?values.reduce((a,b)=>Math.min(a,b),Infinity):null;
   outcomes[name]={status,windowEndAt:until,observedTrades:sample.length,
    peakObservedUsd:peak,lowObservedUsd:trough,
    lastObservedUsd:values.length?values.at(-1):null,
    peakVsFirstSignalPct:entryFdv&&peak!==null?100*(peak/entryFdv-1):null,
    gapsObserved:gaps.filter(e=>e.at>entryAt&&e.at<=until).length,
+   checkpoint:checkpoints.find(e=>e.horizonMs===ms)?
+    (()=>{const e=checkpoints.find(x=>x.horizonMs===ms);return {
+     recordedAt:e.at,targetAt:e.targetAt,lateByMs:e.lateByMs,
+     observedNearCheckpoint:!!e.observedNearCheckpoint,
+     capSol:e.capSol??null,solUsd:e.solUsd??null,
+     source:'Recorded checkpoint, not independently verified on-chain'
+    }})():null,
    caveat:'Only valuations received while subscribed; not a complete historical market high or executable return'};
  }
  const candles=[...candleMap.values()].sort((a,b)=>a.at-b.at);
