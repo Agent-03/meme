@@ -350,17 +350,6 @@ function makeInspector(t){
  const liveSignalMetrics=e('div','fast-signal-metrics');
  liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
  overview.append(liveSignalPanel);
- overview.append(e('div','detail-label','AUTOMATED PAPER POSITION · NO LIVE ORDERS'));
- const paperPanel=e('section','paper-detail-panel');
- const paperHeading=e('strong','paper-detail-heading','NO SIMULATED POSITION');
- const paperDescription=e('p','detail-muted','Waiting for first qualifying volume signal');
- const paperDetails=e('div','paper-detail-stats');
- const paperExits=e('div','paper-exits');
- paperPanel.append(paperHeading,paperDescription,paperDetails,paperExits);
- overview.append(paperPanel);
- overview.append(e('div','detail-label','EARLY MOMENTUM FAILURE · SHADOW ONLY'));
- const shadowPanel=e('div','reason-panel','Shadow comparison starts with the next observed paper entry.');
- overview.append(shadowPanel);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -425,7 +414,7 @@ function makeInspector(t){
  compare.append(compareCards);
  grid.append(compare,overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,shadowPanel,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -445,89 +434,6 @@ function updateInspector(t){
   '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
- const paper=t.paper;
- const diag=t.paperDiagnostic;
- o.paperPanel.dataset.status=paper?.status||(diag?'NO_TRADE':'NONE');
- o.paperHeading.textContent=paper?'PAPER '+paper.status+
-  (paper.route==='FAST_VOLUME'?' · FAST VOLUME':' · STANDARD'):
-  diag?'WATCHLIST ONLY · NO PAPER TRADE':'NO PAPER POSITION YET';
- o.paperDescription.textContent=paper?.reason||
-  (diag?'Secondary engine checks: '+diag.status.replaceAll('_',' ')+
-   '. '+(diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')?
-    'Observed FDV exceeded the configured paper-entry band before qualification. No automatic chase or re-entry. ':
-    '')+'The watchlist promotion is independent of simulated entry qualification.':
-   'Normal route uses ~3s; stronger fast-volume candidates can qualify sooner if confirmed by subsequent real trades. No live orders.');
- if(paper){
-  const confirmedTime=paper.signalAt&&paper.status==='PENDING_ENTRY'?
-   ' · TIMED CONFIRM '+num(Math.min(paper.confirmationMs||3000,
-    Math.max(0,Date.now()-paper.signalAt))/1000,1)+'/'+
-    num((paper.confirmationMs||3000)/1000,1)+'S':'';
-  const lastExit=paper.lastExitReason?
-   ' · LAST EXIT '+paper.lastExitReason.replaceAll('_',' ')+
-   ' @ '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—'):'';
-  const pendingExit=paper.pendingExit?' · PENDING EXIT '+paper.pendingExit.reason.replaceAll('_',' '):'';
-  const observedPeak=paper.status==='CLOSED'&&paper.postExitPeakObservedFdvUsd?
-   ' · POST-EXIT OBSERVED PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
-   ' · LOW '+usd(paper.postExitTroughObservedFdvUsd)+
-   ' · '+(paper.postExitMonitorStatus||'WATCHING'):'';
-  const postExit=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
-   Number.isFinite(t.capUsd)?
-   ' · CURRENT OBSERVED FDV '+usd(t.capUsd)+
-   ' ('+num(100*(t.capUsd/paper.lastExitObservedFdvUsd-1),1)+'% AFTER SIM EXIT)':'';
-  o.paperDetails.textContent='SIGNAL '+(paper.entrySignalFdvUsd?usd(paper.entrySignalFdvUsd):'—')+confirmedTime+
-   ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
-   ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
-   ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
-   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+pendingExit+postExit+observedPeak+
-   (paper.monitoring?.status==='INTERRUPTED'?
-    ' · STOP MONITORING INTERRUPTED':paper.monitoring?.status==='ENDED_UNRESOLVED'?
-    ' · UNSOLD · MONITORING ENDED':'')+
-   ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
-    usd(paper.realizedProxyPnlUsd??0)+
-   (paper.unrealizedProxyPnlUsd!=null?
-    ' · UNREALIZED PROXY '+(paper.unrealizedProxyPnlUsd>=0?'+':'')+usd(paper.unrealizedProxyPnlUsd):'');
-  o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>{
-   const trigger=Number.isFinite(x.triggerFdvUsd)&&Number.isFinite(x.observedFdvUsd)?
-    ' · SIGNAL '+usd(x.triggerFdvUsd)+' → FILL '+usd(x.observedFdvUsd)+
-    ' ('+num((x.observedFdvUsd/x.triggerFdvUsd-1)*100,1)+'%, '+num(x.waitMs,0)+'ms)':
-    ' · legacy exit: decision-to-fill gap unavailable';
-   return e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
-    usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+
-    usd(x.proxyPnlUsd)+trigger+
-   (x.coverageGapAfterTrigger?' · GAP BETWEEN TRIGGER AND OBSERVED FILL':''));
-  }));
-  const evidence=paper.entryEvidence;
-  if(evidence)o.paperDetails.textContent+=' · ENTRY FLOW 3S '+num(evidence.buySol3s,2)+
-   ' SOL / '+num(evidence.uniqueBuyers3s,0)+' BUYERS · PEAK POST EXIT '+
-   usd(paper.postExitPeakObservedFdvUsd);
-  if(paper.postExitTrackingCoverage==='LEGACY_PARTIAL')
-   o.paperDetails.textContent+=' · LEGACY POST-EXIT HISTORY PARTIAL (EARLIER LOWS UNKNOWN)';
-  if(paper.execution?.status==='UNVERIFIED')
-   o.paperDetails.textContent+=' · EXECUTION UNVERIFIED (FDV PROXY ONLY)';
-  if(paper.execution?.status==='MODEL_ONLY')
-   o.paperDetails.textContent+=' · HYPOTHETICAL POOL MODEL '+usd(paper.execution.modeledRealizedPnlUsd)+
-    ' · STRESS '+usd(paper.execution.stressRealizedPnlUsd)+' · NOT A VERIFIED SALE';
- }else if(diag){
-  o.paperDetails.textContent='FDV '+(diag.fdvUsd!=null?usd(diag.fdvUsd):'—')+
-   ' · LAST CHECK '+new Date(diag.at).toLocaleTimeString()+
-   ' · 5S BUY '+(diag.buySol5s??'—')+' SOL · 5S SELL '+(diag.sellSol5s??'—')+
-   ' SOL · STANDARD FAILED: '+(diag.normalFailures?.join(', ')||'none')+
-   ' · FAST FAILED: '+(diag.fastFailures?.join(', ')||'none')+
-   ' · Missing live coverage can prevent a paper entry.';
-  o.paperExits.replaceChildren();
- }else{o.paperDetails.textContent='Research-only simulator · $100 default paper stake · no live trade execution';o.paperExits.replaceChildren()}
- const shadow=t.shadow;
- if(shadow){
-  const diff=paper?.status==='CLOSED'&&shadow.status==='CLOSED'?
-   ' · SHADOW MINUS PAPER '+(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd>=0?'+':'')+
-   usd(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd):' · PAIR NOT YET CLOSED';
-  o.shadowPanel.textContent='RESEARCH ONLY · '+shadow.status+
-   ' · PROXY '+(shadow.realizedProxyPnlUsd>=0?'+':'')+
-   usd(shadow.realizedProxyPnlUsd)+
-   ' · WEAK-FLOW SAMPLES '+(shadow.momentumFailureSamples??0)+
-   ' · LAST EXIT '+(shadow.lastExitReason||'NONE').replaceAll('_',' ')+diff+
-   ' · SAME ENTRY, SAME NEXT-TRADE EXECUTION · NO ORDERS';
- }else o.shadowPanel.textContent='No shadow trade for this token. Historical paper entries are intentionally not backfilled.';
  function renderStrategy(key,position){
   const card=o.strategyCards[key];
   const quality=position?.execution??null;
@@ -845,18 +751,6 @@ function render(){
  const runnerCount=currentSignals.filter(x=>x==='POTENTIAL_RUNNER').length;
  const riskCount=currentSignals.filter(x=>x==='EXIT_WARNING'||x==='MOMENTUM_WEAKENING').length;
  $('fastSignals').textContent='RUNNERS '+runnerCount+' · RISK '+riskCount;
- const paper=state.paper||{};
- $('paperStatus').textContent=paper.enabled?'PAPER OPEN '+num(paper.open??0,0)+
-  ' · CLOSED '+num(paper.closed??0,0)+
-  ' · PROXY '+(Number(paper.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(paper.totalClosedRealizedProxyPnlUsd??0)+
-  ' · MODEL ONLY '+num(paper.executionQuality?.modeledClosed??0,0)+
-   '/'+num(paper.closed??0,0):
-   'PAPER DISABLED';
- const shadow=state.shadow||{};
- $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
-  ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
-  ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
  const earlyCap=state.earlyCap||{};
  $('earlyCapStatus').textContent=earlyCap.enabled?
   'EARLY CAP OPEN '+num(earlyCap.open??0,0)+
@@ -866,16 +760,6 @@ function render(){
    usd(earlyCap.totalClosedRealizedProxyPnlUsd??0)+
   ' · 6K HITS '+num(earlyCap.reached6k??0,0):
    'EARLY CAP OFF';
- const firstRunner=state.firstRunner||{};
- $('firstRunnerStatus').textContent=firstRunner.enabled?
-  'FIRST RUNNER OPEN '+num(firstRunner.open??0,0)+
-  ' · PENDING '+num(firstRunner.pending??0,0)+
-  ' · CLOSED '+num(firstRunner.closed??0,0)+
-  ' · PROXY '+(Number(firstRunner.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(firstRunner.totalClosedRealizedProxyPnlUsd??0)+
-  ' · PAIRED '+num(firstRunner.pairedWithFirstAlert??0,0)+
-  ' · Δ '+(Number(firstRunner.pairedDifferenceUsd??0)>=0?'+':'')+
-   usd(firstRunner.pairedDifferenceUsd??0):'FIRST RUNNER OFF';
  const runnerHold=state.runnerHold||{};
  $('runnerHoldStatus').textContent=runnerHold.enabled?
   'RUNNER HOLD OPEN '+num(runnerHold.open??0,0)+
