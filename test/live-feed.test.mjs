@@ -58,6 +58,12 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.equal(state.paper.executionQuality.modeledClosed,1);
   assert.equal(state.firstAlert.enabled,true);
   assert.equal(state.runnerHold.enabled,true);
+  assert.equal(state.strategyLab.rows.length,5);
+  assert.equal(state.strategyLab.executionVerified,false);
+  assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').closed,1);
+  assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').modeledClosed,1);
+  assert.ok(state.strategyLab.rows.every(x=>Number.isInteger(x.closed)));
+  assert.equal(state.strategyLab.rows.find(x=>x.key==='runnerHold').matchedPair.sameEntryRequired,true);
   assert.ok(token.runnerHold,'Runner Hold should copy the newly observed First Alert entry');
   assert.equal(token.runnerHold.entrySequence,token.firstAlert.entrySequence);
   assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
@@ -112,6 +118,9 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   const replay=await response.json();
   assert.equal(replay.observations.trades,15);
   assert.equal(replay.paperSimulation.status,'CLOSED');
+  assert.equal(replay.strategyValidation.strategies.primary.violations,0);
+  assert.equal(replay.strategyValidation.strategies.firstAlert.violations,0);
+  assert.equal(replay.strategyValidation.strategies.runnerHold.violations,0);
   assert.equal(replay.paperSimulation.execution.status,'MODEL_ONLY');
   assert.equal(replay.paperSimulation.execution.modeledExitCount,1);
   assert.equal(replay.paperSimulation.execution.modeledRealizedPnlUsd,
