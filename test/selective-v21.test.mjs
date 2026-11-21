@@ -237,7 +237,7 @@ const earlyAlert=()=>stepSelectiveV21(null,earlyTick(3,3500),R,{
  newAlert:true,firstSignal:earlySignal}).position;
 test('early scout starts at $3.5K without any First Alert and buys on two LATER observations',()=>{
  const x=earlyTick(3,3500);
- assert.equal(assessV21EarlyScout(x).eligible,true);
+ assert.equal(assessV21EarlyScout(x,R).eligible,true);
  let p=earlyAlert();
  assert.equal(p.status,'WATCHING');
  assert.equal(p.alertSource,'EARLY_SCOUT');
@@ -269,7 +269,7 @@ test('early scout refuses incomplete subscriptions, creator sells, concentration
   {stage:'EXPIRED'},
   {fdvUsd:6800}
  ]){
-  const scout=assessV21EarlyScout(earlyTick(4,3600,changes));
+  const scout=assessV21EarlyScout(earlyTick(4,3600,changes),R);
   assert.equal(scout.eligible,false,JSON.stringify(changes));
  }
 });
