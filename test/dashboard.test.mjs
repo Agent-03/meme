@@ -111,3 +111,17 @@ test('fast entry/exit dashboard includes 3-second real signals and research-only
  assert.ok(css.includes('.fast-signal-panel'));
  assert.ok(css.includes('.intelligence-badge'));
 });
+
+
+test('paper-only HUD and token details never claim real orders',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ assert.ok(html.includes('id="paperStatus"'));
+ assert.ok(js.includes("PAPER ONLY"));
+ assert.ok(js.includes('NO LIVE ORDERS'));
+ assert.ok(js.includes('paper.entryFdvUsd'));
+ assert.ok(js.includes('paper.exits'));
+ assert.ok(css.includes('.paper-card-line'));
+ assert.ok(css.includes('.paper-detail-panel'));
+});
