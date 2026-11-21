@@ -112,3 +112,13 @@ test('Update A: discovery reservation survives provider confirmation and holds i
  assert.ok(!release.mints.includes('FRESH'),'Sample slot becomes available to pins after initial observation');
  assert.equal(release.pinnedWaiting.length,0);
 });
+
+
+test('open paper positions keep live subscription priority over idle pinned entries',()=>{
+ const p=(mint,at,paperStatus)=>token({mint,stage:'ENTRY_WATCH',entryPinnedAt:at,
+  paperStatus,tracking:true});
+ const list=[p('OLD',now-30000,null),p('PAPER',now-5000,'OPEN'),p('OLD2',now-20000,null)];
+ const plan=chooseSubscriptionPlan(list,1,usdPerSol,DEFAULT_RULES,now,0);
+ assert.deepEqual(plan.mints,['PAPER']);
+ assert.equal(plan.pinnedWaiting.length,2);
+});
