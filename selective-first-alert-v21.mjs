@@ -200,6 +200,16 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
     screeningReasons:p.screeningReasons}));
    return {position:p,events};
   }
+  // A dropped/stale trade feed cannot supply a second confirmation buy.
+  // Reset any pending sequence before observations resume rather than
+  // carrying an old buy across an unknown coverage gap.
+  if(x.isNewTrade===true&&!freshTrade(x,r)){
+   if(p.status==='PENDING_ENTRY'){
+    p.status='WATCHING';p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
+    p.reason='CONFIRMATION_RESET_UNVERIFIED_TRADE_COVERAGE';
+   }
+   return {position:p,events};
+  }
   if(!freshTrade(x,r)||x.seq<=p.alertSequence||
    x.seq<=(p.lastObservationSequence??p.alertSequence))return {position:p,events};
   p.lastObservationSequence=x.seq;updatedPeak(p,x);
@@ -267,7 +277,7 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
    continuation.failureReasons:evaluated.failures;
   if(!setup||entryFailures.length){
    p.status='WATCHING';p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
-   p.reason=!setup?'WAITING_FOR_DIRECT_OR_OBSERVED_RECLAIM':
+   p.reason=!setup?'WAITING_FOR_DIRECT_RECLAIM_OR_STRONG_CONTINUATION':
     'SCREENED: '+evaluated.failures.join(', ');
    return {position:p,events};
   }
