@@ -8,7 +8,7 @@ const TIME_FIELDS=['closedAt','lastExitAt','openedAt','signalAt','alertAt','runn
 const date=p=>TIME_FIELDS.map(k=>p?.[k]).find(finite)??null;
 const earliest=p=>[p.signalAt,p.alertAt,p.runnerSignalAt,p.openedAt,p.closedAt].find(finite)??null;
 const labelFor=new Map(STRATEGY_SPECS.map(s=>[s.key,s.label]));
-const statusSet=new Set(['ALL','OPEN','PENDING_ENTRY','CLOSED','CANCELLED','UNRESOLVED']);
+const statusSet=new Set(['ALL','OPEN','PENDING_ENTRY','WATCHING','CLOSED','CANCELLED','UNRESOLVED']);
 export const HISTORY_STRATEGIES=Object.freeze(['all',...STRATEGY_SPECS.map(s=>s.key)]);
 export function normalizeTradeHistoryQuery(query={}){
  const strategy=String(query.strategy??'all');
@@ -82,6 +82,7 @@ export function listTradeHistory(maps,{query={},tokens=new Map()}={}){
    const bucket=byStrategy[key];
    if(p.status==='OPEN')bucket.open++;
    else if(p.status==='PENDING_ENTRY')bucket.pending++;
+   else if(p.status==='WATCHING')bucket.pending++;
    else if(p.status==='CLOSED')bucket.closed++;
    else if(p.status==='CANCELLED')bucket.cancelled++;
    else if(p.status==='UNRESOLVED')bucket.unresolved++;
