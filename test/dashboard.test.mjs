@@ -195,3 +195,12 @@ test('per-token strategy comparison distinguishes FDV proxy from execution quali
  assert.ok(js.includes('quality.modeledRealizedPnlUsd'));
  assert.ok(js.includes('quality.stressRealizedPnlUsd'));
 });
+
+test('Runner Hold is visible as an independent fourth paper strategy',()=>{
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ assert.match(js,/renderStrategy\('runnerHold',t\.runnerHold\)/);
+ assert.match(js,/FOUR STRATEGIES/);
+ assert.match(html,/id="runnerHoldStatus"/);
+ assert.match(js,/PAIRED/);
+});
