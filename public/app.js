@@ -14,6 +14,10 @@ const ago=t=>t?Math.max(0,Math.floor((Date.now()-t)/1000))+'s ago':'Not observed
 const age=t=>{const s=Math.max(0,Math.floor((Date.now()-Number(t))/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'};
 const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'?u.href:null}catch{return null}};
 const STATUS={QUEUED:'QUEUED',SAMPLING:'SAMPLING',MONITORING:'MONITORING',ENTRY_WATCH:'ENTRY WATCH',REJECTED:'REJECTED',EXPIRED:'EXPIRED'};
+const SIGNAL_LABELS={POTENTIAL_RUNNER:'RUNNER',ENTRY_OPPORTUNITY:'ENTRY WATCH',
+ PINNED_MONITORING:'PINNED',MOMENTUM_WEAKENING:'VOLUME DOWN',
+ EXIT_WARNING:'EXIT RISK',EXIT_ZONE_WATCH:'EXIT ZONE',
+ DATA_STALE:'STALE',DATA_GAP:'NO STREAM',NOT_MONITORED:'',SCANNING:''};
 const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY'};
 const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
@@ -115,7 +119,7 @@ function makeCard(t,lane){
  const totalBuy=e('span','positive animated-number','0'),totalSell=e('span','negative animated-number','0');
  scoreValue.append(totalBuy,document.createTextNode(' / '),totalSell);
  score.append(scoreKey,scoreValue);metrics.append(cap,activity,score);
- const status=e('div','status-row'),tag=e('span','pill'),setupBadge=e('span','setup-label'),other=e('span','status-secondary');status.append(tag,setupBadge,other);
+ const status=e('div','status-row'),tag=e('span','pill'),setupBadge=e('span','setup-label'),signalBadge=e('span','intelligence-badge'),other=e('span','status-secondary');status.append(tag,setupBadge,signalBadge,other);
  const reason=e('p','token-reason');
  const risk=e('div','risk-flag');
  const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
@@ -129,7 +133,7 @@ function makeCard(t,lane){
   dismiss.onclick=event=>{event.stopPropagation();void dismissEntry(t.mint)};
   wrapper.append(row,dismiss);root=wrapper;
  }
- return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,setupBadge,other,reason,risk,fill,lastImage:t.image||null};
+ return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,setupBadge,signalBadge,other,reason,risk,fill,lastImage:t.image||null};
 }
 function updateCard(ref,t,lane){
  ref.select.classList.toggle('selected',selected===t.mint);
@@ -150,6 +154,10 @@ function updateCard(ref,t,lane){
   firstSetup:t.decision?.setupType;
  ref.setupBadge.textContent=SETUP_LABELS[showSetup]||'';
  ref.setupBadge.hidden=!SETUP_LABELS[showSetup];
+ const liveSignal=t.intelligence?.state||'';
+ ref.signalBadge.textContent=SIGNAL_LABELS[liveSignal]||'';
+ ref.signalBadge.hidden=!SIGNAL_LABELS[liveSignal];
+ ref.signalBadge.dataset.signal=liveSignal;
  ref.other.textContent=t.tracking?
   (t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED')+
    (t.coverage?.firstFiveSecondsUnobserved?' · LATE':'')+
@@ -159,9 +167,9 @@ function updateCard(ref,t,lane){
   t.subscriptionStatus==='waiting_capacity'?'⚠ NO SLOT':
   t.subscriptionStatus==='queued'?'◌ QUEUED':'○ IDLE';
  ref.reason.textContent=lane==='entry'?
-  ((t.entryStatus||'PINNED')+' · FIRST ALERT '+
-   (t.firstSignal?.capUsd!=null?usd(t.firstSignal.capUsd):'not recorded')+
-   ' · '+(SETUP_NAMES[firstSetup]||'Legacy entry')):
+  ((t.intelligence?.reason||t.entryStatus||'PINNED')+' · FIRST ALERT '+
+   (t.firstSignal?.capUsd!=null?usd(t.firstSignal.capUsd):'not recorded')):
+  liveSignal==='POTENTIAL_RUNNER'?t.intelligence.reason:
   (t.decisionReason||'Awaiting assessment');
  const directSales=creator.sells||0;
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
@@ -169,7 +177,7 @@ function updateCard(ref,t,lane){
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
- ref.root.title=(t.name||'Token')+' · '+(t.decisionReason||'')+' · '+(t.tracking?'Active subscription':'Not currently subscribed');
+ ref.root.title=(t.name||'Token')+' · '+(t.intelligence?.reason||t.decisionReason||'')+' · '+(t.tracking?'Active subscription':'Not currently subscribed');
 }
 // Preserve row DOM nodes while the stream updates; clearing the container every
 // refresh interrupts the browser's wheel scrolling and scroll anchoring.
@@ -262,6 +270,13 @@ function makeInspector(t){
  const description=e('p','detail-description');overview.append(description);
  overview.append(e('div','detail-label','SUBSCRIPTION DECISION'));
  const decisionPanel=e('div','reason-panel');overview.append(decisionPanel);
+ overview.append(e('div','detail-label','FAST 3-SECOND ENTRY / EXIT SIGNAL · RESEARCH ONLY'));
+ const liveSignalPanel=e('div','fast-signal-panel');
+ const liveSignalStatus=e('strong','fast-signal-state','COLLECTING');
+ const liveSignalText=e('p','detail-muted','Requires confirmed recent trades');
+ const liveSignalMetrics=e('div','fast-signal-metrics');
+ liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
+ overview.append(liveSignalPanel);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -305,7 +320,7 @@ function makeInspector(t){
  source.append(replayLink);risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -316,6 +331,15 @@ function updateInspector(t){
  if(o.lastImage!==(t.image||null)){o.lastImage=t.image||null;o.imageBox.replaceChildren(avatar(t,true))}
  o.decisionPanel.textContent=(t.entryPinnedAt!==null?(t.entryStatus||'PINNED ENTRY'):STATUS[t.stage]||t.stage)+
   ': '+(t.decisionReason||'Pending decision');
+ const intel=t.intelligence||{},metrics=intel.metrics||{},liveState=intel.state||'SCANNING';
+ o.liveSignalPanel.dataset.signal=liveState;
+ o.liveSignalStatus.textContent=SIGNAL_LABELS[liveState]||liveState.replaceAll('_',' ');
+ o.liveSignalText.textContent=intel.reason||'Waiting for confirmed recent trades';
+ const displayVol=x=>Number.isFinite(x)?num(x,3)+' SOL':'—';
+ o.liveSignalMetrics.textContent='CURRENT 3S BUY '+displayVol(metrics.buySol3s)+
+  '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
+  '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
+  '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -361,15 +385,18 @@ function updateInspector(t){
  o.entryText.textContent=Number.isFinite(t.entryPinnedAt)?
   ('Pinned '+new Date(t.entryPinnedAt).toLocaleString()+
    '. This token remains in Entries and receives highest subscription priority until dismissed. '+
-   (t.entryStatus==='RISK ALERT'?'WARNING: elevated loss/selling risk detected. ':
+   (liveState==='EXIT_WARNING'?'WARNING: heavy sell-side risk observed; consider liquidity and exposure. ':
+    liveState==='MOMENTUM_WEAKENING'?'WARNING: 3-second volume has weakened. ':
+    liveState==='EXIT_ZONE_WATCH'?'Observed preferred $10K–$11K exit-watch valuation zone; execution is unverified. ':
+    t.entryStatus==='RISK ALERT'?'WARNING: elevated loss/selling risk detected. ':
     !t.tracking?'Live trade coverage is interrupted; waiting to resubscribe. ':
     d.qualified?'Current entry criteria remain active. ':'Entry criteria are no longer active. ')+
    'No orders are placed.'):
   d.qualified?
   'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
   d.inZone?'In your preferred '+zone+' FDV area; verifying volume, distinct wallet participation and fast buying flow.':
-  'Update A recognizes Early Accumulation (from '+usd(state.rules?.earlyMinUsd??6500)+
-  ' FDV), Momentum Breakout (up to '+usd(state.rules?.breakoutMaxUsd??25000)+
+  'Early-accumulation signals begin near '+usd(state.rules?.earlyMinUsd??6000)+
+  ' FDV, while Momentum Breakout is monitored up to '+usd(state.rules?.breakoutMaxUsd??25000)+
   ') and Sell Absorption. All require observed buying pressure and wallet breadth. Creator selling alone does not reject a token.';
  const linkHash=JSON.stringify(t.links||{});
  if(linkHash!==o.linksHash){o.linksHash=linkHash;addLinks(o.links,t.links)}
