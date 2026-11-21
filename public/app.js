@@ -784,24 +784,34 @@ function renderMarketSentiment(){
   return item;
  }):[e('span',null,'Awaiting observations…')]));
  const plot=$('sentimentTimeline');
- const points=(Array.isArray(m.timeline)?m.timeline:[])
-  .filter(p=>Number.isFinite(p?.score)&&p.score>=0&&p.score<=100).slice(-45);
+ const view=window.MemeSentimentTimeline.project(m.timeline,{
+  asOf:Date.now(),sessionStartedAt:m.sessionStartedAt
+ });
+ const points=view.points;
+ const context=$('sentimentTimelineContext');
+ const contextText=view.mode==='HISTORY'?'PREVIOUS SESSION · HISTORICAL':
+  view.mode==='STALE'?'PREVIOUS DATA · NOT LIVE':
+  view.mode==='EMPTY'?'AWAITING COVERED FLOW':
+  view.stale?'STALE · LAST OBSERVATION '+age(view.lastAt):
+  view.hasGaps?'LIVE SAMPLE · GAPS SHOWN':'LIVE OBSERVED SAMPLE';
+ if(context)context.textContent=contextText;
  const line=svg('line',{x1:0,y1:48,x2:440,y2:48,
   stroke:'#334258','stroke-dasharray':'4 5'});
  const elements=[line];
  if(points.length){
-  const coords=points.map((p,i)=>[
-   points.length===1?220:2+i/(points.length-1)*436,
-   90-p.score*.8]);
-  if(coords.length>1){
-   elements.push(svg('path',{d:coords.map((p,i)=>(i?'L':'M')+
-    p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' '),
-    fill:'none',stroke:regime==='BULLISH'?'#6ecfa4':
-    regime==='BEARISH'?'#ed90a1':'#a9baff','stroke-width':2.5,
-    'stroke-linejoin':'round','stroke-linecap':'round'}));
+  for(const segment of view.segments){
+   if(segment.length>1){
+    elements.push(svg('path',{d:segment.map((p,i)=>
+     (i?'L':'M')+p.x.toFixed(1)+' '+p.y.toFixed(1)).join(' '),
+     fill:'none',stroke:view.mode==='HISTORY'||view.stale?'#71839a':
+     regime==='BULLISH'?'#6ecfa4':
+     regime==='BEARISH'?'#ed90a1':'#a9baff','stroke-width':2.5,
+     'stroke-linejoin':'round','stroke-linecap':'round'}));
+   }
   }
-  const latest=coords.at(-1);
-  elements.push(svg('circle',{cx:latest[0],cy:latest[1],r:4,fill:'#f3f7ff'}));
+  const latest=points.at(-1);
+  elements.push(svg('circle',{cx:latest.x,cy:latest.y,r:3.5,
+   fill:view.stale||view.mode==='HISTORY'?'#71839a':'#f3f7ff'}));
  }else{
   const label=svg('text',{x:220,y:54,'text-anchor':'middle',
    fill:'#8193ac','font-size':11});
@@ -810,7 +820,8 @@ function renderMarketSentiment(){
  }
  plot.replaceChildren(...elements);
  plot.setAttribute('aria-label',points.length?
-  'Research sentiment score: '+points.length+' recent observations':
+  'Research sentiment timeline, '+contextText+'. '+points.length+
+  ' observed points'+(view.hasGaps?', with disconnected intervals':''):
   'No observed sentiment score yet');
  const reasons=Array.isArray(m.reasons)?m.reasons:[];
  const source=state.mode==='DEMO'?'Synthetic demo, not live Pump.fun data.':
