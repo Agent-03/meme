@@ -81,3 +81,34 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots){
  }
  return [...set];
 }
+
+export function chooseStaleRecoveryProbe(tokens,activeMints,plannedMints,{
+ now=Date.now(),lastProbeAt=null,intervalMs=60000,slots=12
+}={}){
+ const current=[...activeMints],limit=Math.max(0,Math.floor(Number(slots)||0));
+ if(limit===0||Number.isFinite(lastProbeAt)&&now-lastProbeAt<intervalMs)
+  return {mints:current,probeMint:null};
+ const byMint=new Map(tokens.map(t=>[t.mint,t]));
+ const critical=t=>t&&(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus));
+ const fresh=t=>t&&!Number.isFinite(t.entryPinnedAt)&&
+  !t.entryDismissed&&Number.isFinite(t.launched)&&
+  t.launched<=now&&now-t.launched<=45000&&
+  ['QUEUED','SAMPLING','MONITORING'].includes(t.stage);
+ // Prefer a discovery candidate selected by the normal scheduler;
+ // fall back to the freshest launch if that candidate is already subscribed.
+ const candidates=[...new Set([...plannedMints,
+  ...tokens.filter(fresh).sort((a,b)=>b.launched-a.launched).map(t=>t.mint)])];
+ const candidate=candidates.find(m=>!current.includes(m)&&fresh(byMint.get(m)));
+ if(!candidate)return {mints:current,probeMint:null};
+ if(current.length>=limit){
+  const replaceAt=current.findIndex(m=>{
+   const t=byMint.get(m);
+   return t&&!critical(t)&&!Number.isFinite(t.entryPinnedAt);
+  });
+  if(replaceAt<0)return {mints:current,probeMint:null};
+  current.splice(replaceAt,1);
+ }
+ current.push(candidate);
+ return {mints:current,probeMint:candidate};
+}
