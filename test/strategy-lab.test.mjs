@@ -17,7 +17,7 @@ test('independent strategy cohorts do not sum hypothetical accounts together',()
  const runner=new Map([['a',pos('a',-2,2,6000)]]);
  const result=buildStrategyLab({primary,shadow,firstAlert:alert,runnerHold:hold,
   firstRunner:runner});
- assert.equal(result.rows.length,7);
+ assert.equal(result.rows.length,8);
  assert.deepEqual(result.rows.map(x=>x.key),STRATEGY_SPECS.map(x=>x.key));
  const p=result.rows[0],s=result.rows[1],h=result.rows[4],r=result.rows[5];
  assert.equal(p.closed,2);assert.equal(p.open,1);assert.equal(p.wins,1);
