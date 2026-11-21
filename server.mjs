@@ -516,6 +516,7 @@ function handleMessage(raw){
    for(const t of items.values()){
     if(t.tracking)coverageGap(t,Date.now(),'provider_auth_lost');
     t.tracking=false;
+    updateSignal(t,Date.now());
    }
    active.clear();confirmed.clear();requestedAt.clear();
   }
@@ -571,6 +572,7 @@ function connect(){
   for(const t of items.values()){
    if(t.tracking)coverageGap(t,Date.now(),'websocket_disconnected');
    t.tracking=false;
+   updateSignal(t,Date.now());
   }
   active.clear();confirmed.clear();requestedAt.clear();
   if(!shuttingDown)setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
@@ -771,6 +773,7 @@ createServer(async(req,res)=>{
    if(previous!=='EXPIRED')record({type:'stage_transition',mint,at:Date.now(),
     from:previous,to:'EXPIRED',reason:t.decisionReason});
    t.decision=null;t.tracking=false;
+   updateSignal(t,Date.now());
   }
   if(active.has(mint)){
    record({type:'subscription_closed',mint,at:Date.now(),
