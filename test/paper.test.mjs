@@ -38,7 +38,8 @@ test('paper trade takes 70% at $10k and remaining 30% at $15k with proxy costs',
  assert.equal(final.position.exits.length,2);
  assert.equal(final.events[0].exit.reason,'FINAL_TARGET');
  assert.ok(final.position.realizedProxyPnlUsd>0);
- assert.equal(stepPaper(final.position,tick(5,17000),r).events.length,0);
+ assert.equal(stepPaper(final.position,tick(5,17000),r).events.filter(e=>e.action==='EXIT').length,0);
+ assert.equal(stepPaper(final.position,tick(5,17000),r).position.postExitPeakObservedFdvUsd,17000);
 });
 test('paper stops below entry even if token never rose first; uses observed adverse quote',()=>{
  const s=stepPaper(null,tick(1,6500),r).position;
