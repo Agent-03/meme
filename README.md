@@ -26,7 +26,7 @@ The recorder also saves metadata updates, subscription requests/confirmations, t
 
 ### Durable local storage
 
-Daily JSON-lines files live at \`.data/journal/YYYY-MM-DD.ndjson\`. Each record contains a format version, process run ID and unique sequence number. Data is appended, **not overwritten**, and regularly flushed (default ~125ms). Ctrl+C and SIGTERM await the last flush. Replay deduplicates partially retried records. Recording errors, disk backpressure and dropped observations are exposed in \`GET /api/health\`, \`GET /api/state\`, and the red **REC DEGRADED** UI warning.
+Daily JSON-lines files live at \`.data/journal/YYYY-MM-DD.ndjson\`. Each record contains a format version, process run ID and unique sequence number. Data is appended, **not overwritten**, and regularly flushed (default ~125ms). Ctrl+C and SIGTERM await the last flush. A hard power failure or forced process kill can still lose the most recent buffered events. Replay deduplicates partially retried records. Recording errors, disk backpressure and dropped observations are exposed in \`GET /api/health\`, \`GET /api/state\`, and the red **REC DEGRADED** UI warning.
 
 The files are **not automatically deleted** and can grow with trading volume: monitor available disk space, back them up, and secure access to your computer. The \`.data/\` folder is ignored by Git. API credentials and authenticated WebSocket envelopes are **not recorded**.
 
@@ -37,8 +37,8 @@ The files are **not automatically deleted** and can grow with trading volume: mo
 Windows PowerShell inside the \`meme\` project folder:
 
 ~~~powershell
-npm.cmd run replay -- <SOLANA_MINT>
-npm.cmd run replay -- <SOLANA_MINT> --out .data/replays/token.json
+npm.cmd run replay -- YOUR_TOKEN_MINT
+npm.cmd run replay -- YOUR_TOKEN_MINT --out .data/replays/token.json
 ~~~
 
 Or select a token in the inspector and click **REPLAY OBSERVED HISTORY** to view \`GET /api/replay?mint=<SOLANA_MINT>\` in the browser.
