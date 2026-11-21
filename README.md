@@ -43,6 +43,57 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update A — execution realism (paper-only, additive)
+
+**The legacy FDV-ratio P&L is preserved unchanged** as `realizedProxyPnlUsd`,
+including historical results already in `.data/*-positions.json`. All three
+current paper strategies now share `execution.mjs`, an **additive**,
+independently recorded execution-quality assessment.
+
+Each new simulated OPEN and EXIT carries raw same-observation evidence:
+reference-trade SOL amount and side, quote context, canonical-pool status and
+provider-reported reserves when present. A microscopic sell transaction is
+**not** treated as liquidity for an entire $100 hypothetical sell. Observations
+below 1% of the approximate order notional are flagged
+`TINY_REFERENCE_TRADE`, and those below 10% are flagged
+`SMALL_REFERENCE_TRADE`. These flags are warnings, not guarantees that an
+order would fail.
+
+A trade is `UNVERIFIED` by default. A separate hypothetical
+`MODEL_ONLY` scenario can be computed **only** when the same observed trade
+confirms a SOL quote, a resolved canonical pool, a canonical pool identifier
+and positive provider-reported *both-side pool reserves in UI units*.
+Bonding-curve fields, observed trading volume, FDV, pool guesses and
+historically absent observations are **never** substituted for liquidity.
+The model uses the SOL-side reserve, pool quote currency, a simplified
+constant-product price-impact formula, and configured fee/slippage assumptions
+to estimate entry sizing and each partial or full exit. It does **not**
+verify the actual route, token decimals, reserves at our hypothetical order
+time, executable amount, transaction landing, transfer restrictions, spread,
+or whether the provider's snapshot reflects pre- versus post-trade reserves.
+
+For comparison, the stress model assumes **half the provider-reported reserve**
+and **300 additional basis points of adverse costs per side**. Both model
+numbers are scenarios, not actual proceeds. If an entry, **any partial exit**,
+or any necessary observation lacks sufficient evidence, the full
+execution-adjusted trade P&L remains **null / UNVERIFIED**. Never substitute
+zero, the original FDV proxy, or a confidently reported dollar profit.
+Historical entries with no captured execution audit are
+`LEGACY_UNASSESSED`, with **no fabricated backfill**.
+
+The per-token dashboard now explicitly labels FDV profits as `PROXY`, adds
+`EXECUTION UNVERIFIED` and tiny-reference-trade warnings, and displays
+optional `POOL MODEL (NOT VERIFIED)` and stress results. Aggregate strategy
+status reports how many closed trades are modelable, and `/api/replay`
+returns the contemporaneously recorded model evidence when available.
+Model-only subset P&L is NOT the total strategy return.
+
+No live orders or wallet paths were added. Entry qualification, profit targets,
+first-sell exits, stops, position timing and subscription policy are unchanged.
+New evidence affects **reporting only**, not decision making or exit fills.
+This version is suitable for evaluating execution *uncertainty*, not for
+asserting realistic profits or a verified fill.
+
 ## First Alert strategy — independent paper-only experiment
 
 MEME RADAR now compares **three strategies side by side on each token**:
