@@ -29,7 +29,7 @@ const position=(name,status='OPEN')=>({
 const snapshot=async(file)=>JSON.parse(await readFile(file,'utf8'));
 async function start(cwd){
  const child=spawn(process.execPath,['--import',preload,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+  cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',
    JOURNAL_DIR:join(cwd,'.data/journal')},
   stdio:['ignore','pipe','pipe']
