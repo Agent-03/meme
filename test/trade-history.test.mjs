@@ -46,9 +46,10 @@ test('filter by strategy and status and search for archived mint, symbol or name
  assert.equal(listTradeHistory(maps(),{query:{strategy:'primary',status:'CLOSED'},
   tokens}).total,1);
  assert.equal(listTradeHistory(maps(),{query:{status:'OPEN'}}).total,1);
- assert.equal(listTradeHistory(maps(),{query:{search:'rocket'},tokens}).total,1);
- assert.equal(listTradeHistory(maps(),{query:{search:'rkt'},tokens}).total,1);
+ assert.equal(listTradeHistory(maps(),{query:{search:'rocket'},tokens}).total,2);
+ assert.equal(listTradeHistory(maps(),{query:{search:'rkt'},tokens}).total,2);
  assert.equal(listTradeHistory(maps(),{query:{search:mint('C').slice(0,8)}}).total,1);
+ assert.equal(listTradeHistory(maps(),{query:{strategy:'primary',search:'rocket'},tokens}).total,1);
  assert.equal(listTradeHistory(maps(),{query:{search:'not-here'}}).total,0);
  assert.equal(listTradeHistory(maps(),{query:{strategy:'earlyCap'}}).rows[0].strategy,
   'earlyCap');
