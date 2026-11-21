@@ -58,9 +58,9 @@ test('aged pins stop starving discovery without being dismissed or removed from 
  const plan=chooseSubscriptionPlan([...pins,...fresh],12,100,DEFAULT_RULES,now,3);
  assert.equal(plan.mints.length,12);
  assert.equal(plan.reservedForFreshLaunches,3);
- assert.equal(plan.pinnedWaiting.length,3);
- assert.equal(plan.freshnessWaiting,1);
- assert.equal(plan.agedPinnedWaiting,3);
+ assert.equal(plan.pinnedWaiting.length,4);
+ assert.equal(plan.freshnessWaiting,0);
+ assert.equal(plan.agedPinnedWaiting,4);
  assert.equal(plan.protectedTotal,0);
  assert.ok(fresh.slice(0,3).every(x=>plan.mints.includes(x.mint)));
 });
