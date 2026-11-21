@@ -3,7 +3,7 @@ import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
-import {analyzeToken,chooseSubscriptions,DEFAULT_RULES} from './decision.mjs';
+import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
@@ -18,6 +18,7 @@ const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
+const discoveryReserve=Math.max(0,Math.min(100,Math.floor(Number(process.env.DISCOVERY_SLOT_RESERVE??3))));
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const rules={...DEFAULT_RULES,
  entryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
@@ -25,8 +26,14 @@ const rules={...DEFAULT_RULES,
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
  minUniqueBuyers:Number(process.env.MIN_15S_UNIQUE_BUYERS||3),
  rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4),
+ earlyMinUsd:Number(process.env.EARLY_ENTRY_MIN_USD||6500),
+ breakoutMaxUsd:Number(process.env.BREAKOUT_MAX_USD||25000),
+ absorptionMaxUsd:Number(process.env.ABSORPTION_MAX_USD||18000),
+ discoveryReserve,
  monitorMs:Math.min(180000,trackingMs),entryMs:trackingMs};
 if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
+if(rules.earlyMinUsd>rules.entryMinUsd||rules.breakoutMaxUsd<=rules.entryMaxUsd)
+ throw Error('EARLY_ENTRY_MIN_USD must be <= entry minimum and BREAKOUT_MAX_USD must exceed the entry maximum');
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
@@ -39,7 +46,7 @@ try{
   for(const record of Array.isArray(data.pins)?data.pins:[]){
    if(typeof record?.mint==='string'&&Number.isFinite(record.pinnedAt))
     pinnedEntries.set(record.mint,{mint:record.mint,pinnedAt:record.pinnedAt,
-     name:safeName(record.name),symbol:safeName(record.symbol)});
+     name:safeName(record.name),symbol:safeName(record.symbol),firstSignal:record.firstSignal||null});
   }
   for(const mint of Array.isArray(data.dismissed)?data.dismissed:[]){
    if(typeof mint==='string'&&mint.length<=80)dismissedEntries.add(mint);
@@ -125,13 +132,16 @@ function normalizeMetadataToken(x){
   mint:x.mint,name:safe(x.name)||'Unnamed',symbol:safe(x.symbol)||'—',
   launched:Date.now(),description:'',image:null,links:{},
   metadata:'pending',metadataError:null,metadataSource:null,uri:safe(x.uri,600),
-  trades:[],totals:createLedger(),evidence:[],capSol,capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
+  trades:[],totals:createLedger(),evidence:[],capSol,initialCapSol:capSol,
+  capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
   creator,creatorInitialBuySol:Number.isFinite(x.solAmount)?x.solAmount:null,
   stage:dismissedEntries.has(x.mint)?'EXPIRED':pinnedEntries.has(x.mint)?'ENTRY_WATCH':previous?'REJECTED':'QUEUED',
   decisionReason:dismissedEntries.has(x.mint)?'Manually dismissed from Entries':pinnedEntries.has(x.mint)?
    'Pinned entry restored; monitoring until manually dismissed':previous?.reason||'Queued for initial trade sample',
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
-  startedTrackingAt:null,decision:null,
+  firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
+  startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
+  subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
 }
@@ -170,7 +180,10 @@ function saveSnapshot(){
    mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
    description:t.description,image:t.image,links:t.links,uri:t.uri,
    metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
-   capSol:t.capSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
+   capSol:t.capSol,initialCapSol:t.initialCapSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
+   firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
+   confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
+   coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,
    creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:t.entryPinnedAt,entryDismissed:!!t.entryDismissed,
@@ -204,11 +217,18 @@ function restoreSnapshot(){
    t.metadataError=safe(saved.metadataError,220)||null;
    t.capObserved=Number.isFinite(saved.capObserved)?saved.capObserved:null;
    t.peakCapSol=Number.isFinite(saved.peakCapSol)?saved.peakCapSol:t.capSol;
+   t.initialCapSol=Number.isFinite(saved.initialCapSol)?saved.initialCapSol:t.capSol;
+   t.firstConfirmedAt=Number.isFinite(saved.firstConfirmedAt)?saved.firstConfirmedAt:null;
+   t.lastConfirmedAt=Number.isFinite(saved.lastConfirmedAt)?saved.lastConfirmedAt:null;
+   t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
+   t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
+   t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    const oldStage=String(saved.stage||'');
    t.entryPinnedAt=pinnedEntries.get(t.mint)?.pinnedAt??null;
    t.entryDismissed=dismissedEntries.has(t.mint);
+   t.firstSignal=pinnedEntries.get(t.mint)?.firstSignal||saved.firstSignal||null;
    t.stage=t.entryDismissed?'EXPIRED':t.entryPinnedAt!==null?'ENTRY_WATCH':
     oldStage==='REJECTED'?'REJECTED':
     oldStage!=='EXPIRED'&&Date.now()-t.launched<300000?'QUEUED':'EXPIRED';
@@ -239,12 +259,23 @@ function assess(t,now=Date.now()){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
-  pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol});
+  t.firstSignal={
+   at:now,setupType:result.setupType,capUsd:result.capUsd,capSol:t.capSol,
+   baselineUsd:result.baselineUsd,
+   buySol15s:result.flow['15s'].buySol,buyers15s:result.flow['15s'].buyers,
+   buyShare15s:result.flow['15s'].buyShare,flowStrength:result.strength,
+   firstConfirmedAt:t.firstConfirmedAt,
+   launchObservationDelayMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched)
+  };
+  pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol,
+   firstSignal:t.firstSignal});
   saveEntries();
   result.stage='ENTRY_WATCH';
-  result.reason='Entry criteria triggered; pinned for long-term monitoring until manually dismissed';
+  result.reason='Qualified '+result.setupType?.replaceAll('_',' ').toLowerCase()+'; pinned until manually dismissed';
+  result.originalSetupType=t.firstSignal.setupType;
  }
  if(isPinned(t)&&t.entryPinnedAt===null)t.entryPinnedAt=pinnedEntries.get(t.mint).pinnedAt;
+ if(isPinned(t)&&!t.firstSignal)t.firstSignal=pinnedEntries.get(t.mint).firstSignal||null;
  t.stage=result.stage;t.decisionReason=result.reason;t.decision=result;
  if(t.stage==='REJECTED'&&oldStage!=='REJECTED'){
   persistedRejections.set(t.mint,{mint:t.mint,reason:result.reason,at:now});
@@ -382,6 +413,7 @@ if(!demo){
   const t=normalizeMetadataToken({mint,name:pin.name,symbol:pin.symbol});
   t.launched=pin.pinnedAt;
   t.entryPinnedAt=pin.pinnedAt;
+  t.firstSignal=pin.firstSignal||null;
   t.entryDismissed=false;
   t.stage='ENTRY_WATCH';
   t.decisionReason='Pinned entry restored from durable watchlist; live subscription pending';
