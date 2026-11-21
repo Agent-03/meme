@@ -152,7 +152,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const slots=clamp(Math.floor(Number(capacity)||0),0,1000);
  const liveEligible=t=>Number.isFinite(subscriptionPriority(t,solUsd,rules,now));
  const pins=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed)
-  .sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
+  .sort((a,b)=>Number(b.paperStatus==='OPEN')-Number(a.paperStatus==='OPEN')||
+   Number(b.tracking)-Number(a.tracking)||
    a.entryPinnedAt-b.entryPinnedAt);
  const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&liveEligible(t))
   .sort((a,b)=>subscriptionPriority(b,solUsd,rules,now)-
