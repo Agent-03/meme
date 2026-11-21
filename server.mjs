@@ -1038,101 +1038,91 @@ async function refreshSolPrice(){
  emit();
 }
 restoreSnapshot();
-// An interrupted confirmation cannot be trusted across process restarts:
- // there is no continuous trade observation during the downtime.
+// Reconcile ALL three independently persisted strategy ledgers. An interrupted
+// pending entry is cancelled; an OPEN paper position remains OPEN but is marked
+// as having incomplete observation coverage (never an invented sale).
 if(!demo){
- let canceled=0;
- for(const p of paperPositions.values()){
-  if(p.status!=='PENDING_ENTRY')continue;
-  p.status='CANCELLED';p.closedAt=Date.now();
-  p.reason='COLLECTOR_RESTART_INTERRUPTED_CONFIRMATION';
-  const t=items.get(p.mint);if(t)t.paperStatus='CANCELLED';
-  record({type:'paper_trade',mint:p.mint,action:'CANCEL',
-   at:p.closedAt,paperOnly:true,status:p.status,
-   reason:p.reason,entryFdvUsd:null,
-   realizedProxyPnlUsd:0,remainingFraction:0});
-  canceled++;
+ const at=Date.now();
+ for(const {positions,tag,save,key} of ledgers()){
+  let changes=0;
+  for(const [mint,previous] of positions){
+   let next=previous,changed=false;
+   const pending=reconcilePendingRestart(next,{at,strategy:tag,
+    reason:tag==='first_alert_trade'?
+     'COLLECTOR_RESTART_INTERRUPTED_FIRST_ALERT_ENTRY':
+     tag==='shadow_trade'?'COLLECTOR_RESTART_INTERRUPTED_SHADOW_CONFIRMATION':
+     'COLLECTOR_RESTART_INTERRUPTED_CONFIRMATION'});
+   if(pending.changed){
+    next=pending.position;changed=true;record(pending.event);
+   }
+   // A dismissed watchlist is authoritative. Never recover an OPEN ledger
+   // silently under a previously dismissed mint.
+   if(dismissedEntries.has(mint)){
+    const dismissed=transitionPositionOnDismiss(next,{at,strategy:tag});
+    if(dismissed.changed){next=dismissed.position;changed=true;record(dismissed.event)}
+   }else if(next.status==='OPEN'){
+    const interrupted=interruptPositionCoverage(next,{at,reason:'collector_restart'});
+    if(interrupted.changed){next=interrupted.position;changed=true}
+   }
+   if(!changed)continue;
+   positions.set(mint,next);changes++;
+   const token=items.get(mint);if(token&&key)token[key]=next.status;
+  }
+  if(changes)save();
  }
- if(canceled)savePaperPositions();
-}
-// Interrupted first-alert pending entries cannot be reinterpreted as fresh.
-if(!demo){
- let cancelled=0;
- for(const p of firstAlertPositions.values()){
-  if(p.status!=='PENDING_ENTRY')continue;
-  p.status='CANCELLED';p.closedAt=Date.now();
-  p.reason='COLLECTOR_RESTART_INTERRUPTED_FIRST_ALERT_ENTRY';
-  const t=items.get(p.mint);if(t)t.firstAlertStatus='CANCELLED';
-  record({type:'first_alert_trade',strategy:'FIRST_ALERT_ANY_SELL',
-   mint:p.mint,at:p.closedAt,paperOnly:true,shadowOnly:true,
-   action:'CANCEL',status:p.status,reason:p.reason,
-   alertAt:p.alertAt,entryFdvUsd:null,realizedProxyPnlUsd:0});
-  cancelled++;
- }
- if(cancelled)saveFirstAlertPositions();
-}
-// Entries are durable even if the recent-trade snapshot is missing or incomplete.
-if(!demo){
+ // Replay only the saved pin/entry record. No historical trades, entry quotes
+ // or order fills are manufactured from a snapshot or signal timestamp.
+ let restored=0;
  for(const [mint,pin] of pinnedEntries){
-  if(items.has(mint)||dismissedEntries.has(mint)||
-   !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint))continue;
+  if(items.has(mint)||dismissedEntries.has(mint)||!isValidMint(mint))continue;
   const t=normalizeMetadataToken({mint,name:pin.name,symbol:pin.symbol});
   t.launched=pin.pinnedAt;
   t.entryPinnedAt=pin.pinnedAt;
   t.firstSignal=pin.firstSignal||null;
-  t.entryDismissed=false;
-  t.stage='ENTRY_WATCH';
-  t.decisionReason='Pinned entry restored from durable watchlist; live subscription pending';
-  items.set(mint,t);
-  enqueueMetadata(t);
+  t.entryDismissed=false;t.stage='ENTRY_WATCH';
+  t.decisionReason='Pinned entry restored; awaiting verified live subscription';
+  items.set(mint,t);enqueueMetadata(t);restored++;
  }
-}
-// An OPEN position in the durable ledger must remain monitorable even if
-// the smaller recent-token snapshot or separate watchlist file was missing.
-// Recover only observed facts stored in the paper position; don't invent ticks.
-if(!demo){
- let recovered=0;
- for(const p of paperPositions.values()){
-  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
-   !isValidMint(p.mint))continue;
-  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered paper position',
-   symbol:'PAPER',marketCapSol:null});
-  t.launched=Number.isFinite(p.signalAt)?p.signalAt:Date.now();
-  t.entryPinnedAt=Number.isFinite(p.openedAt)?p.openedAt:Date.now();
-  t.firstSignal={at:t.entryPinnedAt,setupType:'RECOVERED_PAPER_OPEN',
-   capUsd:p.entryFdvUsd??null,signalAt:p.signalAt??null};
-  t.stage='ENTRY_WATCH';
-  t.paperStatus='OPEN';t.paperSeq=Math.max(t.paperSeq||0,
-   p.entrySequence||0,p.lastExitSequence||0);
-  t.decisionReason='Paper position restored from ledger; waiting for fresh live coverage';
-  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
-   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
-  items.set(p.mint,t);enqueueMetadata(t);recovered++;
+ for(const [mint,p] of new Map([
+  ...[...paperPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...shadowPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN')
+ ])){
+  if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
+  let t=items.get(mint);
+  if(!t){
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??p.openedAt??Date.now();
+   const original=pinnedEntries.get(mint);
+   t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
+    symbol:original?.symbol||'PAPER',marketCapSol:null});
+   t.launched=paper?.signalAt??alert?.alertAt??anchor;
+   t.entryPinnedAt=original?.pinnedAt??anchor;
+   t.firstSignal=original?.firstSignal||{
+    at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
+    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??null};
+   t.stage='ENTRY_WATCH';
+   pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
+    symbol:t.symbol,firstSignal:t.firstSignal});
+   items.set(mint,t);enqueueMetadata(t);restored++;
+  }
+  // Snapshot could exist without a persisted pin or with stale token statuses.
+  t.paperStatus=paperPositions.get(mint)?.status??null;
+  t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
+  t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint)));
+  if(!isPinned(t)){
+   t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
+   t.firstSignal=t.firstSignal??{at:t.entryPinnedAt,
+    setupType:'RECOVERED_OPEN_POSITION'};
+   t.stage='ENTRY_WATCH';
+   pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
+    symbol:t.symbol,firstSignal:t.firstSignal});
+   restored++;
+  }
+  t.decisionReason='OPEN simulated position restored; coverage interrupted until new trade confirmation';
  }
- if(recovered){saveEntries();saveSnapshot()}
-}
-// An observed OPEN first-alert position retains a subscription after restart.
-// Recover only the recorded watchlist signal, not an imagined earlier trade.
-if(!demo){
- let recovered=0;
- for(const p of firstAlertPositions.values()){
-  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
-   !isValidMint(p.mint))continue;
-  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered first alert',
-   symbol:'ALERT',marketCapSol:null});
-  t.launched=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
-  t.entryPinnedAt=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
-  t.firstSignal={at:t.entryPinnedAt,setupType:p.setupType||'RECOVERED_FIRST_ALERT',
-   capUsd:p.alertFdvUsd??null};
-  t.stage='ENTRY_WATCH';t.firstAlertStatus='OPEN';
-  t.paperSeq=Math.max(t.paperSeq||0,p.alertSequence||0,p.entrySequence||0,
-   p.pendingExit?.triggerSequence||0);
-  t.decisionReason='First Alert position recovered; waiting for live exit observations';
-  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
-   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
-  items.set(p.mint,t);enqueueMetadata(t);recovered++;
- }
- if(recovered){saveEntries();saveSnapshot()}
+ if(restored){saveEntries();saveSnapshot()}
 }
 if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
 else{
