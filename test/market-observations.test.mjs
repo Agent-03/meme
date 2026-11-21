@@ -29,7 +29,11 @@ test('first trade above $10K or $20K is NOT a breakout; only later below-to-abov
  const crosses=m.trade(base(START+600,205));
  assert.deepEqual(crosses.filter(e=>e.type==='market_observation_crossing')
   .map(e=>e.thresholdUsd),[10000,20000]);
- assert.equal(crosses.filter(e=>e.type==='market_observation_continuation').length,1);
+ assert.equal(crosses.filter(e=>e.type==='market_observation_continuation').length,0,
+  'One big price jump across two levels is not sustained momentum');
+ assert.equal(m.trade(base(START+700,210)).filter(e=>
+  e.type==='market_observation_continuation').length,1);
+ assert.equal(m.summary(START+800).windows[60000].observedTenKToTwentyKContinuations,1);
  assert.equal(m.summary(START+700).windows[60000].tenKCrossings,1);
  assert.equal(m.summary(START+700).windows[60000].twentyKCrossings,1);
 });
