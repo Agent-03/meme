@@ -99,6 +99,7 @@ export function assessEntryExecution({
   observedFdvUsd:positive(fdvUsd)?fdvUsd:null,
   notionalUsd:positive(stakeUsd)?stakeUsd:null,
   ...obs,source:reserve.source??null,reason:reserve.reason??null,
+  canonicalPool:reserve.pool??null,
   reserveQuoteSol:reserve.quoteReserveSol??null,model:null,stress:null,
   note:'Neither FDV nor the observed reference trade is an executable buy quote.'};
  if(!positive(stakeUsd)||!positive(fdvUsd)){
@@ -139,6 +140,7 @@ export function assessExitExecution({
   observedFdvUsd:positive(fdvUsd)?fdvUsd:null,
   fraction,estimatedReferenceNotionalUsd:rounded(notionalUsd),
   ...obs,source:reserve.source??null,reason:reserve.reason??null,
+  canonicalPool:reserve.pool??null,
   reserveQuoteSol:reserve.quoteReserveSol??null,model:null,stress:null,
   note:'Observed trade price/FDV does not prove this position could be sold.'};
  if(!positive(fdvUsd)||!positive(fraction)){exit.reason='INVALID_EXIT_INPUT';return exit}
@@ -148,6 +150,10 @@ export function assessExitExecution({
   exit.reason='ENTRY_EXECUTION_UNVERIFIED';return exit;
  }
  if(!reserve.available)return exit;
+ if(reserve.pool!==entryExecution.canonicalPool){
+  exit.reason='POOL_CHANGED_BETWEEN_ENTRY_AND_EXIT';
+  return exit;
+ }
  const base=modelExit({normalizedUnits:entryExecution.model.normalizedUnits,
   fdvUsd,fraction,reserveUsd:reserve.quoteReserveUsd,
   exitSlippageBps,feeBpsPerSide});
