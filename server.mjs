@@ -76,11 +76,16 @@ const paperRules={...DEFAULT_PAPER_RULES,
  entrySlippageBps:Number(process.env.PAPER_ENTRY_SLIPPAGE_BPS||100),
  exitSlippageBps:Number(process.env.PAPER_EXIT_SLIPPAGE_BPS||100),
  feeBpsPerSide:Number(process.env.PAPER_FEE_BPS||30),
- maxHoldMs:Number(process.env.PAPER_MAX_HOLD_MS||60000)
+ maxHoldMs:Number(process.env.PAPER_MAX_HOLD_MS||60000),
+ absoluteMaxHoldMs:Number(process.env.PAPER_ABSOLUTE_MAX_HOLD_MS||180000),
+ minSignalConfirmMs:Number(process.env.PAPER_CONFIRM_MS||3000),
+ maxEntryWaitMs:Number(process.env.PAPER_ENTRY_TIMEOUT_MS||9000),
+ minPreviousBuySol3s:Number(process.env.PAPER_MIN_PREVIOUS_3S_BUY_SOL||0.15),
+ postTakeProfitTrailPct:Number(process.env.PAPER_POST_TP_TRAIL_PCT||0.12)
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
- 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs']){
+ 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
   throw Error('Invalid paper configuration '+key);
 }
@@ -124,7 +129,8 @@ function paperStats(){
   unresolved:all.filter(p=>p.status==='UNRESOLVED').length,
   closedWithPositiveProxy:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
   totalClosedRealizedProxyPnlUsd:Math.round(closed.reduce((n,p)=>n+(p.realizedProxyPnlUsd||0),0)*100)/100,
-  stakeUsd:paperRules.stakeUsd,entryRange:[paperRules.entryMinUsd,paperRules.entryMaxUsd],
+  stakeUsd:paperRules.stakeUsd,confirmationMs:paperRules.minSignalConfirmMs,
+  entryRange:[paperRules.entryMinUsd,paperRules.entryMaxUsd],
   targetRange:[paperRules.firstTargetUsd,paperRules.finalTargetUsd],
   maxConcurrentPositions:maxPaperPositions,
   caveat:'Only simulated, observed-FDV-ratio proxy trades. No order book, route, executable fill or verified slippage.'
@@ -418,7 +424,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
   stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
   lastTradeAt:lastTrade,intelligence:t.intelligence
  };
- const {position,events}=stepPaper(prior,current,prior?.ruleSnapshot||paperRules);
+ const {position,events}=stepPaper(prior,current,{...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
  if(events.length){
   paperPositions.set(t.mint,position);
