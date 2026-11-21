@@ -83,3 +83,20 @@ test('no simulated performance or insider linkage is claimed by signal engine',(
  assert.equal(a.metrics.observedEarlyBuyerSales.ownerLinksVerified,false);
  assert.match(a.metrics.note,/No confirmed insider relationships/);
 });
+
+
+test('short 3-second buy slowdown alone is not a sell warning while 5-second SOL flow stays bullish',()=>{
+ const trades=[
+  trade(5500,'buy','A',1.2),trade(5000,'buy','B',1.2),
+  trade(4600,'buy','C',1.2),trade(4000,'buy','D',1.0),
+  trade(1500,'buy','E',.4),trade(1000,'buy','F',.2),
+  trade(450,'sell','S',.15)
+ ];
+ const t=token({trades,capSol:70,peakCapSol:72,
+  entryPinnedAt:NOW-7000,firstSignal:{capUsd:6500}});
+ const a=evaluateIntelligence(t,NOW,150);
+ assert.equal(a.metrics.volumeFade,true);
+ assert.equal(a.metrics.volumeFadeConfirmed,false);
+ assert.notEqual(a.state,'MOMENTUM_WEAKENING');
+ assert.notEqual(a.state,'EXIT_WARNING');
+});
