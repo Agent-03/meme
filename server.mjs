@@ -21,7 +21,8 @@ const journal=journalEnabled?new EventJournal({
  directory:process.env.JOURNAL_DIR||'.data/journal',
  flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125)
 }):null;
-function record(event){if(journal)journal.append(event)}
+let shuttingDown=false;
+function record(event){if(journal&&!shuttingDown)journal.append(event)}
 function journalState(){return journal?journal.status():{
  enabled:false,storage:null,queued:0,written:0,dropped:0,writeFailures:0,
  lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
@@ -125,8 +126,26 @@ function available(){
 function countTradeMessage(){
  rollCycle();usage.count++;totalTrades++;queueUsageWrite();
 }
-process.on('SIGINT',()=>{writeUsage();saveSnapshot();saveEntries();process.exit(0)});
-process.on('SIGTERM',()=>{writeUsage();saveSnapshot();saveEntries();process.exit(0)});
+async function shutdown(){
+ if(shuttingDown)return;
+ try{
+  writeUsage();saveSnapshot();saveEntries();
+  // Record loss of live observation explicitly and flush all pending journal rows.
+  const at=Date.now();
+  for(const t of items.values())if(t.tracking)
+   record({type:'coverage_gap',mint:t.mint,at,
+    reason:'collector_shutdown',lastTradeAt:t.totals.lastObservedAt});
+  if(ws&&ws.readyState===1)ws.close();
+  shuttingDown=true;
+  if(journal)await journal.close();
+  process.exit(0);
+ }catch(error){
+  console.error('Shutdown journal flush failed:',String(error?.message||error));
+  process.exit(1);
+ }
+}
+process.on('SIGINT',()=>{void shutdown()});
+process.on('SIGTERM',()=>{void shutdown()});
 const safe=(s,max=140)=>typeof s==='string'?s.slice(0,max):'';
 let emitting=false;
 function emit(){
@@ -337,7 +356,7 @@ function markConfirmed(t,mint,now,via){
 function writeOutcomeCheckpoints(now=Date.now()){
  for(const t of items.values()){
   const signalAt=t.firstSignal?.at;
-  if(!Number.isFinite(signalAt)||t.entryDismissed)continue;
+  if(!Number.isFinite(signalAt))continue;
   if(!Array.isArray(t.checkpointDone))t.checkpointDone=[];
   for(const horizonMs of [60000,300000,600000]){
    if(now<signalAt+horizonMs||t.checkpointDone.includes(horizonMs))continue;
@@ -505,7 +524,7 @@ function connect(){
    t.tracking=false;
   }
   active.clear();confirmed.clear();requestedAt.clear();
-  setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
+  if(!shuttingDown)setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
  });
 }
 async function refreshSolPrice(){
@@ -544,7 +563,7 @@ else{
  let i=0;
  function next(){
   const [name,symbol]=names[i%names.length];
-  const mint=('Demo'+String(i).padStart(6,'0')+'abcdef123456789ABCDEFGHJKLMNPQRSTUVWXYZ').slice(0,44);
+  const mint=('Demo'+String(i+1).replace(/0/g,'A')+'A'.repeat(43)).slice(0,44);
   create({mint,name,symbol,marketCapSol:25+Math.random()*14});
   const t=items.get(mint);t.description='Synthetic demo token, not on-chain';i++;
  }
@@ -555,6 +574,9 @@ else{
    const now=Date.now(),side=Math.random()>.43?'buy':'sell';
    const x={at:now,side,wallet:'DemoWallet'+Math.floor(Math.random()*30),sol:Math.random()*.4,
     capSol:Math.max(3,(t.capSol||28)+(Math.random()-.47)*1.2)};
+   record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
+    sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
+    signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
    appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;assess(t,now);
   }
   emit();
