@@ -106,8 +106,12 @@ function makeCard(t,lane){
  const cap=e('div'),capKey=e('span','key','EST. FDV'),capValue=e('b');
  cap.append(capKey,capValue);
  const activity=e('div'),activityKey=e('span','key','5S BUY / SELL'),activityValue=e('b');
+ const flowBuy=e('span','positive animated-number','0'),flowSell=e('span','negative animated-number','0');
+ activityValue.append(flowBuy,document.createTextNode(' / '),flowSell);
  activity.append(activityKey,activityValue);
  const score=e('div'),scoreKey=e('span','key','TOTAL BUY / SELL'),scoreValue=e('b','lifetime-value');
+ const totalBuy=e('span','positive animated-number','0'),totalSell=e('span','negative animated-number','0');
+ scoreValue.append(totalBuy,document.createTextNode(' / '),totalSell);
  score.append(scoreKey,scoreValue);metrics.append(cap,activity,score);
  const status=e('div','status-row'),tag=e('span','pill'),other=e('span','status-secondary');status.append(tag,other);
  const reason=e('p','token-reason');
@@ -123,7 +127,7 @@ function makeCard(t,lane){
   dismiss.onclick=event=>{event.stopPropagation();void dismissEntry(t.mint)};
   wrapper.append(row,dismiss);root=wrapper;
  }
- return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
+ return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
 }
 function updateCard(ref,t,lane){
  ref.select.classList.toggle('selected',selected===t.mint);
@@ -131,16 +135,14 @@ function updateCard(ref,t,lane){
  ref.name.textContent=t.name||'Unnamed token';
  ref.symbol.textContent='$'+(t.symbol||'—')+' · '+t.mint.slice(0,7)+'…';
  ref.ageLabel.textContent=age(t.launched);
- ref.capValue.textContent=t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):t.capSol!==null&&t.capSol!==undefined?num(t.capSol,2)+' SOL':'—';
+ updateNumber(ref.capValue,t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):t.capSol!==null&&t.capSol!==undefined?num(t.capSol,2)+' SOL':'—');
  const m=flow(t),decision=t.decision||{},creator=decision.creator||{};
  ref.activityKey.textContent=windowName.toUpperCase()+' BUY / SELL';
- ref.activityValue.replaceChildren(e('span','positive',String(m.buys??0)),document.createTextNode(' / '),e('span','negative',String(m.sells??0)));
+ updateNumber(ref.flowBuy,String(m.buys??0));
+ updateNumber(ref.flowSell,String(m.sells??0));
  const total=t.market?.totals||{};
- ref.scoreValue.replaceChildren(
-  e('span','positive',num(total.buys??0,0)),
-  document.createTextNode(' / '),
-  e('span','negative',num(total.sells??0,0))
- );
+ updateNumber(ref.totalBuy,num(total.buys??0,0));
+ updateNumber(ref.totalSell,num(total.sells??0,0));
  ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
  ref.other.textContent=t.tracking?(t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED'):t.subscriptionStatus==='requested'?'◌ REQUESTED':'○ IDLE';
  ref.reason.textContent=lane==='entry'?
@@ -279,16 +281,16 @@ function updateInspector(t){
  o.fdv.replaceChildren(document.createTextNode(t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):'—'),e('small','',t.capSol!==null&&t.capSol!==undefined?' · '+num(t.capSol,3)+' SOL FDV':' · FDV unavailable'));
  const ticks=t.market?.chart||[],sig=ticks.length?ticks.length+'-'+ticks.at(-1).at+'-'+ticks.at(-1).capSol:'none';
  if(sig!==o.chartHash){o.chartHash=sig;renderChart(o.chart,ticks)}
- o.widgets.buys.textContent=num(m.buys??0,0);o.widgets.sells.textContent=num(m.sells??0,0);
- o.widgets.buyers.textContent=num(m.buyers??0,0);
+ updateNumber(o.widgets.buys,num(m.buys??0,0));updateNumber(o.widgets.sells,num(m.sells??0,0));
+ updateNumber(o.widgets.buyers,num(m.buyers??0,0));
  o.widgets.volume.textContent=m.buySol===null||m.sellSol===null||m.buySol===undefined||m.sellSol===undefined?'—':
   ((m.buySol-m.sellSol>=0?'+':'')+num(m.buySol-m.sellSol,3)+' SOL');
  o.widgets.volume.className=m.buySol!==undefined&&m.sellSol!==undefined&&m.buySol!==null&&m.sellSol!==null?
  (m.buySol>=m.sellSol?'positive':'negative'):'';
- o.totals.buys.textContent=num(total.buys??0,0);
- o.totals.sells.textContent=num(total.sells??0,0);
- o.totals.buyers.textContent=(total.buyersTruncated?'≥':'')+num(total.buyers??0,0);
- o.totals.sol.textContent=total.totalSol===null||total.totalSol===undefined?'—':num(total.totalSol,4)+' SOL';
+ updateNumber(o.totals.buys,num(total.buys??0,0));
+ updateNumber(o.totals.sells,num(total.sells??0,0));
+ updateNumber(o.totals.buyers,(total.buyersTruncated?'≥':'')+num(total.buyers??0,0));
+ updateNumber(o.totals.sol,total.totalSol===null||total.totalSol===undefined?'—':num(total.totalSol,4)+' SOL');
  o.lifetimeNote.textContent=
   'Observed trade coverage only · '+num(total.knownVolumeEvents??0,0)+' volume-bearing events · '+
   num(total.missingVolumeEvents??0,0)+' events missing SOL amount. '+
@@ -328,14 +330,15 @@ function render(){
  $('streamStatus').textContent=offline?'Local dashboard offline':online?'PumpDev stream connected':'Reconnecting…';
  $('streamNote').textContent=state.mode==='DEMO'?'SYNTHETIC DATA':state.authed?'Authenticated trade monitoring':'Launch only · waiting for trade authentication';
  $('streamType').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':state.authed?'AUTHENTICATED':'LAUNCH-ONLY';
- $('launches').textContent=num(state.launches??0,0);
- $('tracked').textContent=num(state.subscriptions??0,0);
+ updateNumber($('launches'),num(state.launches??0,0));
+ updateNumber($('tracked'),num(state.subscriptions??0,0));
  const tokens=state.tokens||[];
  const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
  const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
- $('entryCount').textContent=num(entries.length,0);$('rejectedCount').textContent=num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0);
- $('tradeMessages').textContent=num(state.trades??0,0);
+ updateNumber($('entryCount'),num(entries.length,0));
+ updateNumber($('rejectedCount'),num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0));
+ updateNumber($('tradeMessages'),num(state.trades??0,0));
  $('remaining').textContent=num(state.quota?.localRemaining,0)+' / '+num(state.quota?.limit,0);
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
@@ -364,7 +367,7 @@ async function refresh(){
  if(loading){needRefresh=true;return}loading=true;
  try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('Status '+r.status);
   const data=await r.json();if(!Array.isArray(data.tokens))throw Error('Invalid state');
-  Object.assign(state,data);offline=false;render();
+  observeActivity(data);Object.assign(state,data);offline=false;render();
  }catch{offline=true;render()}
  finally{loading=false;if(needRefresh){needRefresh=false;setTimeout(refresh,220)}}
 }
