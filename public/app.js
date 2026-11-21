@@ -1,212 +1,246 @@
 'use strict';
 const $=id=>document.getElementById(id);
-const e=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=String(text);return n};
-const svgNS='http://www.w3.org/2000/svg';
-const svg=(tag,attrs={})=>{const n=document.createElementNS(svgNS,tag);for(const[k,v]of Object.entries(attrs))n.setAttribute(k,String(v));return n};
-const nf=new Intl.NumberFormat('en-US',{maximumFractionDigits:1});
-const integer=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Math.floor(Number(v)).toLocaleString('en-US');
-const num=(v,digits=2)=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toLocaleString('en-US',{maximumFractionDigits:digits});
-const money=v=>{
+const e=(tag,cls,value)=>{const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=String(value);return n};
+const xmlns='http://www.w3.org/2000/svg';
+const svg=(tag,attributes={})=>{const n=document.createElementNS(xmlns,tag);for(const[k,v]of Object.entries(attributes))n.setAttribute(k,String(v));return n};
+const usd=v=>{
  if(v===null||v===undefined||!Number.isFinite(Number(v)))return '—';
  const n=Number(v),a=Math.abs(n);
  return '$'+(a>=1e9?(n/1e9).toFixed(2)+'B':a>=1e6?(n/1e6).toFixed(2)+'M':a>=1e3?(n/1e3).toFixed(1)+'K':n.toFixed(2));
 };
-const pct=(v,d=1)=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(v*100).toFixed(d)+'%';
-const change=v=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':(v>=0?'+':'')+Number(v).toFixed(2)+'%';
-const age=v=>{const x=Math.max(0,Math.floor((Date.now()-Number(v))/1000));return x<60?x+'s':x<3600?Math.floor(x/60)+'m':Math.floor(x/3600)+'h'};
-const safeUrl=s=>{try{const u=new URL(s);return u.protocol==='https:'?u.href:null}catch{return null}};
-const statuses={pending:'PENDING',queued:'QUEUED',loading:'LOADING',loaded:'LOADED',partial:'PARTIAL',unavailable:'FAILED',unsupported:'UNSUPPORTED',skipped:'SKIPPED',missing:'MISSING',demo:'DEMO'};
-const statusClass=s=>s==='loaded'?'good':['unavailable','unsupported','skipped'].includes(s)?'bad':'warn';
-const view={tokens:[],quota:{},price:{}};
-let windowName='5s',filter='all',query='',selected=null,busy=false,pending=false,serverOffline=false,lastRenderedAt=0;
-const rows=new Map();
+const num=(v,d=2)=>v===null||v===undefined||!Number.isFinite(Number(v))?'—':Number(v).toLocaleString('en-US',{maximumFractionDigits:d});
+const percent=(v)=>v===null||v===undefined?'—':(v*100).toFixed(0)+'%';
+const ago=t=>t?Math.max(0,Math.floor((Date.now()-t)/1000))+'s ago':'Not observed';
+const age=t=>{const s=Math.max(0,Math.floor((Date.now()-Number(t))/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'};
+const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'?u.href:null}catch{return null}};
+const STATUS={QUEUED:'QUEUED',SAMPLING:'SAMPLING',MONITORING:'MONITORING',ENTRY_WATCH:'ENTRY WATCH',REJECTED:'REJECTED',EXPIRED:'EXPIRED'};
+const state={tokens:[],pipeline:{},quota:{},price:{}};
+let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false;
+const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
+let inspector=null;
 function imageUrls(source){
  const url=safeUrl(source);if(!url)return[];
- const arr=[url],u=new URL(url),i=u.pathname.indexOf('/ipfs/');
- if(i>=0){const path=u.pathname.slice(i)+u.search;for(const host of ['https://pump.mypinata.cloud','https://gateway.pinata.cloud','https://ipfs.io']){const x=host+path;if(!arr.includes(x))arr.push(x)}}
- return arr.slice(0,4);
-}
-function avatar(t,big=false){
- const wrap=e('div','avatar'+(big?' big':'')),letter=e('span','',((t.symbol||t.name||'?')[0]||'?').toUpperCase());wrap.append(letter);
- const urls=imageUrls(t.image);
- if(urls.length){const img=e('img');img.alt=(t.name||'Token')+' artwork';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';let i=0;
- img.onerror=()=>{i++;if(i<urls.length)img.src=urls[i];else img.remove()};img.src=urls[0];wrap.append(img)}
- return wrap;
-}
-function link(parent,label,url){
- const href=safeUrl(url);if(!href)return;
- const a=e('a','',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';parent.append(a);
-}
-function metric(t){return t.market?.windows?.[windowName]||null}
-function getCapLabel(t){return t.capUsd!==null&&t.capUsd!==undefined?money(t.capUsd):t.capSol!==null&&t.capSol!==undefined?num(t.capSol,2)+' SOL':'—'}
-function createRow(t){
- const b=e('button','token-row');b.type='button';b.dataset.mint=t.mint;
- const asset=e('div','cell asset'),icon=avatar(t),info=e('div','asset-text'),name=e('div','asset-name'),symbol=e('div','asset-symbol');
- info.append(name,symbol);asset.append(icon,info);
- const aged=e('div','cell age'),fdv=e('div','cell fdv'),flow=e('div','cell flow'),share=e('div','cell share'),meta=e('div','cell');
- b.append(asset,aged,fdv,flow,share,meta);
- b.onclick=()=>{selected=t.mint;detail=null;render()};
- return {root:b,asset,icon,name,symbol,aged,fdv,flow,share,meta,lastImage:t.image||null};
-}
-function updateRow(r,t){
- r.name.textContent=t.name||'Unnamed';r.symbol.textContent='$'+(t.symbol||'—')+' · '+t.mint.slice(0,7)+'…';
- r.aged.textContent=age(t.launched);
- r.fdv.replaceChildren(e('strong','',getCapLabel(t)),e('span','',t.capSol===null||t.capSol===undefined?'Not resolved':num(t.capSol,3)+' SOL · FDV'));
- const m=metric(t)||{};
- const buys=e('strong','',String(m.buys??0)),sells=e('em','',String(m.sells??0)),volume=e('small','',m.totalSol===null||m.totalSol===undefined?'Volume —':num(m.totalSol,3)+' SOL');
- r.flow.replaceChildren(buys,document.createTextNode(' / '),sells,volume);
- const p=m.buyShare;
- const bar=e('span','mini-track'),fill=e('span');fill.style.width=(p===null||p===undefined?0:Math.max(0,Math.min(100,p*100)))+'%';bar.append(fill);
- r.share.replaceChildren(document.createTextNode(pct(p,0)),bar);
- const status=e('span','tag '+statusClass(t.metadata),statuses[t.metadata]||'PENDING');
- r.meta.replaceChildren(status);
- if(r.lastImage!==(t.image||null)){const fresh=avatar(t);r.asset.replaceChild(fresh,r.icon);r.icon=fresh;r.lastImage=t.image||null}
- r.root.classList.toggle('active',t.mint===selected);
- r.root.setAttribute('aria-pressed',String(t.mint===selected));
- r.root.title=t.name+' · '+(t.tracking?'Streaming trades':'Not currently streaming trades');
-}
-function chart(container,points){
- container.replaceChildren();
- const series=(points||[]).filter(x=>Number.isFinite(x.capSol));
- if(series.length<2){container.append(e('div','chart-empty','Waiting for valuation ticks'));return}
- const w=340,h=115,pad=9,min=Math.min(...series.map(x=>x.capSol)),max=Math.max(...series.map(x=>x.capSol)),range=Math.max(.0001,max-min),first=series[0].at,last=series[series.length-1].at,timeRange=Math.max(1000,last-first);
- const coords=series.map(x=>[pad+(x.at-first)/timeRange*(w-pad*2),pad+(max-x.capSol)/range*(h-pad*2)]);
- const d=coords.map((p,i)=>(i?'L':'M')+p[0].toFixed(2)+','+p[1].toFixed(2)).join(' ');
- const rising=series[series.length-1].capSol>=series[0].capSol;
- const graph=svg('svg',{viewBox:'0 0 '+w+' '+h,role:'img','aria-label':'Observed fully diluted market cap from recent streamed trades'});
- const defs=svg('defs'),grad=svg('linearGradient',{id:'chartFill',x1:0,y1:0,x2:0,y2:1}),base=rising?'#7edcbe':'#f19aa9';
- grad.append(svg('stop',{offset:'0%','stop-color':base,'stop-opacity':'.22'}),svg('stop',{offset:'100%','stop-color':base,'stop-opacity':0}));
- defs.append(grad);graph.append(defs);
- for(let i=1;i<=3;i++)graph.append(svg('line',{x1:pad,y1:h*i/4,x2:w-pad,y2:h*i/4,stroke:'#424158','stroke-width':'.7','stroke-dasharray':'3 6'}));
- graph.append(svg('path',{d:d+' L'+coords[coords.length-1][0]+','+(h-pad)+' L'+pad+','+(h-pad)+' Z',fill:'url(#chartFill)'}));
- graph.append(svg('path',{d,fill:'none',stroke:base,'stroke-width':2.4,'stroke-linejoin':'round','stroke-linecap':'round'}));
- const tip=coords[coords.length-1];graph.append(svg('circle',{cx:tip[0],cy:tip[1],r:3.5,fill:base}));
- container.append(graph);
-}
-let detail=null;
-function createDetail(t){
- const root=e('div','detail-body');
- const header=e('div','detail-header'),img=e('div'),who=e('div'),name=e('div','detail-name'),mint=e('div','detail-mint');
- img.append(avatar(t,true));who.append(name,mint);header.append(img,who);root.append(header);
- const desc=e('div','detail-description');root.append(desc);
- root.append(e('div','segment-title','FULLY DILUTED VALUATION'));
- const fdv=e('div','detail-fdv'),price=e('strong'),sol=e('small');fdv.append(price,sol);root.append(fdv);
- const plot=e('div','chart-card'),graph=e('div'),legend=e('div','chart-caption');legend.append(e('span','','OBSERVED TICKS · UP TO 5 MIN'),e('span','','SOL FDV'));plot.append(graph,legend);root.append(plot);
- root.append(e('div','segment-title','HIGH-FREQUENCY FLOW · SELECTED WINDOW'));
- const metrics=e('div','mini-metrics'),widgets={};
- for(const [key,label] of [['buys','BUY TRADES'],['sells','SELL TRADES'],['rate','MESSAGES / SEC'],['vol','NET SOL FLOW']]){
-  const item=e('div','mini-metric'),l=e('label','',label),v=e('strong');item.append(l,v);metrics.append(item);widgets[key]=v;
+ const urls=[url],parsed=new URL(url),idx=parsed.pathname.indexOf('/ipfs/');
+ if(idx!==-1){
+  const suffix=parsed.pathname.slice(idx)+parsed.search;
+  for(const host of ['https://pump.mypinata.cloud','https://gateway.pinata.cloud','https://ipfs.io']){
+   const alternate=host+suffix;if(!urls.includes(alternate))urls.push(alternate);
+  }
  }
- root.append(metrics);
- const entries={};
- root.append(e('div','segment-title','STREAM QUALITY'));
- for(const [key,label] of [['buyers','Distinct buyers'],['share','Buy trade share'],['change','FDV change (window)'],['coverage','Trade coverage'],['last','Last observed trade'],['meta','Metadata'],['social','Social evidence']]){
-  const item=e('div','kv'),name=e('span','',label),val=e('strong');item.append(name,val);root.append(item);entries[key]=val;
- }
- const err=e('div','err');root.append(err);
- root.append(e('div','segment-title','PROJECT LINKS · NOT VERIFIED'));
- const links=e('div','detail-links');root.append(links);
- root.append(e('div','segment-title','INDEPENDENT SOCIAL REFERENCES'));
- const evidence=e('div','detail-links');root.append(evidence);
- const evidenceCaption=e('p','caption');root.append(evidenceCaption);
- root.append(e('div','segment-title','ON-CHAIN SOURCE'));
- const source=e('div','detail-links');link(source,'OPEN IN PUMP.FUN ↗','https://pump.fun/coin/'+encodeURIComponent(t.mint));root.append(source);
- $('detail').replaceChildren(root);
- return {mint:t.mint,root,img,name,mintEl:mint,desc,fdv:price,sol,graph,widgets,entries,err,links,evidence,evidenceCaption,lastImage:t.image||null,lastLinks:null,lastEvidence:null,lastChart:null};
+ return urls.slice(0,4);
 }
-function updateDetail(t){
- if(!detail||detail.mint!==t.mint)detail=createDetail(t);
- const d=detail,m=metric(t)||{},soc=t.social||{};
- d.name.textContent=t.name||'Unnamed';d.mintEl.textContent='$'+(t.symbol||'—')+' · '+t.mint;
- if(d.lastImage!==(t.image||null)){d.img.replaceChildren(avatar(t,true));d.lastImage=t.image||null}
- d.desc.textContent=t.description||'No token description available yet.';
- d.fdv.textContent=getCapLabel(t);
- d.sol.textContent=t.capSol===null||t.capSol===undefined?'Quote context unresolved':num(t.capSol,4)+' SOL · '+(view.price?.solUsd?'USD estimated':'USD quote unavailable');
- const points=t.market?.chart||[],signature=points.length?(points.length+':'+points[points.length-1].at+':'+points[points.length-1].capSol):'none';
- if(signature!==d.lastChart){d.lastChart=signature;chart(d.graph,points)}
- d.widgets.buys.textContent=integer(m.buys??0);d.widgets.sells.textContent=integer(m.sells??0);
- d.widgets.rate.textContent=num(m.tps,1);d.widgets.vol.textContent=m.buySol===null||m.sellSol===null?'—':(m.buySol-m.sellSol>=0?'+':'')+num(m.buySol-m.sellSol,3);
- d.widgets.vol.className=m.buySol!==null&&m.sellSol!==null?(m.buySol-m.sellSol>=0?'positive':'negative'):'neutral';
- d.entries.buyers.textContent=integer(m.buyers??0);d.entries.share.textContent=pct(m.buyShare);
- d.entries.change.textContent=change(m.capChangePct);
- d.entries.change.className=m.capChangePct>0?'positive':m.capChangePct<0?'negative':'';
- d.entries.coverage.textContent=t.tracking?'LIVE · CURRENTLY SUBSCRIBED':'PARTIAL · NOT CURRENTLY SUBSCRIBED';
- d.entries.last.textContent=t.market?.lastTradeAt?age(t.market.lastTradeAt)+' ago':'No trades observed';
- d.entries.meta.textContent=statuses[t.metadata]||'UNKNOWN';
- d.entries.social.textContent=soc.count?String(soc.score)+'/100 ('+soc.count+' events)':'NO VERIFIED EVIDENCE';
- d.err.hidden=!t.metadataError;d.err.textContent=t.metadataError?'Metadata: '+t.metadataError:'';
- const l=JSON.stringify(t.links||{});
- if(l!==d.lastLinks){d.lastLinks=l;d.links.replaceChildren();for(const [name,url] of Object.entries(t.links||{}))link(d.links,name.toUpperCase()+' ↗',url);
-  if(!d.links.childNodes.length)d.links.append(e('span','small-muted','No creator links supplied'))}
- const ev=JSON.stringify(soc.evidence||[]);
- if(ev!==d.lastEvidence){d.lastEvidence=ev;d.evidence.replaceChildren();for(const ref of soc.evidence||[])link(d.evidence,(ref.source||'source').toUpperCase()+' ↗',ref.url);
-  if(!d.evidence.childNodes.length)d.evidence.append(e('span','small-muted','No independently verified references'))}
- d.evidenceCaption.textContent='A creator-provided X, website or Telegram link is not proof of social attention. Scores are research heuristics, not trade recommendations.';
+function avatar(t,large=false){
+ const div=e('div','avatar'+(large?' large':''));
+ div.append(e('span','',(t.symbol||t.name||'?').charAt(0).toUpperCase()));
+ const urls=imageUrls(t.image);if(urls.length){
+  const img=document.createElement('img');img.alt=(t.name||'Token')+' token image';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+  let index=0;img.onerror=()=>{index++;if(index<urls.length)img.src=urls[index];else img.remove()};
+  img.src=urls[0];div.append(img);
+ }
+ return div;
+}
+function stageClass(t){
+ if(t.stage==='ENTRY_WATCH')return 'entry';
+ if(t.stage==='REJECTED')return 'reject';
+ if(t.stage==='MONITORING')return 'active';
+ if(t.stage==='SAMPLING')return 'sample';
+ return 'queued';
+}
+function flow(t){return t.market?.windows?.[windowName]||{}}
+function makeCard(t,lane){
+ const row=e('button','token-item'+(lane==='entry'?' entry-item':''));row.type='button';row.dataset.mint=t.mint;
+ const top=e('div','token-row-top'),art=avatar(t),identity=e('div','token-identity'),name=e('div','token-name'),symbol=e('div','token-symbol'),ageLabel=e('div','token-age');
+ identity.append(name,symbol);top.append(art,identity,ageLabel);
+ const metrics=e('div','token-metrics');
+ const cap=e('div'),capKey=e('span','key','EST. FDV'),capValue=e('b');
+ cap.append(capKey,capValue);
+ const activity=e('div'),activityKey=e('span','key','5S BUY / SELL'),activityValue=e('b');
+ activity.append(activityKey,activityValue);
+ const score=e('div'),scoreKey=e('span','key','FLOW SCORE'),scoreValue=e('b');
+ score.append(scoreKey,scoreValue);metrics.append(cap,activity,score);
+ const status=e('div','status-row'),tag=e('span','pill'),other=e('span','status-secondary');status.append(tag,other);
+ const reason=e('p','token-reason');
+ const risk=e('div','risk-flag');
+ const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
+ row.append(top,metrics,status,reason,risk,bar);
+ row.onclick=()=>{selected=t.mint;inspector=null;render()};
+ return {root:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
+}
+function updateCard(ref,t,lane){
+ ref.root.classList.toggle('selected',selected===t.mint);
+ ref.root.setAttribute('aria-pressed',String(selected===t.mint));
+ ref.name.textContent=t.name||'Unnamed token';
+ ref.symbol.textContent='$'+(t.symbol||'—')+' · '+t.mint.slice(0,7)+'…';
+ ref.ageLabel.textContent=age(t.launched);
+ ref.capValue.textContent=t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):t.capSol!==null&&t.capSol!==undefined?num(t.capSol,2)+' SOL':'—';
+ const m=flow(t),decision=t.decision||{},creator=decision.creator||{};
+ ref.activityKey.textContent=windowName.toUpperCase()+' BUY / SELL';
+ ref.activityValue.replaceChildren(e('span','positive',String(m.buys??0)),document.createTextNode(' / '),e('span','negative',String(m.sells??0)));
+ ref.scoreValue.textContent=decision.strength!==undefined?decision.strength+'/100':'—';
+ ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
+ ref.other.textContent=t.tracking?'● LIVE':'○ IDLE';
+ ref.reason.textContent=lane==='entry'?'In entry zone · '+(t.decisionReason||'Awaiting details'):(t.decisionReason||'Awaiting assessment');
+ const directSales=creator.sells||0;
+ ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
+ ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'buying recovered':'absorption unconfirmed'):
+  decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
+ const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
+ if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
+ ref.root.title=(t.name||'Token')+' · '+(t.decisionReason||'')+' · '+(t.tracking?'Active subscription':'Not currently subscribed');
+}
+function drawLane(kind,id,emptyId,tokens){
+ const cache=laneCache[kind],fragment=document.createDocumentFragment();
+ for(const t of tokens){
+  let ref=cache.get(t.mint);if(!ref){ref=makeCard(t,kind);cache.set(t.mint,ref)}
+  updateCard(ref,t,kind);fragment.append(ref.root);
+ }
+ const scroll=$(id),position=scroll.scrollTop;
+ scroll.replaceChildren(fragment);
+ scroll.scrollTop=position;
+ $(emptyId).hidden=tokens.length>0;
+ const still=new Set(tokens.map(t=>t.mint));for(const mint of cache.keys())if(!still.has(mint))cache.delete(mint);
+}
+function kv(parent,label,value,cls=''){
+ const row=e('div','kv');row.append(e('span','',label),e('strong',cls,value));parent.append(row);return row.lastChild;
+}
+function addLinks(parent,links){
+ parent.replaceChildren();
+ for(const[k,url]of Object.entries(links||{})){const href=safeUrl(url);if(!href)continue;
+  const a=e('a','',k.toUpperCase()+' ↗');a.href=href;a.rel='noopener noreferrer';a.target='_blank';parent.append(a)}
+ if(!parent.childNodes.length)parent.append(e('span','detail-muted','No links found'));
+}
+function renderChart(parent,ticks){
+ parent.replaceChildren();
+ const xs=(ticks||[]).filter(t=>Number.isFinite(t.capSol));
+ if(xs.length<2){parent.append(e('div','chart-empty','Collecting observed valuation ticks…'));return}
+ const W=440,H=126,margin=9,lo=Math.min(...xs.map(v=>v.capSol)),hi=Math.max(...xs.map(v=>v.capSol)),delta=Math.max(.000001,hi-lo),start=xs[0].at,end=xs.at(-1).at,duration=Math.max(1,end-start);
+ const points=xs.map(t=>[margin+(t.at-start)/duration*(W-2*margin),margin+(hi-t.capSol)/delta*(H-2*margin)]);
+ const path=points.map(([x,y],i)=>(i?'L':'M')+x.toFixed(2)+','+y.toFixed(2)).join(' ');
+ const color=xs.at(-1).capSol>=xs[0].capSol?'#75deb7':'#ef929e';
+ const image=svg('svg',{viewBox:'0 0 '+W+' '+H,role:'img','aria-label':'Observed fully diluted valuation ticks (SOL)'});
+ for(let i=1;i<=3;i++)image.append(svg('line',{x1:margin,y1:i*H/4,x2:W-margin,y2:i*H/4,stroke:'#434055','stroke-dasharray':'3 6','stroke-width':'.8'}));
+ image.append(svg('path',{d:path,fill:'none',stroke:color,'stroke-width':2.4,'stroke-linecap':'round','stroke-linejoin':'round'}));
+ image.append(svg('circle',{cx:points.at(-1)[0],cy:points.at(-1)[1],r:4,fill:color}));
+ parent.append(image);
+}
+function makeInspector(t){
+ const grid=e('div','detail-grid');
+ const overview=e('section','detail-section'),hero=e('div','detail-hero'),imageBox=e('div'),copy=e('div'),name=e('h4'),mint=e('p');
+ imageBox.append(avatar(t,true));copy.append(name,mint);hero.append(imageBox,copy);overview.append(hero);
+ const description=e('p','detail-description');overview.append(description);
+ overview.append(e('div','detail-label','SUBSCRIPTION DECISION'));
+ const decisionPanel=e('div','reason-panel');overview.append(decisionPanel);
+ const warnings=e('div','warning-panel');overview.append(warnings);
+ overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
+ const links=e('div','links');overview.append(links);
+ overview.append(e('div','detail-label','VERIFIED SOCIAL REFERENCES'));
+ const social=e('div','links'),socialText=e('p','detail-muted');overview.append(social,socialText);
+ const metrics=e('section','detail-section');metrics.append(e('div','detail-label','OBSERVED VALUATION'));
+ const fdv=e('div','detail-fdv');metrics.append(fdv);
+ const plot=e('div','detail-chart'),chart=e('div');plot.append(chart,e('small','','UP TO 5 MINUTES OF OBSERVED FDV TICKS · NOT CONTINUOUS HISTORICAL DATA'));metrics.append(plot);
+ metrics.append(e('div','detail-label','MARKET FLOW · SELECTED WINDOW'));
+ const statGrid=e('div','stat-grid'),widgets={};
+ for(const [key,label]of [['buys','BUY TRADES'],['sells','SELL TRADES'],['buyers','BUYING WALLETS'],['volume','NET SOL FLOW']]){
+  const block=e('div','mini-stat'),heading=e('label','',label),value=e('strong');widgets[key]=value;
+  block.append(heading,value);statGrid.append(block);
+ }
+ metrics.append(statGrid);
+ const risks=e('section','detail-section');risks.append(e('div','detail-label','DEVELOPER & EARLY BUYER ANALYSIS'));
+ const facts={};
+ for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale absorption'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status']]){
+  facts[key]=kv(risks,label,'—');
+ }
+ risks.append(e('div','detail-label','ENTRY WATCH RULES'));
+ const entryText=e('div','reason-panel');risks.append(entryText);
+ const source=e('div','links');addLinks(source,{ 'pump.fun': 'https://pump.fun/coin/'+encodeURIComponent(t.mint)});risks.append(source);
+ grid.append(overview,metrics,risks);
+ $('detail').replaceChildren(grid);
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,facts,entryText,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+}
+function updateInspector(t){
+ if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
+ const o=inspector,d=t.decision||{},cr=d.creator||{},early=d.early||{},m=flow(t);
+ o.name.textContent=t.name||'Unnamed';
+ o.mintEl.textContent='$'+(t.symbol||'—')+' · '+t.mint;
+ o.description.textContent=t.description||'No description available.';
+ if(o.lastImage!==(t.image||null)){o.lastImage=t.image||null;o.imageBox.replaceChildren(avatar(t,true))}
+ o.decisionPanel.textContent=(STATUS[t.stage]||t.stage)+': '+(t.decisionReason||'Pending decision');
+ o.warnings.hidden=!d.warnings?.length;o.warnings.textContent=d.warnings?.join(' · ')||'';
+ o.fdv.replaceChildren(document.createTextNode(t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):'—'),e('small','',t.capSol!==null&&t.capSol!==undefined?' · '+num(t.capSol,3)+' SOL FDV':' · FDV unavailable'));
+ const ticks=t.market?.chart||[],sig=ticks.length?ticks.length+'-'+ticks.at(-1).at+'-'+ticks.at(-1).capSol:'none';
+ if(sig!==o.chartHash){o.chartHash=sig;renderChart(o.chart,ticks)}
+ o.widgets.buys.textContent=num(m.buys??0,0);o.widgets.sells.textContent=num(m.sells??0,0);
+ o.widgets.buyers.textContent=num(m.buyers??0,0);
+ o.widgets.volume.textContent=m.buySol===null||m.sellSol===null||m.buySol===undefined||m.sellSol===undefined?'—':
+  ((m.buySol-m.sellSol>=0?'+':'')+num(m.buySol-m.sellSol,3)+' SOL');
+ o.widgets.volume.className=m.buySol!==undefined&&m.sellSol!==undefined&&m.buySol!==null&&m.sellSol!==null?
+ (m.buySol>=m.sellSol?'positive':'negative'):'';
+ o.facts.creator.textContent=cr.wallet?cr.wallet.slice(0,8)+'…'+cr.wallet.slice(-5):'Unknown';
+ o.facts.sales.textContent=(cr.sells||0)+' observed · '+num(cr.sellSol||0,3)+' SOL';
+ o.facts.absorbed.textContent=cr.sells>0?(cr.absorbed?'Buying observed after sale':'Not yet confirmed'):'Not applicable';
+ o.facts.early.textContent=(early.wallets||0)+' wallets · '+num(early.buySol||0,3)+' SOL observed';
+ o.facts.ownership.textContent='Unverified — funding/transfer tracing needed';
+ o.facts.score.textContent=(d.strength??0)+'/100 · heuristic';
+ o.facts.last.textContent=ago(t.market?.lastTradeAt);
+ o.facts.state.textContent=t.tracking?'LIVE SUBSCRIPTION':'NO ACTIVE SUBSCRIPTION';
+ o.facts.metadata.textContent=t.metadata||'Pending';
+ o.entryText.textContent=d.qualified?
+  'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
+  d.inZone?'Valuation is in the zone; waiting for buying breadth, economic volume, and creator-sale absorption checks.':
+  'Entry watch requires confirmed $9K–$10K indicative USD FDV, sustained volume and independent buyers. Creator selling alone does not reject a token.';
+ const linkHash=JSON.stringify(t.links||{});
+ if(linkHash!==o.linksHash){o.linksHash=linkHash;addLinks(o.links,t.links)}
+ const evidence=t.social?.evidence||[],evidenceHash=JSON.stringify(evidence);
+ if(evidenceHash!==o.evidenceHash){o.evidenceHash=evidenceHash;const links={};evidence.forEach((x,i)=>links[(x.source||'source')+' '+(i+1)]=x.url);addLinks(o.social,links)}
+ o.socialText.textContent=t.social?.count?'Verified references: '+t.social.count:'No independent social collector is connected; creator links are not scored.';
 }
 function render(){
- const ok=view.connected&&!serverOffline;
- $('connection').classList.toggle('connected',ok);
- $('connection').replaceChildren(e('span','status-dot'),document.createTextNode(ok?'CONNECTED':'RECONNECTING'));
- $('streamStatus').textContent=serverOffline?'Local server unavailable':ok?'PumpDev stream connected':'Reconnecting to data source';
- $('streamNote').textContent=view.mode==='DEMO'?'Synthetic demo mode':view.authed?'Authenticated trade feed':'Launch-only or awaiting authentication';
- $('launches').textContent=integer(view.launches??0);
- $('tracked').textContent=integer(view.subscriptions??0);
- $('watches').textContent=integer((view.tokens||[]).filter(t=>t.social?.classification==='SOCIAL_WATCH').length);
- const q=view.quota||{},limit=q.limit??50000,local=q.localUsed??0;
- $('remaining').textContent=integer(q.localRemaining??limit);
- $('quotaUsage').textContent=integer(local)+' / '+integer(limit)+' observed locally · '+integer(q.reserve??0)+' reserve';
- $('quotaReset').textContent=q.resetAt?'Reset: '+new Date(q.resetAt).toLocaleDateString('en-US',{month:'short',day:'numeric'}):'Reset date unknown';
- $('quotaUsedBar').style.width= Math.min(100,Math.max(0,local/Math.max(1,limit)*100))+'%';
- $('priceLabel').textContent=view.price?.solUsd?'SOL/USD '+money(view.price.solUsd)+' · '+(view.price.source||'spot')+' · indicative valuation':'SOL/USD unavailable · displaying SOL fully diluted valuation';
- const note=view.notice||'';
- $('notice').hidden=!note;$('notice').textContent=note;
- const list=view.tokens||[];
- $('feedSummary').textContent=integer(list.length)+' recent launches · '+integer(view.trades??0)+' observed trade messages · '+windowName+' flow';
- $('flowLabel').textContent=windowName.toUpperCase();
- const shown=list.filter(t=>{
-  if(query&&!((t.name||'')+' '+(t.symbol||'')+' '+t.mint).toLowerCase().includes(query))return false;
-  if(filter==='images'&&!t.image)return false;
-  if(filter==='tracked'&&!t.tracking)return false;
-  if(filter==='social'&&!(t.social?.count>0))return false;
-  return true;
- });
- $('feedCount').textContent=integer(shown.length);
- $('empty').hidden=shown.length>0;
- if(!selected&&list.length)selected=list[0].mint;
- // Update existing elements in place to retain loaded images and browser scroll position.
- const fragment=document.createDocumentFragment();
- for(const t of shown){
-  let r=rows.get(t.mint);if(!r){r=createRow(t);rows.set(t.mint,r)}updateRow(r,t);fragment.append(r.root);
- }
- $('tokenList').replaceChildren(fragment);
- const visible=new Set(list.map(t=>t.mint));for(const mint of rows.keys())if(!visible.has(mint))rows.delete(mint);
- const t=list.find(x=>x.mint===selected);
- if(t)updateDetail(t);
- if(!t&&detail){detail=null;$('detail').replaceChildren(e('div','detail-empty','Select a token to investigate'))}
- lastRenderedAt=Date.now();
+ const online=!!state.connected&&!offline;
+ $('connection').classList.toggle('connected',online);
+ $('connection').replaceChildren(e('span','dot'),document.createTextNode(online?'CONNECTED':'RECONNECTING'));
+ $('streamStatus').textContent=offline?'Local dashboard offline':online?'PumpDev stream connected':'Reconnecting…';
+ $('streamNote').textContent=state.mode==='DEMO'?'SYNTHETIC DATA':state.authed?'Authenticated trade monitoring':'Launch only · waiting for trade authentication';
+ $('streamType').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':state.authed?'AUTHENTICATED':'LAUNCH-ONLY';
+ $('launches').textContent=num(state.launches??0,0);
+ $('tracked').textContent=num(state.subscriptions??0,0);
+ const tokens=state.tokens||[];
+ const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
+ const entries=tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking&&t.decision?.qualified);
+ const rejected=tokens.filter(t=>t.stage==='REJECTED');
+ $('entryCount').textContent=num(entries.length,0);$('rejectedCount').textContent=num(rejected.length,0);
+ $('tradeMessages').textContent=num(state.trades??0,0);
+ $('remaining').textContent=num(state.quota?.localRemaining,0)+' / '+num(state.quota?.limit,0);
+ $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
+ $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
+ $('quotaNote').textContent=state.quota?.source||'Local usage is an estimate; provider usage is authoritative';
+ $('notice').hidden=!state.notice;$('notice').textContent=state.notice||'';
+ const match=t=>(t.name+' '+t.symbol+' '+t.mint).toLowerCase().includes(search);
+ const launches=tokens.filter(match).slice(0,130);
+ const live=active.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
+ const entry=entries.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
+ $('launchCount').textContent=num(launches.length,0);$('subscriptionCount').textContent=num(live.length,0);$('entriesCount').textContent=num(entry.length,0);
+ drawLane('launch','launchList','launchEmpty',launches);
+ drawLane('subscription','subscriptionList','subscriptionEmpty',live);
+ drawLane('entry','entryList','entryEmpty',entry);
+ if(!selected&&tokens.length)selected=tokens[0].mint;
+ const t=tokens.find(x=>x.mint===selected);
+ if(t)updateInspector(t);
+ else if(inspector){inspector=null;$('detail').replaceChildren(e('div','detail-empty','Select a token to inspect'))}
+ renderedAt=Date.now();
 }
 async function refresh(){
- if(busy){pending=true;return}
- busy=true;
- try{
-  const response=await fetch('/api/state',{cache:'no-store'});
-  if(!response.ok)throw Error('Bad HTTP response');
-  const data=await response.json();
-  if(!Array.isArray(data.tokens))throw Error('Invalid stream response');
-  Object.assign(view,data);serverOffline=false;render();
- }catch{serverOffline=true;render()}
- finally{busy=false;if(pending){pending=false;setTimeout(refresh,180)}}
+ if(loading){needRefresh=true;return}loading=true;
+ try{const r=await fetch('/api/state',{cache:'no-store'});if(!r.ok)throw Error('Status '+r.status);
+  const data=await r.json();if(!Array.isArray(data.tokens))throw Error('Invalid state');
+  Object.assign(state,data);offline=false;render();
+ }catch{offline=true;render()}
+ finally{loading=false;if(needRefresh){needRefresh=false;setTimeout(refresh,220)}}
 }
-let timer=null;
-function schedule(){if(timer)return;timer=setTimeout(()=>{timer=null;void refresh()},300)}
-$('search').addEventListener('input',evt=>{query=evt.target.value.trim().toLowerCase();render()});
-document.querySelectorAll('[data-window]').forEach(b=>b.addEventListener('click',()=>{
- windowName=b.dataset.window;
- document.querySelectorAll('[data-window]').forEach(x=>x.classList.toggle('active',x===b));render();
-}));
-document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{
- filter=b.dataset.filter;document.querySelectorAll('[data-filter]').forEach(x=>x.classList.toggle('active',x===b));render();
-}));
-const stream=new EventSource('/api/events');stream.onmessage=schedule;stream.onerror=()=>{serverOffline=true;render()};
-setInterval(()=>{if(Date.now()-lastRenderedAt>900)void refresh();else render()},1000);
+let debounce=null;
+function schedule(){if(debounce)return;debounce=setTimeout(()=>{debounce=null;void refresh()},330)}
+$('search').addEventListener('input',event=>{search=event.target.value.toLowerCase().trim();render()});
+document.querySelectorAll('[data-window]').forEach(b=>b.addEventListener('click',()=>{windowName=b.dataset.window;
+ document.querySelectorAll('[data-window]').forEach(n=>n.classList.toggle('active',n===b));render()}));
+const stream=new EventSource('/api/events');stream.onmessage=schedule;stream.onerror=()=>{offline=true;render()};
+setInterval(()=>{if(Date.now()-renderedAt>1000)void refresh();else render()},1100);
 void refresh();
