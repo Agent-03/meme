@@ -84,7 +84,9 @@ export function reconcilePendingRestart(p,{at,reason,strategy='paper_trade'}={})
   paperOnly:true,entryFdvUsd:null,realizedProxyPnlUsd:0,remainingFraction:0,
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',shadowOnly:true,
    alertAt:p.alertAt??null}:{}),
-  ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{})
+  ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{}),
+  ...(type==='selective_first_alert_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V2',shadowOnly:true,
+   alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{})
  }};
 }
 export function coverageSummary(p,token,feedStatus){
