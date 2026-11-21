@@ -174,6 +174,12 @@ if(!Number.isFinite(focusEntryMinUsd)||!Number.isFinite(focusEntryMaxUsd)||
  throw Error('Invalid focus FDV band: FOCUS_ENTRY_MIN_USD / FOCUS_ENTRY_MAX_USD');
 
 const rules={...DEFAULT_RULES,focusMode:focusEnabled,
+ // Prioritize fresh $4K–$6.9K sniper candidates in subscription discovery,
+ // even though Selective 2.0/2.1 still have a separate $6K–$10K band.
+ sniperMinUsd:focusEnabled&&process.env.FIRST_ALERT_SNIPER_ENABLED!=='0'?
+  Number(process.env.FIRST_ALERT_SNIPER_MIN_FDV_USD??4000):null,
+ sniperMaxUsd:focusEnabled&&process.env.FIRST_ALERT_SNIPER_ENABLED!=='0'?
+  Number(process.env.FIRST_ALERT_SNIPER_MAX_FDV_USD??6900):null,
  entryMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
  entryMaxUsd:focusEnabled?focusEntryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
