@@ -3,7 +3,7 @@ import {rollup} from './market.mjs';
 
 export const DEFAULT_RULES=Object.freeze({
  entryMinUsd:9000,entryMaxUsd:10000,
- earlyMinUsd:6500,breakoutMaxUsd:25000,absorptionMaxUsd:18000,
+ earlyMinUsd:6000,breakoutMaxUsd:25000,absorptionMaxUsd:18000,
  screenMaxUsd:40000,discoveryReserve:3,
  minSampleMs:6500,maxSampleMs:27000,staleMs:18000,
  monitorMs:180000,entryMs:300000,minBuySol:0.35,
