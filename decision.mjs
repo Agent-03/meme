@@ -132,6 +132,10 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
  if(Number.isFinite(t.entryPinnedAt))return 100000+(t.tracking?500:0);
+ // Pending paper confirmations must keep receiving their next actual trades;
+ // closed/expired positions have no such priority. Open-paper pinned entries
+ // remain above this tier and retain their stop/TP coverage priority.
+ if(t.paperStatus==='PENDING_ENTRY')return 95000+(t.tracking?500:0);
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
  const capUsd=numeric(t.capSol)!==null&&numeric(solUsd)!==null?t.capSol*solUsd:null;
  if(capUsd!==null&&capUsd>rules.screenMaxUsd&&t.stage==='QUEUED')return -Infinity;
