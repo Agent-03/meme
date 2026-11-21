@@ -535,7 +535,14 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
   {...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
  const shadow=advanceShadowLedger(shadowPositions,position,current,
-  {...shadowRules,...(prior?.ruleSnapshot||{})},{
+  {...paperRules,...(prior?.ruleSnapshot||{}),
+   shadowEarlyExitFromMs:shadowRules.shadowEarlyExitFromMs,
+   shadowEarlyExitUntilMs:shadowRules.shadowEarlyExitUntilMs,
+   shadowEarlyExitSamples:shadowRules.shadowEarlyExitSamples,
+   shadowEarlyExitSpacingMs:shadowRules.shadowEarlyExitSpacingMs,
+   shadowEarlyExitMaxBuySol3s:shadowRules.shadowEarlyExitMaxBuySol3s,
+   shadowEarlyExitFadeRatio:shadowRules.shadowEarlyExitFadeRatio,
+   shadowEarlyExitMaxPeakGainPct:shadowRules.shadowEarlyExitMaxPeakGainPct},{
    enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
   });
  if(shadow.changed){
