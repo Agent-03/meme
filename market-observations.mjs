@@ -34,6 +34,7 @@ function tokenFromLaunch(mint,at,launchSeen=true){
   segmentLastFdvUsd:null,segmentPeakFdvUsd:null,
   observedTenKCrossedAt:null,observedTwentyKCrossedAt:null,
   observedRunnerContinuedAt:null,crossingSegment:null,
+  observedTenKCrossingTradeCount:null,
   segment:0,priceSourceUnverified:0,unconfirmedTrades:0,
   horizons:Object.fromEntries(MARKET_OBSERVATION_WINDOWS.map(ms=>[ms,horizon()])),
   checkpoints:{},lastObservedAt:at};
@@ -199,17 +200,25 @@ export class MarketObservationLedger {
         thresholdUsd,fromFdvUsd:round(prev),toFdvUsd:round(fdvUsd),
         coverage:'CONTINUOUS_CONFIRMED_RECEIVED_TRADES',
         note:'Observed under-to-over on two distinct received trade events; not a market-wide runner count or executable fill'});
-       if(thresholdUsd===10000)t.crossingSegment=t.segment;
-       if(thresholdUsd===20000&&t.crossingSegment===t.segment&&
-        !finite(t.observedRunnerContinuedAt)){
-        t.observedRunnerContinuedAt=at;
-        events.push({type:'market_observation_continuation',at,mint,
-         fromThresholdUsd:10000,toThresholdUsd:20000,
-         coverage:'CONTINUOUS_CONFIRMED_RECEIVED_TRADES'});
+       if(thresholdUsd===10000){
+        t.crossingSegment=t.segment;
+        t.observedTenKCrossingTradeCount=t.tradeCount;
        }
       }
      }
     }
+   }
+   // A single reference trade that jumps 9K->21K crosses BOTH levels,
+   // but is NOT evidence of sustained 10K->20K continuation. Require
+   // a genuinely LATER distinct received trade at/above $20K.
+   if(t.crossingSegment===t.segment&&
+    Number.isSafeInteger(t.observedTenKCrossingTradeCount)&&
+    t.tradeCount>t.observedTenKCrossingTradeCount&&fdvUsd>=20000&&
+    !finite(t.observedRunnerContinuedAt)){
+    t.observedRunnerContinuedAt=at;
+    events.push({type:'market_observation_continuation',at,mint,
+     fromThresholdUsd:10000,toThresholdUsd:20000,
+     coverage:'LATER_DISTINCT_RECEIVED_TRADE_SAME_CONFIRMED_SEGMENT'});
    }
    t.segmentPeakFdvUsd=Math.max(t.segmentPeakFdvUsd??0,fdvUsd);
    const drawdown=(t.segmentPeakFdvUsd-fdvUsd)/t.segmentPeakFdvUsd;
