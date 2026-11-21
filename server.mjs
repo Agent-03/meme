@@ -8,6 +8,7 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
+import {stepPaper,paperSummary,DEFAULT_PAPER_RULES} from './paper.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -64,11 +65,71 @@ for(const k of ['fastEntryMinUsd','fastEntryMaxUsd','targetMinUsd','targetMaxUsd
 if(intelligenceRules.fastEntryMaxUsd>intelligenceRules.targetMaxUsd||
  intelligenceRules.targetMinUsd>=intelligenceRules.targetMaxUsd)
  throw Error('Exit zone and fast entry FDV ranges conflict');
+const paperRules={...DEFAULT_PAPER_RULES,
+ enabled:process.env.PAPER_TRADING_ENABLED!=='0',
+ stakeUsd:Number(process.env.PAPER_STAKE_USD||100),
+ entryMinUsd:Number(process.env.PAPER_ENTRY_MIN_USD||6000),
+ entryMaxUsd:Number(process.env.PAPER_ENTRY_MAX_USD||8500),
+ firstTargetUsd:Number(process.env.PAPER_FIRST_TARGET_USD||10000),
+ finalTargetUsd:Number(process.env.PAPER_FINAL_TARGET_USD||15000),
+ firstTakeFraction:Number(process.env.PAPER_FIRST_TAKE_FRACTION||0.70),
+ entrySlippageBps:Number(process.env.PAPER_ENTRY_SLIPPAGE_BPS||100),
+ exitSlippageBps:Number(process.env.PAPER_EXIT_SLIPPAGE_BPS||100),
+ feeBpsPerSide:Number(process.env.PAPER_FEE_BPS||30),
+ maxHoldMs:Number(process.env.PAPER_MAX_HOLD_MS||60000)
+};
+const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||5))));
+for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
+ 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs']){
+ if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
+  throw Error('Invalid paper configuration '+key);
+}
+if(!paperRules.stakeUsd||!paperRules.entryMinUsd||
+ paperRules.entryMinUsd>=paperRules.entryMaxUsd||
+ paperRules.entryMaxUsd>=paperRules.firstTargetUsd||
+ paperRules.firstTargetUsd>=paperRules.finalTargetUsd||
+ paperRules.firstTakeFraction<=0||paperRules.firstTakeFraction>=1)
+ throw Error('Invalid paper FDV targets, stake or take-profit fraction');
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
 const resetTimestamp=Date.parse(resetAt);
 const items=new Map(),listeners=new Set(),active=new Set(),confirmed=new Set(),requestedAt=new Map();
+const paperPath='.data/paper-positions.json',paperPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(paperPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions){
+   if(typeof p?.mint==='string'&&['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    paperPositions.set(p.mint,p);
+  }
+}catch{}
+function savePaperPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=paperPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...paperPositions.values()]}));
+  renameSync(temp,paperPath);
+ }catch(error){notice='Paper position persistence error: '+String(error?.message||error).slice(0,120)}
+}
+function paperStats(){
+ const all=[...paperPositions.values()],closed=all.filter(p=>p.status==='CLOSED');
+ return {
+  enabled:paperRules.enabled,syntheticDemo:demo,
+  active:all.filter(p=>['OPEN','PENDING_ENTRY'].includes(p.status)).length,
+  open:all.filter(p=>p.status==='OPEN').length,
+  pending:all.filter(p=>p.status==='PENDING_ENTRY').length,
+  closed:closed.length,cancelled:all.filter(p=>p.status==='CANCELLED').length,
+  unresolved:all.filter(p=>p.status==='UNRESOLVED').length,
+  closedWithPositiveProxy:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
+  totalClosedRealizedProxyPnlUsd:Math.round(closed.reduce((n,p)=>n+(p.realizedProxyPnlUsd||0),0)*100)/100,
+  stakeUsd:paperRules.stakeUsd,entryRange:[paperRules.entryMinUsd,paperRules.entryMaxUsd],
+  targetRange:[paperRules.firstTargetUsd,paperRules.finalTargetUsd],
+  maxConcurrentPositions:maxPaperPositions,
+  caveat:'Only simulated, observed-FDV-ratio proxy trades. No order book, route, executable fill or verified slippage.'
+ }
+}
 const entriesPath='.data/entries.json',pinnedEntries=new Map(),dismissedEntries=new Set();
 try{
  const data=JSON.parse(readFileSync(entriesPath,'utf8'));
@@ -146,7 +207,7 @@ function countTradeMessage(){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -189,7 +250,7 @@ function normalizeMetadataToken(x){
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
-  checkpointDone:[],intelligence:null,
+  checkpointDone:[],intelligence:null,paperSeq:0,
   subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
@@ -238,6 +299,7 @@ function saveSnapshot(){
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
    coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
+   paperSeq:t.paperSeq,
    intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
     since:t.intelligence.since,lastChangeAt:t.intelligence.lastChangeAt,
     firstRunnerAt:t.intelligence.firstRunnerAt,firstExitWarningAt:t.intelligence.firstExitWarningAt,
@@ -281,6 +343,7 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
+   t.paperSeq=Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0;
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
