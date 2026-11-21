@@ -315,7 +315,9 @@ function saveSnapshot(){
  try{
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
-  const selected=[...all.filter(t=>isPinned(t)),...all.filter(t=>!isPinned(t)).slice(-240)];
+  const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus));
+  const essentialMints=new Set(essential.map(t=>t.mint));
+  const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
    mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
    description:t.description,image:t.image,links:t.links,uri:t.uri,
@@ -777,6 +779,23 @@ async function refreshSolPrice(){
  emit();
 }
 restoreSnapshot();
+// An interrupted confirmation cannot be trusted across process restarts:
+ // there is no continuous trade observation during the downtime.
+if(!demo){
+ let canceled=0;
+ for(const p of paperPositions.values()){
+  if(p.status!=='PENDING_ENTRY')continue;
+  p.status='CANCELLED';p.closedAt=Date.now();
+  p.reason='COLLECTOR_RESTART_INTERRUPTED_CONFIRMATION';
+  const t=items.get(p.mint);if(t)t.paperStatus='CANCELLED';
+  record({type:'paper_trade',mint:p.mint,action:'CANCEL',
+   at:p.closedAt,paperOnly:true,status:p.status,
+   reason:p.reason,entryFdvUsd:null,
+   realizedProxyPnlUsd:0,remainingFraction:0});
+  canceled++;
+ }
+ if(canceled)savePaperPositions();
+}
 // Entries are durable even if the recent-trade snapshot is missing or incomplete.
 if(!demo){
  for(const [mint,pin] of pinnedEntries){
@@ -792,6 +811,30 @@ if(!demo){
   items.set(mint,t);
   enqueueMetadata(t);
  }
+}
+// An OPEN position in the durable ledger must remain monitorable even if
+// the smaller recent-token snapshot or separate watchlist file was missing.
+// Recover only observed facts stored in the paper position; don't invent ticks.
+if(!demo){
+ let recovered=0;
+ for(const p of paperPositions.values()){
+  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
+   !isValidMint(p.mint))continue;
+  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered paper position',
+   symbol:'PAPER',marketCapSol:null});
+  t.launched=Number.isFinite(p.signalAt)?p.signalAt:Date.now();
+  t.entryPinnedAt=Number.isFinite(p.openedAt)?p.openedAt:Date.now();
+  t.firstSignal={at:t.entryPinnedAt,setupType:'RECOVERED_PAPER_OPEN',
+   capUsd:p.entryFdvUsd??null,signalAt:p.signalAt??null};
+  t.stage='ENTRY_WATCH';
+  t.paperStatus='OPEN';t.paperSeq=Math.max(t.paperSeq||0,
+   p.entrySequence||0,p.lastExitSequence||0);
+  t.decisionReason='Paper position restored from ledger; waiting for fresh live coverage';
+  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
+   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
+  items.set(p.mint,t);enqueueMetadata(t);recovered++;
+ }
+ if(recovered){saveEntries();saveSnapshot()}
 }
 if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
 else{
