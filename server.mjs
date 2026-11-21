@@ -255,7 +255,7 @@ const firstAlertRules={...DEFAULT_FIRST_ALERT_RULES,
  sniperMaxFdvUsd:Number(process.env.FIRST_ALERT_SNIPER_MAX_FDV_USD??6900),
  sniperProfitTargetPct:Number(process.env.FIRST_ALERT_SNIPER_PROFIT_TARGET_PCT??.08),
  sniperMaxHoldMs:Number(process.env.FIRST_ALERT_SNIPER_MAX_HOLD_MS??6000),
- maxFundedModeledImpactPct:firstAlertAccountRules.maxModeledImpactPct??firstAlertAccountRules.maxModeledPoolImpactPct,
+ maxFundedModeledImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct,
  entrySlippageBps:paperRules.entrySlippageBps,
  exitSlippageBps:paperRules.exitSlippageBps,
  feeBpsPerSide:paperRules.feeBpsPerSide,
@@ -1279,7 +1279,8 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
  const current={
   mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
-  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  tracking:!!t.tracking,coverageConfirmed:confirmed.has(t.mint),
+  entryDismissed:!!t.entryDismissed,
   quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null
  };
  const funded=firstAlertAccountRules.enabled;
@@ -1540,6 +1541,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  // newly received, confirmed, in-range trade with fresh USD pricing.
  // Selective 2.0 / restored 2.1 continue using newFirstAlert unchanged.
  const sniperReady=firstAlertRules.sniperEnabled&&isNewTrade&&t.tracking&&
+  confirmed.has(t.mint)&&
   !t.entryDismissed&&!firstAlertPositions.has(t.mint)&&
   Number.isFinite(solUsdTime)&&now>=solUsdTime&&
   now-solUsdTime<=firstAlertRules.quoteMaxAgeMs&&
