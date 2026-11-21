@@ -185,3 +185,30 @@ test('post-exit monitoring events do not rewrite the actual trade close timestam
  assert.equal(result.paperSimulation.realizedProxyPnlUsd,25);
  assert.equal(result.paperSimulation.exits.length,1);
 });
+
+test('replay shows shadow-only decision and next-trade fill without confusing it with main paper',()=>{
+ seq=0;
+ const history=[
+  evt('paper_trade',100,{action:'OPEN',status:'OPEN',paperOnly:true,entryFdvUsd:6500}),
+  evt('shadow_trade',100,{action:'OPEN',status:'OPEN',shadowOnly:true,paperOnly:true,
+   entryFdvUsd:6500}),
+  evt('shadow_trade',13000,{action:'MOMENTUM_FAILURE_SAMPLE',status:'OPEN',shadowOnly:true,
+   samples:1,realizedProxyPnlUsd:0}),
+  evt('shadow_trade',15000,{action:'EXIT_INTENT',status:'OPEN',shadowOnly:true,
+   reason:'EARLY_MOMENTUM_FAILURE_SHADOW',realizedProxyPnlUsd:0}),
+  evt('shadow_trade',15500,{action:'EXIT',status:'CLOSED',shadowOnly:true,
+   exit:{reason:'EARLY_MOMENTUM_FAILURE_SHADOW',observedFdvUsd:6500,
+    triggerFdvUsd:6500,waitMs:500,proxyPnlUsd:-2.5},
+   realizedProxyPnlUsd:-2.5}),
+  evt('paper_trade',17000,{action:'EXIT',status:'CLOSED',paperOnly:true,
+   exit:{reason:'BELOW_ENTRY',observedFdvUsd:4000,proxyPnlUsd:-40},
+   realizedProxyPnlUsd:-40}),
+ ];
+ const result=replayRecords(history,{mint:MINT,asOf:at+20000});
+ assert.equal(result.shadowSimulation.available,true);
+ assert.equal(result.shadowSimulation.status,'CLOSED');
+ assert.equal(result.shadowSimulation.exits[0].waitMs,500);
+ assert.equal(result.shadowSimulation.pairedPnlDifferenceUsd,37.5);
+ assert.equal(result.paperSimulation.exits.length,1);
+ assert.equal(result.shadowSimulation.events.filter(e=>e.action==='MOMENTUM_FAILURE_SAMPLE').length,1);
+});
