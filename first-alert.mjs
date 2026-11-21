@@ -21,7 +21,8 @@ const event=(p,action,at,extra={})=>({
  ...extra,paperOnly:true,shadowOnly:true
 });
 const fresh=(x,r)=>!!x.isNewTrade&&Number.isSafeInteger(x.seq)&&
- x.tracking===true&&good(x.fdvUsd)&&valid(x.quoteAt)&&
+ x.tracking===true&&(!r.sniperEnabled||x.coverageConfirmed===true)&&
+ good(x.fdvUsd)&&valid(x.quoteAt)&&
  x.now>=x.quoteAt&&x.now-x.quoteAt<=(r.quoteMaxAgeMs??90000);
 export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
  newAlert=false,firstSignal=null,canFund=true,fundingMode=null,
