@@ -71,7 +71,8 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots){
   ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   t.runnerHoldStatus==='OPEN'||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)
+  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)
  );
  const tokenByMint=new Map(tokens.map(t=>[t.mint,t]));
  const result=[...activeMints].filter(mint=>important(tokenByMint.get(mint)));
