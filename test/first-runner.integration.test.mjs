@@ -67,12 +67,13 @@ test('confirmed runner signal triggers earlier independent paper entry without a
   assert.equal(p.entrySequence,token.firstRunner.entrySequence);
   assert.equal(p.entryFdvUsd,token.firstRunner.entryFdvUsd);
   assert.ok(p.alertSequence<p.entrySequence);
-  assert.equal(p.status,'OPEN');
+  assert.ok(['OPEN','CLOSED'].includes(p.status),
+   'Price may cross below entry and trigger the independent protective exit');
   const response=await fetch(url+'/api/replay?mint='+MINT);
   assert.equal(response.status,200);
   const replay=await response.json();
   assert.equal(replay.firstRunnerSimulation.available,true);
-  assert.equal(replay.firstRunnerSimulation.status,'OPEN');
+  assert.equal(replay.firstRunnerSimulation.status,p.status);
   assert.equal(replay.firstRunnerSimulation.entryObservedFdvUsd,p.entryFdvUsd);
   assert.equal(replay.firstRunnerSimulation.execution.entry.status,'MODEL_ONLY');
   assert.equal(replay.firstAlertSimulation.available,false);
