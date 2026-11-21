@@ -5,6 +5,7 @@ import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDedupl
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
+import {canAutoRemoveEntry} from './entry-lifecycle.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
@@ -426,6 +427,27 @@ function saveEntries(){
  }catch(error){notice='Could not save entry watchlist: '+String(error?.message||error).slice(0,80)}
 }
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
+// Retire pins only when every recorded paper position is CLOSED or CANCELLED.
+function autoRetireCompletedEntry(mint,at=Date.now()){
+ if(!pinnedEntries.has(mint)||dismissedEntries.has(mint))return false;
+ const positions=[paperPositions,shadowPositions,firstAlertPositions,
+  runnerHoldPositions,firstRunnerPositions,earlyCapPositions].map(x=>x.get(mint));
+ if(!canAutoRemoveEntry(positions))return false;
+ const token=items.get(mint),prior=token?.stage;
+ pinnedEntries.delete(mint);dismissedEntries.add(mint);
+ if(token){
+  token.entryDismissed=true;token.entryPinnedAt=null;
+  token.stage='EXPIRED';token.decision=null;
+  token.decisionReason='Paper trade completed or cancelled; removed from Entries';
+  if(prior!=='EXPIRED')record({type:'stage_transition',mint,at,
+   from:prior,to:'EXPIRED',reason:token.decisionReason});
+ }
+ record({type:'entry_dismiss',mint,at,reason:'paper_trade_finished',
+  recordedStatuses:positions.filter(Boolean).map(p=>p.status),
+  note:'Watchlist removal only; saved trades unchanged'});
+ saveEntries();emit();
+ return true;
+}
 // Focus mode protects only the three live experiments; archived mode remains
 // available for reproducible old-run audits and regression checks.
 const ledgers=()=>[
@@ -1082,7 +1104,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
  const firstRunnerChange=updateFirstRunner(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
  const earlyCapChange=updateEarlyCap(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
- return oldStage!==t.stage||paperChange||firstAlertChange||runnerHoldChange||firstRunnerChange||earlyCapChange;
+  const entryRetired=autoRetireCompletedEntry(t.mint,now);
+ return oldStage!==t.stage||paperChange||firstAlertChange||runnerHoldChange||firstRunnerChange||earlyCapChange||entryRetired;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -1374,7 +1397,9 @@ if(!demo){
   }
   if(changes)save();
  }
- // Replay only the saved pin/entry record. No historical trades, entry quotes
+ // Clear already-finished pins from previous sessions without altering ledgers.
+  for(const mint of [...pinnedEntries.keys()])autoRetireCompletedEntry(mint,at);
+  // Replay only the saved pin/entry record. No historical trades, entry quotes
  // or order fills are manufactured from a snapshot or signal timestamp.
  let restored=0;
  for(const [mint,pin] of pinnedEntries){
