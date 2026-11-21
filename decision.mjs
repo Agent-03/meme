@@ -66,6 +66,10 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   else if(recentLaunch&&crossedPreferred&&movedUp&&capUsd<=rules.breakoutMaxUsd)
    setupType='MOMENTUM_BREAKOUT';
  }
+ // Focus run: no new First Alert alerts outside the 4K–5.5K band.
+ // Existing already-pinned entries retain their recorded signals.
+ if(rules.focusMode&&(capUsd===null||capUsd<rules.entryMinUsd||
+  capUsd>rules.entryMaxUsd))setupType=null;
  const qualified=setupType!==null;
  const setupLabel={EARLY_ACCUMULATION:'early accumulation',
   MOMENTUM_BREAKOUT:'momentum breakout',SELL_ABSORPTION:'sell absorption/recovery'};
@@ -132,21 +136,26 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
  if(['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus))return 105000+(t.tracking?500:0);
- if(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
-   t.shadowStatus==='OPEN')return 104000+(t.tracking?500:0);
- if(['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus))return 103000+(t.tracking?500:0);
- if(t.runnerHoldStatus==='OPEN')return 102000+(t.tracking?500:0);
- if(Number.isFinite(t.entryPinnedAt))return 100000+(t.tracking?500:0);
+ if(['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus))return 104000+(t.tracking?500:0);
+ if(t.runnerHoldStatus==='OPEN')return 103000+(t.tracking?500:0);
+ const capUsd=numeric(t.capSol)!==null&&numeric(solUsd)!==null?t.capSol*solUsd:null;
+ // Inactive legacy pins outside the focused band no longer monopolize slots.
+ if(Number.isFinite(t.entryPinnedAt)){
+  if(rules.focusMode&&capUsd!==null&&
+   (capUsd<rules.entryMinUsd||capUsd>rules.entryMaxUsd))return -Infinity;
+  return 100000+(t.tracking?500:0);
+ }
  // Pending paper confirmations must keep receiving their next actual trades;
  // closed/expired positions have no such priority. Open-paper pinned entries
  // remain above this tier and retain their stop/TP coverage priority.
- if(t.paperStatus==='PENDING_ENTRY')return 95000+(t.tracking?500:0);
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
- const capUsd=numeric(t.capSol)!==null&&numeric(solUsd)!==null?t.capSol*solUsd:null;
  if(capUsd!==null&&capUsd>rules.screenMaxUsd&&t.stage==='QUEUED')return -Infinity;
  const age=Math.max(0,now-t.launched);
- const close=capUsd===null?150:
+ // Prefer fresh tokens approaching the 4K–5.5K zone, with a modest boost
+ // over old high-valuation monitors. Keep discovery reserve behavior intact.
+ const close=capUsd===null?150:rules.focusMode?
+  capUsd>=rules.entryMinUsd&&capUsd<=rules.entryMaxUsd?1150:
+   capUsd<rules.entryMinUsd?600:120:
   capUsd>=rules.earlyMinUsd&&capUsd<=rules.breakoutMaxUsd?600:capUsd<rules.earlyMinUsd?300:100;
  const samplingHold=t.stage==='SAMPLING'&&t.tracking&&
   t.startedTrackingAt!=null&&now-t.startedTrackingAt<rules.minSampleMs;
@@ -163,11 +172,8 @@ export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.
 // fresh discovery or a dormant pinned watchlist token.
 export function requiresTradeCoverage(t){
  return !t.entryDismissed&&(
-  ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
-  t.shadowStatus==='OPEN'||
   t.runnerHoldStatus==='OPEN'||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)
  );
 }
@@ -180,9 +186,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   .sort((a,b)=>{
    // Protect OPEN positions with existing exposure before pending purchases
    // if provider capacity cannot cover all critical streams.
-   const open=t=>Number(['OPEN'].includes(t.paperStatus)||
-    ['OPEN'].includes(t.firstAlertStatus)||t.shadowStatus==='OPEN'||
-    t.runnerHoldStatus==='OPEN'||t.firstRunnerStatus==='OPEN'||t.earlyCapStatus==='OPEN');
+   const open=t=>Number(t.firstAlertStatus==='OPEN'||
+    t.runnerHoldStatus==='OPEN'||t.earlyCapStatus==='OPEN');
    return open(b)-open(a)||Number(b.tracking)-Number(a.tracking)||
     (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
     a.mint.localeCompare(b.mint);
