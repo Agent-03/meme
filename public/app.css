@@ -45,3 +45,91 @@
  .token-metrics{gap:6px}
  .token-metrics b{font-size:11px}
 }
+
+
+/* V3.2 — compact rounded cards, stable inner scroll and subtle 100ms motion. */
+.lane{min-height:0;min-width:0}
+.lane-scroll{
+ display:block;flex:0 0 auto;
+ height:510px;min-height:180px;
+ padding:10px 10px 4px;
+ overflow-y:auto;overflow-x:hidden;
+ scrollbar-gutter:stable;
+ overscroll-behavior-y:contain;
+ -webkit-overflow-scrolling:touch;touch-action:pan-y;
+ scroll-behavior:auto;
+}
+.lane-scroll:empty{display:none}
+.lane-scroll>.token-item,.lane-scroll>.entry-card-wrap{margin-bottom:8px}
+.token-item{
+ width:100%;display:block;position:relative;cursor:pointer;text-align:left;
+ padding:10px 11px 9px;
+ color:#eeedf8;
+ border:1px solid #303046;border-radius:12px;
+ background:linear-gradient(115deg,#1b1b2b 0%,#161824 72%,#121622);
+ box-shadow:0 2px 9px #03040a30,inset 0 1px #ffffff06;
+ transition:background 100ms,border-color 100ms,box-shadow 100ms;
+}
+.token-item:hover{
+ border-color:#615175;
+ background:linear-gradient(115deg,#25213a,#1a1a2d);
+ box-shadow:0 4px 15px #04040e55;
+ transform:none;
+}
+.token-item:focus-visible{outline:2px solid #b8a1ff;outline-offset:2px}
+.token-item.selected{
+ border-color:#9077bb;
+ background:linear-gradient(115deg,#302745,#191a2d);
+ box-shadow:0 0 0 1px #9071be35,inset 3px 0 #bb9bff;
+}
+.token-row-top{display:flex;align-items:center;gap:8px;min-height:39px}
+.token-item .avatar{width:39px;height:39px;border-radius:10px;font-size:17px}
+.token-name{font-weight:800;font-size:12.5px;letter-spacing:-.1px;line-height:1.3}
+.token-symbol{font-size:10px;color:#9199b1;margin-top:2px}
+.token-age{background:#222437;color:#bbbccd;font-size:10px;padding:3px 6px;border-radius:5px;line-height:1.2}
+.token-metrics{
+ display:grid;grid-template-columns:minmax(0,1.05fr) minmax(0,1fr) minmax(0,1.13fr);
+ align-items:center;gap:7px;
+ border:1px solid #292b3b;border-radius:8px;
+ background:#0e121dbb;padding:7px 8px 6px;margin:9px 0 8px;
+}
+.token-metrics>div{min-width:0}
+.token-metrics>div+div{border-left:1px solid #303044;padding-left:7px}
+.token-metrics .key{display:block;font-size:8px;letter-spacing:.55px;font-weight:800;color:#8189a1;margin-bottom:3px;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.token-metrics b,.token-metrics .lifetime-value{font-size:11px;line-height:1.4;font-weight:800;white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.1px}
+.status-row{margin-top:0;gap:5px}
+.status-secondary{font-size:9px}
+.pill{padding:3px 6px;font-size:8.5px;letter-spacing:.15px}
+.token-reason{margin:6px 0 0;font-size:10px;color:#a1a5bc;line-height:1.35;-webkit-line-clamp:1}
+.risk-flag{margin-top:5px;font-size:9px;line-height:1.3;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.risk-flag[hidden]{display:none}
+.flow-track{margin-top:7px;height:3px;border-radius:8px}
+.entry-card-wrap{position:relative;min-width:0;border:0;border-radius:12px}
+.entry-card-wrap>.token-item{border:1px solid #4e3b5c;background:linear-gradient(115deg,#211a30,#171824)}
+.entry-card-wrap>.token-item:hover{border-color:#9975b8;background:#272039}
+.entry-card-wrap>.token-item .token-age{margin-right:62px}
+.entry-dismiss{
+ position:absolute;right:9px;top:9px;z-index:2;
+ border:1px solid #79515e;background:#35202a;
+ color:#f0adbf;font-size:9px;font-weight:800;
+ border-radius:7px;padding:5px 7px;cursor:pointer;
+ transition:background 110ms,border-color 110ms;
+}
+.entry-dismiss:hover{background:#5a2b3d;border-color:#ca798f}
+.entry-dismiss-detail{
+ display:block;margin:15px 0 4px;width:100%;padding:10px 12px;
+ border-radius:9px;border:1px solid #825668;color:#f1bccb;
+ background:#36212e;cursor:pointer;font-weight:800;font-size:11px
+}
+.entry-dismiss-detail:hover{background:#562a3b}
+.entry-dismiss-detail[hidden]{display:none}
+.animated-number{display:inline-block;white-space:nowrap;font-variant-numeric:tabular-nums;will-change:opacity,transform}
+.token-item.appearing,.entry-card-wrap.appearing{animation:token-arrive 105ms ease-out both}
+.token-item.leaving,.entry-card-wrap.leaving{animation:token-depart 90ms ease-in both;pointer-events:none}
+@keyframes token-arrive{from{opacity:0;transform:translateY(3px)}to{opacity:1;transform:translateY(0)}}
+@keyframes token-depart{from{opacity:1;transform:translateY(0)}to{opacity:0;transform:translateY(-2px)}}
+@media(max-width:1100px){.lane-scroll{height:min(60vh,570px)}}
+@media(max-width:580px){.lane-scroll{padding:8px}.token-metrics{gap:5px;padding:7px 6px}.token-metrics>div+div{padding-left:5px}.token-metrics .key{font-size:7.5px}}
+@media(prefers-reduced-motion:reduce){
+ .token-item,.entry-card-wrap,.animated-number{animation:none!important;transition:none!important;will-change:auto}
+}
