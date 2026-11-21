@@ -51,27 +51,37 @@ function activityMessage(message){
 function observeActivity(next){
  const tokens=next.tokens||[];
  const pins=new Set(tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed).map(t=>t.mint));
+ const signals=new Map(tokens.filter(t=>t.intelligence?.state).map(t=>[t.mint,t.intelligence.state]));
  const tracked=Number(next.subscriptions)||0,launches=Number(next.launches)||0,trades=Number(next.trades)||0;
- const event={pins,launches,trades,tracked,connected:!!next.connected};
+ const event={pins,signals,launches,trades,tracked,connected:!!next.connected};
  if(!priorEvents){
   activityMessage((next.mode==='DEMO'?'SYNTHETIC DEMO · ':'')+
-   (event.connected?'Launch discovery active':'Waiting for live stream')+
-   ' · '+tracked+' subscriptions · '+pins.size+' pinned entries');
+   (event.connected?'Live launch stream connected':'Waiting for live stream')+
+   ' · '+tracked+' subscribed · '+pins.size+' pinned');
   priorEvents=event;return;
  }
- const newPins=[...pins].filter(x=>!priorEvents.pins.has(x));
- if(newPins.length){
-  const t=tokens.find(x=>x.mint===newPins[0]);
-  activityMessage('ENTRY PINNED · $'+(t?.symbol||newPins[0].slice(0,7))+' · continuous monitoring requested');
+ // Surface genuine signal transitions ahead of generic trade-message chatter.
+ const priorities=['EXIT_WARNING','EXIT_ZONE_WATCH','MOMENTUM_WEAKENING','POTENTIAL_RUNNER','ENTRY_OPPORTUNITY'];
+ const changed=tokens.filter(t=>{
+  const status=t.intelligence?.state;
+  return status&&status!==priorEvents.signals?.get(t.mint)&&priorities.includes(status);
+ }).sort((a,b)=>priorities.indexOf(a.intelligence.state)-priorities.indexOf(b.intelligence.state));
+ if(changed.length){
+  const t=changed[0],label=SIGNAL_LABELS[t.intelligence.state]||t.intelligence.state;
+  activityMessage(label+' · $'+(t.symbol||t.mint.slice(0,7))+' · '+
+   (t.intelligence.reason||'new observed market signal'));
+ }else if([...pins].some(x=>!priorEvents.pins.has(x))){
+  const mint=[...pins].find(x=>!priorEvents.pins.has(x)),t=tokens.find(x=>x.mint===mint);
+  activityMessage('ENTRY PINNED · $'+(t?.symbol||mint.slice(0,7))+' · monitoring until dismissed');
  }else if(launches>priorEvents.launches){
-  const count=launches-priorEvents.launches;
-  activityMessage('DISCOVERY · '+count+' token'+(count===1?'':'s')+' detected');
+  const amount=launches-priorEvents.launches;
+  activityMessage('DISCOVERY · '+amount+' new token'+(amount===1?'':'s')+' detected');
  }else if(tracked!==priorEvents.tracked){
-  activityMessage('SUBSCRIPTIONS · '+tracked+' confirmed · '+pins.size+' entries pinned');
+  activityMessage('SUBSCRIPTIONS · '+tracked+' active · '+pins.size+' pinned');
  }else if(trades>priorEvents.trades){
-  activityMessage('TRADE FLOW · '+(trades-priorEvents.trades)+' messages received · '+trades+' this session');
+  activityMessage('TRADE FLOW · '+(trades-priorEvents.trades)+' received · '+trades+' this session');
  }else if(event.connected!==priorEvents.connected){
-  activityMessage(event.connected?'Data connection restored':'Data connection interrupted · reconnecting');
+  activityMessage(event.connected?'Data connection restored':'Data connection interrupted');
  }
  priorEvents=event;
 }
@@ -429,6 +439,10 @@ function render(){
  updateNumber($('tradeMessages'),num(state.trades??0,0));
  $('remaining').textContent=num(state.quota?.localRemaining,0)+' / '+num(state.quota?.limit,0);
  const capacity=state.capacity||{};
+ const currentSignals=(state.tokens||[]).map(t=>t.intelligence?.state);
+ const runnerCount=currentSignals.filter(x=>x==='POTENTIAL_RUNNER').length;
+ const riskCount=currentSignals.filter(x=>x==='EXIT_WARNING'||x==='MOMENTUM_WEAKENING').length;
+ $('fastSignals').textContent='RUNNERS '+runnerCount+' · RISK '+riskCount;
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
