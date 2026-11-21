@@ -8,7 +8,7 @@ import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
 import {canAutoRemoveEntry} from './entry-lifecycle.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
-import {replayMint,streamJournal} from './replay.mjs';
+import {replayMint} from './replay.mjs';
 import {buildStrategyLab} from './strategy-lab.mjs';
 import {listTradeHistory,tradeHistoryCsv} from './trade-history.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
@@ -20,7 +20,8 @@ import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSel
 import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,assessV21EarlyScout,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
 import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account.mjs';
 import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
-import {MarketObservationLedger,applyHistoricalMarketEvent} from './market-observations.mjs';
+import {MarketObservationLedger,applyHistoricalMarketEvent,
+ streamMarketObservationJournal} from './market-observations.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -95,7 +96,7 @@ async function recoverMarketObservationTail(){
  }
  let seen=0;
  try{
-  for await(const event of streamJournal({
+  for await(const event of streamMarketObservationJournal({
    directory:journal?.directory||'.data/journal',
    fromAt:Math.max(0,checkpoint.savedAt-1000)})){
    if(event.runId===checkpoint.journalCursor.runId&&
