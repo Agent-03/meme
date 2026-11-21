@@ -7,7 +7,7 @@ export const INTELLIGENCE_RULES=Object.freeze({
  runnerMinBuySol5s:1.0,runnerMinNetSol3s:0.25,
  runnerMaxFdvUsd:25000,runnerMaxAgeMs:90000,
  firstBurstAgeMs:3500,minimumPreviousBuySol:0.15,
- fastEntryMinUsd:6000,fastEntryMaxUsd:11000,
+ fastEntryMinUsd:6000,fastEntryMaxUsd:10000,
  targetMinUsd:10000,targetMaxUsd:11000,targetMinLift:0.12,
  fadeMinPriorBuySol3s:0.65,fadeCurrentToPriorRatio:0.42,
  cautionMinSells5s:3,cautionMinSellSol5s:0.45,cautionSellFactor5s:1.35,
@@ -102,7 +102,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   state=t.decision?.qualified&&fdv!==null&&fdv>=rules.fastEntryMinUsd&&
    fdv<=rules.fastEntryMaxUsd?'ENTRY_OPPORTUNITY':'PINNED_MONITORING';
   reason=state==='ENTRY_OPPORTUNITY'?
-   'Pinned qualified setup in the fast $6K–$11K FDV watch zone':
+   'Pinned qualified setup in the fast $6K–$10K FDV entry-watch zone':
    'Entry stays pinned; current conditions do not establish a fresh entry';
  }else if(runner){
   state='POTENTIAL_RUNNER';reason='Continuous SOL buying in adjacent 3-second windows with broad wallet participation';
@@ -115,7 +115,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   buySolPrevious3s:prevBuy3,continuousBuyRatio3s:previousRatio,
   buyWalletConcentration5s:buyerConcentration,volumeFade,
   buySol15s:buy15,sellSol15s:sell15,drawdownFromObservedPeakPct:drawdown,
-  earlyBuyerSales:early,lastTradeAgeMs:lastAge,coverageConfirmed:fresh,
+  earlyBuyerSales:early,observedEarlyBuyerSales:early,lastTradeAgeMs:lastAge,coverageConfirmed:fresh,
   targetZoneUsd:[rules.targetMinUsd,rules.targetMaxUsd],
   researchOnly:true,note:'SOL volume and distinct addresses are observed, not verified independent ownership; FDV is not an executable sale price.'
  };
