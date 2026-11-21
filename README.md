@@ -2,6 +2,73 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## CURRENT: Independent First Alert $1,000 / $50 paper account
+
+New First Alert entries allocate **exactly $50** from their own
+**$1,000 virtual paper account**. This is **not** the Selective 2.1
+account, and does not consume, replenish, or combine 2.1 funds.
+First Alert's entry signal, immediate sell / below-entry exit triggers,
+and next-distinct-observed-trade *proxy* fills are preserved. New
+First Alert entries use the separate account stake, even if a legacy
+`FIRST_ALERT_PAPER_STAKE_USD=100` remains in local `.env`.
+The original Selective 2.0 has its own $100 comparison stake.
+
+- Every new First Alert position is tagged `FIRST_ALERT_FUNDED_V1` in
+  `.data/first-alert-positions.json` and the trade-history export.
+  Historical untagged positions remain in history and performance
+  comparisons but **do not consume** the new account's $1,000 or
+  count toward its performance. Never fund past fills retroactively.
+- Account cash is **reconstructed at every step** from the durable
+  First Alert ledger, not a volatile in-memory counter. The next
+  observed trade after the alert spends exactly $50 only if available
+  cash is sufficient. Unfunded signals are CANCELLED with explicit
+  `INSUFFICIENT_FIRST_ALERT_ACCOUNT_CASH` instead of creating a
+  purchase. **Max 20 simultaneous $50 new entries initially**, with
+  more possible only after observed exits credit their simulated proceeds.
+- A sell or observed drop below entry is just `EXIT_INTENT`. Cash is
+  credited only on a **later distinct received trade**, with modeled
+  fixed 100 bps entry slippage, 100 bps exit slippage and 30 bps fees per
+  side by default (controlled by shared `PAPER_*` variables). A
+  disconnected feed, unobserved trade or manual dismissal can strand
+  funds as OPEN or UNRESOLVED; no guaranteed stop fill or profit.
+- The existing `execution.mjs` inspects canonical pool reserve
+  evidence, calculates **hypothetical constant-product order impact
+  and stress** only if that evidence is verified. For **funded** entries
+  only, an impact estimate above the configured 10% cap cancels the
+  simulated purchase. **Missing canonical reserves are UNVERIFIED**,
+  not a claim of zero market impact. These are not actual routed orders
+  or confirmed prices. Real costs may be materially worse.
+- API `GET /api/state` exposes `paperAccountFirstAlert` and
+  `paperAccountV21` **independently**. Each shows available cash,
+  exposed $50 cost basis, unresolved cost, realized *FDV-proxy*
+  P&L, unverified estimated equity, funded/legacy counts, and
+  execution-quality diagnostics. The dashboard places both accounts
+  next to each other. CSV includes `funding_mode` and
+  `first_alert_account_funded` to avoid mixing cohorts.
+
+Local `.env` after pulling the latest code (do not reset `.data`):
+
+```ini
+FOCUS_MODE=1
+FOCUS_ENTRY_MIN_USD=6000
+FOCUS_ENTRY_MAX_USD=10000
+FIRST_ALERT_PAPER_ENABLED=1
+FIRST_ALERT_ACCOUNT_ENABLED=1
+FIRST_ALERT_ACCOUNT_STARTING_USD=1000
+FIRST_ALERT_ACCOUNT_ENTRY_USD=50
+FIRST_ALERT_ACCOUNT_MAX_MODELED_IMPACT_PCT=10
+SELECTIVE_V21_ENABLED=1
+PAPER_ACCOUNT_STARTING_USD=1000
+PAPER_ACCOUNT_ENTRY_USD=50
+```
+
+**Interpretation:** Both account values are paper accounting exercises, not
+USD held in an exchange or wallet. The normalized FDV unit-price proxy is
+particularly unreliable on newly created meme tokens, and a real $50
+market order might have a different price, large impact, or no executable
+route at all. Pool impact models are **separate diagnostics** and cannot
+prove that any entry or exit would actually have filled.
+
 ## CURRENT: Selective 2.1 early-scout experiment ($3K–$6K FDV)
 
 The previous $8K–$11K high-valuation STRONG_CONTINUATION entry is **retired

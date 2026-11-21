@@ -1,5 +1,6 @@
 // Independent, observation-driven first-alert paper strategy.
 import {assessEntryExecution,assessExitExecution,summarizeExecution,summarizeExecutionCohort} from './execution.mjs';
+import {FIRST_ALERT_FUNDED_MODE} from './first-alert-account.mjs';
 // No wallet, transaction submission or executable-order route.
 const valid=x=>typeof x==='number'&&Number.isFinite(x);
 const good=x=>valid(x)&&x>0;
@@ -18,7 +19,10 @@ const event=(p,action,at,extra={})=>({
 const fresh=(x,r)=>!!x.isNewTrade&&Number.isSafeInteger(x.seq)&&
  x.tracking===true&&good(x.fdvUsd)&&valid(x.quoteAt)&&
  x.now>=x.quoteAt&&x.now-x.quoteAt<=(r.quoteMaxAgeMs??90000);
-export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=false,firstSignal=null}={}){
+export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
+ newAlert=false,firstSignal=null,canFund=true,fundingMode=null,
+ maxModeledPoolImpactPct=10
+}={}){
  const p=previous?structuredClone(previous):null,events=[];
  if(!r.enabled)return {position:p,events};
  if(!p){
@@ -33,6 +37,7 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
    setupType:firstSignal.setupType||'UNKNOWN',
    entryFdvUsd:null,entrySequence:null,openedAt:null,closedAt:null,
    stakeUsd:r.stakeUsd,units:0,remainingFraction:0,
+   fundingMode:fundingMode===FIRST_ALERT_FUNDED_MODE?FIRST_ALERT_FUNDED_MODE:null,
    realizedProxyPnlUsd:0,pendingExit:null,exits:[],
    lastObservedFdvUsd:null,peakObservedFdvUsd:null,reason:'First alert recorded; waiting for next confirmed observed trade',
    ruleSnapshot:{...r}
@@ -48,14 +53,30 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
    p.reason=x.entryDismissed?'MANUAL_DISMISS_BEFORE_FIRST_ALERT_ENTRY':'NO_NEXT_OBSERVED_TRADE_WITHIN_ENTRY_WINDOW';
    events.push(event(p,'CANCEL',x.now,{reason:p.reason,waitedMs:x.now-p.alertAt}));
   }else if(fresh(x,r)&&x.seq>p.alertSequence&&x.now>=p.alertAt){
-   // Any first observed trade direction qualifies; deliberate no momentum/FDV
-   // filter, so this experiment measures the actual first-alert hypothesis.
-   p.status='OPEN';p.openedAt=x.now;p.entrySequence=x.seq;
-   p.entryFdvUsd=x.fdvUsd;
-   p.entryExecution=assessEntryExecution({
+   // Any first observed trade direction qualifies; preserve baseline rule.
+   // Funded entries are separately cash-gated. Unknown liquidity is NEVER
+   // treated as verified, while a confirmed modeled high-impact estimate
+   // is an explicit negative observation rather than a pretend fill.
+   const modeled=assessEntryExecution({
     stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,evidence:x.executionEvidence,
     entrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide
    });
+   const funded=p.fundingMode===FIRST_ALERT_FUNDED_MODE;
+   const expensive=modeled.status==='MODEL_ONLY'&&
+    valid(modeled.model?.impactPct)&&modeled.model.impactPct>maxModeledPoolImpactPct;
+   if(funded&&(!canFund||expensive)){
+    p.status='CANCELLED';p.closedAt=x.now;
+    p.reason=!canFund?'INSUFFICIENT_FIRST_ALERT_ACCOUNT_CASH':
+     'MODELED_POOL_IMPACT_EXCEEDS_ACCOUNT_LIMIT';
+    p.entryExecution=modeled;
+    events.push(event(p,'CANCEL',x.now,{
+     reason:p.reason,observedSequence:x.seq,modeledImpactPct:modeled.model?.impactPct??null,
+     note:'No cash reserved and no paper buy fill; no historical/retroactive entry.'}));
+    return {position:p,events};
+   }
+   p.status='OPEN';p.openedAt=x.now;p.entrySequence=x.seq;
+   p.entryFdvUsd=x.fdvUsd;
+   p.entryExecution=modeled;
    p.entryProxyFdvUsd=x.fdvUsd*(1+r.entrySlippageBps/10000);
    p.units=p.stakeUsd/(x.fdvUsd*
     (1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
@@ -68,7 +89,10 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
     observedSequence:x.seq,waitedMs:p.entryLagMs,
     tradeSide:x.tradeSide??null,
     assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide,
-    entryExecution:p.entryExecution,stakeUsd:p.stakeUsd}));
+    entryExecution:p.entryExecution,stakeUsd:p.stakeUsd,
+    fundingMode:p.fundingMode,
+    executionVerified:false,
+    note:'Funded paper-only buy at next distinct observed trade; FDV/slippage proxy is not an executable order price.'}));
    // If the first post-alert trade is itself a SELL, we can only learn that
    // after our proxy entry observation. React immediately, but do not fill on
    // that same trade. The following trade is the earliest possible exit proxy.
@@ -176,6 +200,8 @@ export function firstAlertSummary(p){
   setupType:p.setupType,openedAt:p.openedAt??null,closedAt:p.closedAt??null,
   entryFdvUsd:p.entryFdvUsd??null,entrySequence:p.entrySequence??null,
   entryLagMs:p.entryLagMs??null,
+  fundingMode:p.fundingMode??null,
+  accountFunded:p.fundingMode===FIRST_ALERT_FUNDED_MODE,
   lastObservedFdvUsd:p.lastObservedFdvUsd??null,
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??null,
   lastExitReason:p.lastExitReason??null,

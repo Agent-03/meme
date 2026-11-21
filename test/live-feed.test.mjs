@@ -65,6 +65,16 @@ test('focused live server: First Alert / Selective / Runner Hold, no retired Ear
   assert.equal(state.selectiveV21.enabled,true);
   assert.equal(state.paperAccountV21.startingBalanceUsd,1000);
   assert.equal(state.paperAccountV21.stakeUsd,50);
+  assert.equal(state.paperAccountFirstAlert.startingBalanceUsd,1000);
+  assert.equal(state.paperAccountFirstAlert.stakeUsd,50);
+  assert.equal(state.paperAccountFirstAlert.fundedPositions,1);
+  assert.equal(state.paperAccountFirstAlert.legacyUnfundedPositions,0);
+  assert.equal(state.paperAccountFirstAlert.closed,1);
+  assert.ok(state.paperAccountFirstAlert.availableCashUsd>0);
+  assert.equal(state.paperAccountFirstAlert.reconciliationGapUsd,0);
+  assert.equal(state.paperAccountFirstAlert.execution.verifiedFills,0);
+  assert.equal(state.focus.firstAlert.entryStakeUsd,50);
+  assert.equal(state.focus.firstAlert.fundedAccountEnabled,true);
   assert.equal(state.strategyLab.rows.length,8,'Historical ledgers and new selective experiment remain readable');
   assert.ok(token.runnerHold,'Runner Hold must copy the same First Alert entry');
   assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
@@ -77,6 +87,10 @@ test('focused live server: First Alert / Selective / Runner Hold, no retired Ear
   assert.equal(state.paper.open,0,'Disabled Primary engine must not open new trades');
   const alerts=JSON.parse(await readFile(join(cwd,'.data/first-alert-positions.json'),'utf8'));
   assert.equal(alerts.positions.find(p=>p.mint===MINT).status,'CLOSED');
+  assert.equal(alerts.positions.find(p=>p.mint===MINT).stakeUsd,50);
+  assert.equal(alerts.positions.find(p=>p.mint===MINT).fundingMode,'FIRST_ALERT_FUNDED_V1');
+  assert.equal((await(await fetch(url+'/api/trades?strategy=firstAlert')).json())
+   .rows.find(p=>p.mint===MINT).isAccountFunded,true);
   const holds=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
   assert.ok(holds.positions.some(p=>p.mint===MINT));
   const selective=JSON.parse(await readFile(join(cwd,'.data/selective-first-alert-positions.json'),'utf8'));

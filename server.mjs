@@ -15,6 +15,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {firstAlertPaperAccount,FIRST_ALERT_FUNDED_MODE,DEFAULT_FIRST_ALERT_ACCOUNT_RULES} from './first-alert-account.mjs';
 import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSelectiveFirstAlert,DEFAULT_SELECTIVE_FIRST_ALERT_RULES} from './selective-first-alert.mjs';
 import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,assessV21EarlyScout,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
 import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account.mjs';
@@ -37,7 +38,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -139,9 +140,26 @@ const paperRules={...DEFAULT_PAPER_RULES,
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 const shadowEnabled=!focusEnabled&&process.env.PAPER_SHADOW_ENABLED!=='0';
+const firstAlertAccountRules={...DEFAULT_FIRST_ALERT_ACCOUNT_RULES,
+ enabled:process.env.FIRST_ALERT_ACCOUNT_ENABLED!=='0',
+ startingCashUsd:Number(process.env.FIRST_ALERT_ACCOUNT_STARTING_USD??1000),
+ stakeUsd:Number(process.env.FIRST_ALERT_ACCOUNT_ENTRY_USD??50),
+ maxModeledPoolImpactPct:Number(process.env.FIRST_ALERT_ACCOUNT_MAX_MODELED_IMPACT_PCT??10)
+};
+if(!Number.isFinite(firstAlertAccountRules.startingCashUsd)||
+ firstAlertAccountRules.startingCashUsd<=0||
+ !Number.isFinite(firstAlertAccountRules.stakeUsd)||
+ firstAlertAccountRules.stakeUsd!==50||
+ firstAlertAccountRules.stakeUsd>firstAlertAccountRules.startingCashUsd||
+ !Number.isFinite(firstAlertAccountRules.maxModeledPoolImpactPct)||
+ firstAlertAccountRules.maxModeledPoolImpactPct<=0||
+ firstAlertAccountRules.maxModeledPoolImpactPct>100)
+ throw Error('Invalid First Alert account: requires positive balance, $50 entries and 0-100% impact limit');
 const firstAlertRules={...DEFAULT_FIRST_ALERT_RULES,
  enabled:process.env.FIRST_ALERT_PAPER_ENABLED!=='0',
- stakeUsd:Number(process.env.FIRST_ALERT_PAPER_STAKE_USD??paperRules.stakeUsd),
+ stakeUsd:firstAlertAccountRules.enabled?firstAlertAccountRules.stakeUsd:
+  Number(process.env.FIRST_ALERT_PAPER_STAKE_USD??paperRules.stakeUsd),
+ maxFundedModeledImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct,
  entrySlippageBps:paperRules.entrySlippageBps,
  exitSlippageBps:paperRules.exitSlippageBps,
  feeBpsPerSide:paperRules.feeBpsPerSide,
@@ -155,7 +173,7 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
 // Independent selective experiment; legacy First Alert remains untouched.
 const selectiveRules={...DEFAULT_SELECTIVE_FIRST_ALERT_RULES,
  enabled:firstAlertRules.enabled&&process.env.SELECTIVE_FIRST_ALERT_ENABLED!=='0',
- stakeUsd:Number(process.env.SELECTIVE_FIRST_ALERT_STAKE_USD??firstAlertRules.stakeUsd),
+ stakeUsd:Number(process.env.SELECTIVE_FIRST_ALERT_STAKE_USD??100),
  minBuySol3s:Number(process.env.SELECTIVE_FIRST_ALERT_MIN_BUY_SOL_3S??.75),
  maxSpikePct3s:Number(process.env.SELECTIVE_FIRST_ALERT_MAX_SPIKE_PCT_3S??.80),
  maxEntryChasePct:Number(process.env.SELECTIVE_FIRST_ALERT_MAX_CHASE_PCT??.12),
@@ -1146,8 +1164,15 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
   quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null
  };
+ const funded=firstAlertAccountRules.enabled;
+ const cash=firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules);
  const {position,events,changed}=advanceFirstAlertLedger(firstAlertPositions,current,
-  prior?.ruleSnapshot||firstAlertRules,{newAlert,firstSignal:newAlert?t.firstSignal:null});
+  prior?.ruleSnapshot||firstAlertRules,{
+   newAlert,firstSignal:newAlert?t.firstSignal:null,
+   fundingMode:funded?FIRST_ALERT_FUNDED_MODE:null,
+   canFund:cash.canEnter,
+   maxModeledPoolImpactPct:prior?.ruleSnapshot?.maxFundedModeledImpactPct??
+    firstAlertRules.maxFundedModeledImpactPct});
  if(!position)return false;
  if(changed){
   t.firstAlertStatus=position.status;
@@ -1967,6 +1992,7 @@ function state(){
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
   paperAccountV21:v21PaperAccount(v21Positions,v21AccountRules),
@@ -1976,7 +2002,12 @@ function state(){
   earlyCap:summarizeEarlyCap(earlyCapPositions,earlyCapRules.enabled),
   focus:{enabled:focusEnabled,entryMinUsd:rules.earlyMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyCap:{enabled:false,retired:true},
-   firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
+   firstAlert:{enabled:firstAlertRules.enabled,
+    fundedAccountEnabled:firstAlertAccountRules.enabled,
+    entryStakeUsd:firstAlertRules.stakeUsd,
+    startingBalanceUsd:firstAlertAccountRules.startingCashUsd,
+    maxModeledPoolImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct},
+   runnerHold:{enabled:runnerHoldRules.enabled},
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
