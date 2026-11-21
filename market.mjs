@@ -31,23 +31,30 @@ export function appendTrade(existing,event,now=Date.now(),max=5000){
 export function rollup(trades,windowMs,now=Date.now()){
  const sample=trades.filter(t=>t.at>=now-windowMs&&t.at<=now);
  const buys=sample.filter(t=>t.side==='buy'),sells=sample.filter(t=>t.side==='sell');
- const sum=arr=>arr.reduce((acc,t)=>acc+(t.sol??0),0);
- const buySol=sum(buys),sellSol=sum(sells),amountCount=sample.filter(t=>t.sol!==null).length;
+ const known=arr=>arr.filter(t=>nonnegative(t.sol)!==null);
+ const knownBuys=known(buys),knownSells=known(sells);
+ const missingBuys=buys.length-knownBuys.length,missingSells=sells.length-knownSells.length;
+ // A single missing sell amount makes sell-side SOL volume UNKNOWN, not zero.
+ const buySol=missingBuys?null:knownBuys.reduce((a,t)=>a+t.sol,0);
+ const sellSol=missingSells?null:knownSells.reduce((a,t)=>a+t.sol,0);
+ const complete=!missingBuys&&!missingSells;
+ const totalSol=complete?buySol+sellSol:null;
+ const amountCount=knownBuys.length+knownSells.length;
  const wallets=new Set(buys.map(t=>t.wallet).filter(Boolean));
- const bCaps=sample.map(t=>t.capSol).filter(v=>v!==null);
+ const bCaps=sample.map(t=>t.capSol).filter(v=>n(v)!==null);
  const first=bCaps.length?bCaps[0]:null,last=bCaps.length?bCaps[bCaps.length-1]:null;
  return {buys:buys.length,sells:sells.length,count:sample.length,
-   buySol:amountCount?buySol:null,sellSol:amountCount?sellSol:null,
-   totalSol:amountCount?buySol+sellSol:null,
+   buySol,sellSol,totalSol,
    buyers:wallets.size,
    buyShare:sample.length?buys.length/sample.length:null,
-   solImbalance:amountCount&&buySol+sellSol>0?(buySol-sellSol)/(buySol+sellSol):null,
+   solImbalance:complete&&totalSol>0?(buySol-sellSol)/totalSol:null,
    tps:Math.round(sample.length/(windowMs/1000)*100)/100,
    capChangePct:first&&last!==null?((last-first)/first*100):null,
    observedFrom:sample.length?sample[0].at:null,
    lastEventAt:sample.length?sample[sample.length-1].at:null,
-   availableVolumeMessages:amountCount,
-   partial:amountCount<sample.length};
+   availableVolumeMessages:amountCount,missingBuyVolumeMessages:missingBuys,
+   missingSellVolumeMessages:missingSells,volumeComplete:complete,
+   partial:!complete};
 }
 export function marketActivity(trades,now=Date.now()){
  const windows={};
@@ -61,4 +68,52 @@ export function marketActivity(trades,now=Date.now()){
  }
  const last=trades[trades.length-1]||null;
  return {windows,chart:chart.slice(-300),lastTradeAt:last?.at??null,observations:trades.length};
+}
+
+
+// Bounded best-effort provider retransmission guard. An on-chain transaction
+// signature alone is NOT unique per token event: multiple transfers/trades may
+// occur within one transaction. Match the observed side, trader, exact values,
+// cap and optional instruction identifiers as well. Missing signatures stay
+// unfiltered rather than guessing that two trades were duplicates.
+const fingerprintValue=x=>Number.isFinite(x)?String(x):'unknown';
+export function tradeIdentity(mint,trade,event={}){
+ if(typeof mint!=='string'||typeof trade?.signature!=='string'||!trade.signature)return null;
+ if(typeof trade.wallet!=='string'||!trade.wallet)return null;
+ const slot=Number.isSafeInteger(event.slot)?event.slot:
+  Number.isSafeInteger(event.blockSlot)?event.blockSlot:null;
+ const instruction=Number.isSafeInteger(event.instructionIndex)?event.instructionIndex:
+  Number.isSafeInteger(event.ixIndex)?event.ixIndex:null;
+ const tradeIndex=Number.isSafeInteger(event.tradeIndex)?event.tradeIndex:
+  Number.isSafeInteger(event.eventIndex)?event.eventIndex:null;
+ return [mint,trade.signature,trade.side,trade.wallet,
+  fingerprintValue(trade.sol),fingerprintValue(trade.tokenAmount),
+  fingerprintValue(trade.capSol),fingerprintValue(slot),
+  fingerprintValue(instruction),fingerprintValue(tradeIndex)].join('|');
+}
+export class TradeDeduplicator{
+ constructor({maxEntries=25000,ttlMs=300000}={}){
+  this.maxEntries=Math.max(1,Math.floor(maxEntries));
+  this.ttlMs=Math.max(1000,ttlMs);
+  this.seen=new Map();
+  this.duplicates=0;
+ }
+ isDuplicate(mint,trade,event={},now=Date.now()){
+  const id=tradeIdentity(mint,trade,event);
+  if(!id)return false;
+  // Avoid unbounded memory use under intense launch traffic.
+  for(const [key,expires] of this.seen){
+   if(expires>now)break;
+   this.seen.delete(key);
+  }
+  const existing=this.seen.get(id);
+  if(existing!==undefined&&existing>now){this.duplicates++;return true}
+  if(existing!==undefined)this.seen.delete(id);
+  this.seen.set(id,now+this.ttlMs);
+  while(this.seen.size>this.maxEntries)
+   this.seen.delete(this.seen.keys().next().value);
+  return false;
+ }
+ status(){return {duplicatesSkipped:this.duplicates,retainedIdentities:this.seen.size,
+  caveat:'Signature + event fingerprints; ambiguous same-transaction events may not be uniquely distinguishable'} }
 }
