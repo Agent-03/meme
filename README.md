@@ -2,6 +2,22 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## First Alert strategy — independent paper-only experiment
+
+MEME RADAR now compares **three strategies side by side on each token**:
+
+- **Primary paper:** current volume-confirmed entries and risk / profit exits.
+- **Momentum shadow:** copies each primary paper entry and experiments with early momentum failure.
+- **First Alert:** starts from the FIRST newly generated pinned Entries watchlist signal (including qualified primary paper promotions), then simulates a buy at the **next confirmed observed trade**. There is no additional 3s momentum confirmation and no paper-entry FDV ceiling for this separate experiment.
+
+After a First Alert paper entry, **any observed SELL trade of any size** or an observed **FDV strictly below that strategy's entry FDV** queues a full exit. The **next confirmed observed trade** after the trigger supplies the simulated fill with the same fee/slippage assumptions as primary paper. A separately received trade may share a wall-clock millisecond with the trigger, but not the same observation sequence.
+
+A trigger is NOT guaranteed to find a subsequent fill; a missing trade stream or severe price gap can cause an open unresolved exit or a much worse simulated result. Neither a triggered exit nor displayed FDV is a verified executable quote. No on-chain orders, real wallet transactions, re-entries, or delayed simulated retroactive fills occur.
+
+Records are saved independently to `.data/first-alert-positions.json` and `first_alert_trade` journal events. The token inspector shows all three paper strategy positions, results and exit timing side by side. Aggregate First Alert P&L includes tokens with **no primary paper trade**; the separate paired comparison only includes tokens where both First Alert and primary paper completed, and entries may still differ. Historical alerts from before this update are NOT backfilled. These records must be included in future audit ZIPs.
+
+New config: `FIRST_ALERT_PAPER_ENABLED`, `FIRST_ALERT_PAPER_STAKE_USD`, `FIRST_ALERT_ENTRY_TIMEOUT_MS`. Preserve existing trading files; no reset is needed.
+
 ## Reliability + early-fade SHADOW experiment
 
 The main paper engine is unchanged. The new parallel shadow engine starts ONLY when

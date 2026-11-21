@@ -50,6 +50,9 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   }));
   assert.equal(token.paper.route,'FAST_VOLUME');
   assert.equal(state.shadow.enabled,true);
+  assert.equal(state.firstAlert.enabled,true);
+  assert.ok(token.firstAlert,'A first watchlist alert must create an independent first-alert strategy');
+  assert.ok(['PENDING_ENTRY','OPEN','CLOSED'].includes(token.firstAlert.status));
   assert.ok(token.shadow,'A paper OPEN must create a parallel research shadow');
   assert.equal(token.shadow.openedAt,token.paper.openedAt);
   assert.equal(token.shadow.entryFdvUsd,token.paper.entryFdvUsd);
@@ -79,6 +82,12 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.equal(shadowSaved.entryFdvUsd,saved.entryFdvUsd);
   assert.equal(shadowSaved.status,'CLOSED');
   assert.equal(state.shadow.paired,1);
+  const firstAlertLedger=JSON.parse(await readFile(join(cwd,'.data/first-alert-positions.json'),'utf8'));
+  const firstAlertSaved=firstAlertLedger.positions.find(p=>p.mint===MINT);
+  assert.ok(firstAlertSaved,'First Alert ledger persists independently');
+  assert.equal(firstAlertSaved.alertFdvUsd,token.firstAlert.alertFdvUsd);
+  assert.ok(firstAlertSaved.status==='OPEN'||firstAlertSaved.status==='CLOSED');
+  assert.ok(state.firstAlert.total>=1);
   assert.ok(saved.bestObservedFdvUsd>=75);
   await new Promise(r=>setTimeout(r,350));
   const response=await fetch(url+'/api/replay?mint='+MINT);

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {analyzeToken,chooseSubscriptions,DEFAULT_RULES} from '../decision.mjs';
+import {analyzeToken,chooseSubscriptions,chooseSubscriptionPlan,DEFAULT_RULES} from '../decision.mjs';
 
 const now=100_000;
 const token=(props={})=>({
@@ -102,4 +102,17 @@ test('manual dismissal permanently removes a pinned entry from subscription sche
  assert.deepEqual(chooseSubscriptions([
   dismissed,token({mint:'OTHER',stage:'QUEUED',tracking:false})
  ],1,150,DEFAULT_RULES,now),['OTHER']);
+});
+
+test('open first-alert position takes protected subscription slot ahead of idle Entry pins',()=>{
+ const open=token({mint:'ALERT_OPEN',entryPinnedAt:now-1000,entryDismissed:false,
+  stage:'ENTRY_WATCH',firstAlertStatus:'OPEN',paperStatus:null,tracking:true});
+ const idle=token({mint:'PINNED_IDLE',entryPinnedAt:now-2000,entryDismissed:false,
+  stage:'ENTRY_WATCH',firstAlertStatus:null,tracking:false});
+ const fresh=token({mint:'NEW_LAUNCH',stage:'QUEUED',tracking:false,
+  entryPinnedAt:null,startedTrackingAt:null,launched:now-1000});
+ const plan=chooseSubscriptionPlan([idle,open,fresh],2,150,DEFAULT_RULES,now,1);
+ assert.ok(plan.mints.includes('ALERT_OPEN'));
+ assert.equal(plan.mints.length,2);
+ assert.equal(plan.mints.filter(m=>m==='ALERT_OPEN').length,1);
 });

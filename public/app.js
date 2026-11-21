@@ -191,7 +191,8 @@ function updateCard(ref,t,lane){
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const paper=t.paper;
  const diagnostic=t.paperDiagnostic;
- ref.paperLine.hidden=!paper&&!diagnostic;
+ const firstAlert=t.firstAlert;
+ ref.paperLine.hidden=!paper&&!diagnostic&&!firstAlert;
  if(paper){
   const pnl=paper.realizedProxyPnlUsd??0;
   const label=paper.status==='PENDING_ENTRY'?'SIM ENTRY PENDING':
@@ -228,6 +229,24 @@ function updateCard(ref,t,lane){
    ' · FAST '+fast.replaceAll('_',' ');
   ref.paperLine.dataset.status='NO_TRADE';
   ref.paperLine.dataset.positive='unknown';
+ }
+ if(firstAlert){
+  const p=firstAlert,realized=p.realizedProxyPnlUsd??0;
+  const exit=p.exits?.at(-1);
+  const exitLabel=p.pendingExit?' · EXIT QUEUED '+p.pendingExit.reason.replaceAll('_',' '):
+   exit?' · EXIT '+usd(exit.observedFdvUsd)+' ('+exit.reason.replaceAll('_',' ')+')':'';
+  const alertLabel='FIRST ALERT SIM '+p.status+
+   ' · ALERT '+usd(p.alertFdvUsd)+
+   (p.entryFdvUsd?' · ENTRY '+usd(p.entryFdvUsd):'')+
+   (p.status==='CLOSED'?' · P&L '+(realized>=0?'+':'')+usd(realized):'')+
+   exitLabel;
+  ref.paperLine.textContent=alertLabel+(ref.paperLine.textContent?
+   ' | '+ref.paperLine.textContent:'');
+  if(!paper){
+   ref.paperLine.dataset.status=p.status;
+   ref.paperLine.dataset.positive=p.status==='CLOSED'?
+    (realized>=0?'yes':'no'):'unknown';
+  }
  }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
@@ -383,9 +402,27 @@ function makeInspector(t){
  replayLink.target='_blank';replayLink.rel='noopener noreferrer';
  replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
  source.append(replayLink);risks.append(source);
- grid.append(overview,metrics,risks);
+ const compare=e('section','strategy-compare');
+ compare.append(e('div','detail-label','THREE STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
+ const strategyCards={};
+ const compareCards=e('div','strategy-cards');
+ for(const [key,name,note]of [
+  ['primary','PRIMARY PAPER','Confirmed momentum + target/stop rules'],
+  ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
+  ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit']
+ ]){
+  const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
+  const status=e('div','strategy-card-status','NO TRADE');
+  const pnl=e('strong','strategy-card-pnl','—');
+  const detail=e('div','strategy-card-detail','No observed entry yet');
+  const hint=e('div','strategy-card-hint',note);
+  surface.append(heading,status,pnl,detail,hint);compareCards.append(surface);
+  strategyCards[key]={surface,status,pnl,detail};
+ }
+ compare.append(compareCards);
+ grid.append(compare,overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,shadowPanel,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,shadowPanel,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -479,6 +516,37 @@ function updateInspector(t){
    ' · LAST EXIT '+(shadow.lastExitReason||'NONE').replaceAll('_',' ')+diff+
    ' · SAME ENTRY, SAME NEXT-TRADE EXECUTION · NO ORDERS';
  }else o.shadowPanel.textContent='No shadow trade for this token. Historical paper entries are intentionally not backfilled.';
+ function renderStrategy(key,position){
+  const card=o.strategyCards[key];
+  card.status.textContent=position?.status||'NO TRADE';
+  card.surface.dataset.status=position?.status||'NONE';
+  const pnl=position?.realizedProxyPnlUsd;
+  const hasRealized=position?.status==='CLOSED'&&Number.isFinite(pnl);
+  card.pnl.textContent=hasRealized?(pnl>=0?'+':'')+usd(pnl):
+   position?.status==='OPEN'&&Number.isFinite(position?.unrealizedProxyPnlUsd)?
+    'UNREALIZED '+(position.unrealizedProxyPnlUsd>=0?'+':'')+
+    usd(position.unrealizedProxyPnlUsd):'—';
+  card.pnl.dataset.positive=hasRealized?(pnl>=0?'yes':'no'):'unknown';
+  if(!position){card.detail.textContent='No qualifying observed entry';return}
+  const entry=position.entryFdvUsd;
+  const exit=position.exits?.at(-1);
+  const trigger=position.pendingExit||exit;
+  const bits=[
+   'ENTRY '+(Number.isFinite(entry)?usd(entry):'AWAITING NEXT TRADE'),
+   position.alertFdvUsd!=null?'ALERT '+usd(position.alertFdvUsd):null,
+   exit?'EXIT '+usd(exit.observedFdvUsd):null,
+   trigger?'RULE '+(trigger.reason||'').replaceAll('_',' '):null,
+   exit&&Number.isFinite(exit.triggerFdvUsd)?
+    'TRIGGER '+usd(exit.triggerFdvUsd)+' → NEXT '+usd(exit.observedFdvUsd)+
+    ' · '+num(exit.waitMs,0)+'ms':null,
+   position.status==='OPEN'&&!position.pendingExit?'AWAITING SELL / STOP':null,
+   position.pendingExit?'WAITING FOR EXECUTABLE OBSERVATION':null
+  ].filter(Boolean);
+  card.detail.textContent=bits.join(' · ');
+ }
+ renderStrategy('primary',paper);
+ renderStrategy('momentum',shadow);
+ renderStrategy('firstAlert',t.firstAlert);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -586,6 +654,14 @@ function render(){
  $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
   ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
   ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
+ const firstAlert=state.firstAlert||{};
+ $('firstAlertStatus').textContent=firstAlert.enabled?
+  'FIRST ALERT OPEN '+num(firstAlert.open??0,0)+
+  ' · CLOSED '+num(firstAlert.closed??0,0)+
+  ' · P&L '+(Number(firstAlert.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(firstAlert.totalClosedRealizedProxyPnlUsd??0)+
+  ' · PAIRED '+num(firstAlert.pairedWithPaper??0,0):
+  'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');

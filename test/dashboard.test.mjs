@@ -170,3 +170,17 @@ test('shadow comparison and live journal recoveries are visible without claiming
   assert.ok(js.includes(phrase),'Missing shadow/reliability presentation: '+phrase);
  }
 });
+
+test('token detail compares three independent paper strategies side by side',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ assert.ok(html.includes('id="firstAlertStatus"'));
+ assert.ok(js.includes("state.firstAlert"));
+ assert.ok(js.includes("t.firstAlert"));
+ for(const label of ['PRIMARY PAPER','MOMENTUM SHADOW','FIRST ALERT'])
+  assert.ok(js.includes(label),'Strategy missing: '+label);
+ assert.ok(js.includes('function renderStrategy('));
+ assert.ok(css.includes('.strategy-cards{display:grid;grid-template-columns:repeat(3'));
+ assert.ok(css.includes('.strategy-compare{grid-column:1/-1'));
+});

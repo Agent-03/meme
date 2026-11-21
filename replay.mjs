@@ -54,6 +54,11 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const changes=unique.filter(e=>e.type==='stage_transition');
  const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
  const paperEvents=unique.filter(e=>e.type==='paper_trade'&&e.paperOnly===true);
+ const firstAlertEvents=unique.filter(e=>e.type==='first_alert_trade'&&e.strategy==='FIRST_ALERT_ANY_SELL');
+ const firstAlertSignal=firstAlertEvents.find(e=>e.action==='ALERT')||null;
+ const firstAlertOpen=firstAlertEvents.find(e=>e.action==='OPEN')||null;
+ const firstAlertExits=firstAlertEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const firstAlertLast=firstAlertEvents.at(-1)||null;
  const shadowEvents=unique.filter(e=>e.type==='shadow_trade'&&e.shadowOnly===true);
  const shadowOpen=shadowEvents.find(e=>e.action==='OPEN')||null;
  const shadowExits=shadowEvents.filter(e=>e.action==='EXIT'&&e.exit);
@@ -193,6 +198,29 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     reason:e.reason??e.exit?.reason??null,
     samples:e.samples??null,realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
    caveat:'Counterfactual only; identical observed entry, independent exit. No executable price, missing-tick backfill or automatic re-entry.'
+  },
+  firstAlertSimulation:{
+   available:firstAlertEvents.length>0,shadowOnly:true,paperOnly:true,
+   strategy:'FIRST_ALERT_ANY_SELL',
+   status:firstAlertLast?.status??'NO_RECORDED_FIRST_ALERT',
+   signalAt:firstAlertSignal?.at??null,
+   signalObservedFdvUsd:firstAlertSignal?.alertFdvUsd??null,
+   openedAt:firstAlertOpen?.at??null,
+   entryObservedFdvUsd:firstAlertOpen?.entryFdvUsd??null,
+   closedAt:firstAlertExits.findLast(e=>e.status==='CLOSED')?.at??null,
+   exits:firstAlertExits.map(e=>({...e.exit})),
+   realizedProxyPnlUsd:firstAlertLast?.realizedProxyPnlUsd??null,
+   pairedWithPaper:firstAlertLast?.status==='CLOSED'&&paperLast?.status==='CLOSED',
+   pairedPnlDifferenceUsd:
+    firstAlertLast?.status==='CLOSED'&&paperLast?.status==='CLOSED'&&
+    Number.isFinite(firstAlertLast?.realizedProxyPnlUsd)&&
+    Number.isFinite(paperLast?.realizedProxyPnlUsd)?
+    firstAlertLast.realizedProxyPnlUsd-paperLast.realizedProxyPnlUsd:null,
+   events:firstAlertEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    reason:e.reason??e.exit?.reason??null,
+    entryFdvUsd:e.entryFdvUsd??null,alertFdvUsd:e.alertFdvUsd??null,
+    realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
+   caveat:'Independent first-alert counterfactual. Entry uses next observed trade after first watchlist alert; first sell or FDV below entry queues an exit for the next observed trade. All values are research-only, not executable quotes.'
   },
   noPaperEntryAudit:{
    hasPinnedEntry:!!pinned,
