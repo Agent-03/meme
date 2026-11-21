@@ -129,7 +129,8 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   return {position:p,events};
  }
  if(!isTick||x.seq<=p.entrySequence||x.seq===p.lastExitSequence||
-  x.tracking!==true||!good(x.fdvUsd))return {position:p,events};
+  x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
+  x.now-x.quoteAt>r.quoteMaxAgeMs)return {position:p,events};
  p.lastObservedFdvUsd=x.fdvUsd;
  p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
  if(x.fdvUsd>=p.entryFdvUsd*(1+r.armBreakEvenGainPct))p.advanced=true;
