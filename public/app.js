@@ -158,20 +158,41 @@ function updateCard(ref,t,lane){
 }
 // Preserve row DOM nodes while the stream updates; clearing the container every
 // refresh interrupts the browser's wheel scrolling and scroll anchoring.
+// Keep stable DOM nodes: preserving scroll position is essential during live updates.
+// Only animate an actual arrival/removal, not each new trade.
 function drawLane(kind,id,emptyId,tokens){
  const cache=laneCache[kind],scroll=$(id);
- for(let i=0;i<tokens.length;i++){
-  const t=tokens[i];
+ let cursor=scroll.firstElementChild;
+ const wanted=new Set(tokens.map(t=>t.mint));
+ let newAnimations=0;
+ for(const t of tokens){
   let ref=cache.get(t.mint);
+  const isNew=!ref;
   if(!ref){ref=makeCard(t,kind);cache.set(t.mint,ref)}
+  if(ref.exitTimer){clearTimeout(ref.exitTimer);ref.exitTimer=null}
+  ref.root.classList.remove('leaving');
+  delete ref.root.dataset.leaving;
   updateCard(ref,t,kind);
-  const currently=scroll.children[i]||null;
-  if(currently!==ref.root)scroll.insertBefore(ref.root,currently);
+  while(cursor?.dataset.leaving==='1')cursor=cursor.nextElementSibling;
+  if(cursor!==ref.root)scroll.insertBefore(ref.root,cursor);
+  cursor=ref.root.nextElementSibling;
+  if(isNew&&!reduceMotion&&newAnimations++<9){
+   ref.root.classList.add('appearing');
+   setTimeout(()=>ref.root.classList.remove('appearing'),120);
+  }
  }
- while(scroll.children.length>tokens.length)scroll.lastElementChild.remove();
+ for(const [mint,ref] of cache){
+  if(wanted.has(mint)||ref.exitTimer)continue;
+  if(ref.root.parentElement!==scroll){cache.delete(mint);continue}
+  if(reduceMotion){ref.root.remove();cache.delete(mint);continue}
+  ref.root.classList.add('leaving');
+  ref.root.dataset.leaving='1';
+  ref.exitTimer=setTimeout(()=>{
+   if(cache.get(mint)!==ref)return;
+   ref.root.remove();cache.delete(mint);
+  },95);
+ }
  $(emptyId).hidden=tokens.length>0;
- const still=new Set(tokens.map(t=>t.mint));
- for(const mint of cache.keys())if(!still.has(mint))cache.delete(mint);
 }
 async function dismissEntry(mint){
  const token=state.tokens?.find(t=>t.mint===mint);
