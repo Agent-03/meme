@@ -20,6 +20,25 @@ export function extractChainOrder(e){
   blockTime:finite(e?.blockTime)??null
  };
 }
+// Allowlisted market/curve fields needed for later on-chain reconciliation. No auth payloads.
+export function marketContext(e){
+ return {
+  bondingCurveKey:bounded(e?.bondingCurveKey,80),
+  canonicalPool:bounded(e?.canonicalPool,80),
+  baseMint:bounded(e?.baseMint,80),
+  quoteTokenDecimals:finite(e?.quoteTokenDecimals),
+  quoteContextResolved:e?.quoteContextResolved===false?false:
+   e?.quoteContextResolved===true?true:null,
+  quoteLookupDisabled:e?.quoteLookupDisabled===true,
+  isCanonicalPool:e?.isCanonicalPool===true,
+  vTokensInBondingCurve:finite(e?.vTokensInBondingCurve),
+  vQuoteInBondingCurve:finite(e?.vQuoteInBondingCurve),
+  vSolInBondingCurve:finite(e?.vSolInBondingCurve),
+  poolBaseReservesUi:finite(e?.poolBaseReservesUi),
+  poolQuoteReservesUi:finite(e?.poolQuoteReservesUi),
+  feePayer:bounded(e?.feePayer||e?.txSigner,80)
+ };
+}
 export function launchRecord(e,at=Date.now(),solUsd=null){
  return {
   type:'launch',at, mint:bounded(e.mint,80),name:bounded(e.name,120),
@@ -28,7 +47,7 @@ export function launchRecord(e,at=Date.now(),solUsd=null){
   uri:bounded(e.uri,600),initialSolBuy:finite(e.solAmount),
   initialTokenBuy:finite(e.tokenAmount),
   capSol:finite(e.marketCapSol)??finite(e.marketCapQuote),
-  solUsd:finite(solUsd),...extractChainOrder(e)
+  solUsd:finite(solUsd),marketContext:marketContext(e),...extractChainOrder(e)
  };
 }
 export function tradeRecord(e,normalized,mint,at,solUsd){
@@ -39,7 +58,7 @@ export function tradeRecord(e,normalized,mint,at,solUsd){
   capSol:finite(normalized.capSol),solUsd:finite(solUsd),
   quoteMint:bounded(e.quoteMint,80),quoteAmount:finite(e.quoteAmount),
   source:bounded(e.source,40),pool:bounded(e.pool||e.canonicalPool,80),
-  ...extractChainOrder(e)
+  marketContext:marketContext(e),...extractChainOrder(e)
  };
 }
 export class EventJournal{
