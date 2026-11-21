@@ -2207,6 +2207,11 @@ function state(){
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
     profile:'ORIGINAL_2_1_RESTORED',source:'FIRST_ALERT_ONLY',
+    // Compatibility source label still means the ORIGINAL focused
+    // watchlist signal, NOT the newly independent First Alert sniper.
+    baselineSignalSource:'ORIGINAL_FOCUSED_ENTRY_WATCH',
+    baselineSignalBandUsd:[focusEntryMinUsd,focusEntryMaxUsd],
+    independentOfFirstAlertSniper:true,
     originalDirectAndPullback:true,
     minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
     early:{enabled:v21Rules.earlyEnabled,retired:true,
