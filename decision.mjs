@@ -131,6 +131,7 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
+ if(t.runnerHoldStatus==='OPEN')return 102000+(t.tracking?500:0);
  if(Number.isFinite(t.entryPinnedAt))return 100000+(t.tracking?500:0);
  // Pending paper confirmations must keep receiving their next actual trades;
  // closed/expired positions have no such priority. Open-paper pinned entries
@@ -156,8 +157,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const slots=clamp(Math.floor(Number(capacity)||0),0,1000);
  const liveEligible=t=>Number.isFinite(subscriptionPriority(t,solUsd,rules,now));
  const pins=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed)
-  .sort((a,b)=>Number(b.paperStatus==='OPEN'||b.firstAlertStatus==='OPEN')-
-   Number(a.paperStatus==='OPEN'||a.firstAlertStatus==='OPEN')||
+  .sort((a,b)=>Number(b.paperStatus==='OPEN'||b.firstAlertStatus==='OPEN'||b.runnerHoldStatus==='OPEN')-
+   Number(a.paperStatus==='OPEN'||a.firstAlertStatus==='OPEN'||a.runnerHoldStatus==='OPEN')||
    Number(b.tracking)-Number(a.tracking)||
    a.entryPinnedAt-b.entryPinnedAt);
  const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&liveEligible(t))
@@ -170,7 +171,7 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
    now-t.startedTrackingAt<Math.min(15000,rules.maxSampleMs)&&
    now-t.launched<=45000));
- const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN'||t.firstAlertStatus==='OPEN').length;
+ const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN'||t.firstAlertStatus==='OPEN'||t.runnerHoldStatus==='OPEN').length;
  // A new launch should not evict a live OPEN paper position whose stop/TP
  // depends on receiving future trade observations. Report the capacity conflict
  // instead of pretending both streams can be monitored at once.
