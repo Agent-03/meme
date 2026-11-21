@@ -24,6 +24,7 @@ export function advanceShadowLedger(shadows,actual,x,rules=DEFAULT_PAPER_RULES,{
    status:initial.status,entryFdvUsd:initial.entryFdvUsd,
    entrySequence:initial.entrySequence,route:initial.route,
    entryExecution:initial.entryExecution??null,
+   stakeUsd:initial.stakeUsd,
    note:'Shadow copies the same observed paper entry and execution evidence; no additional simulated purchase'})]};
  }
  const {position,events,changed}=advancePaperLedger(shadows,x,{
