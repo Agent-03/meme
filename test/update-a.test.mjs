@@ -94,3 +94,21 @@ test('Update A: permanently dismissed tokens cannot be resubscribed',()=>{
  const denied=token({mint:'DISMISSED',entryPinnedAt:now-4000,entryDismissed:true,stage:'EXPIRED'});
  assert.deepEqual(chooseSubscriptions([denied],3,usdPerSol,DEFAULT_RULES,now),[]);
 });
+
+
+test('Update A: discovery reservation survives provider confirmation and holds initial trade observation',()=>{
+ const pin=i=>token({mint:'PIN'+i,entryPinnedAt:now-5000-i,stage:'ENTRY_WATCH'});
+ const sample=token({mint:'FRESH',stage:'SAMPLING',tracking:true,
+  launched:now-9000,startedTrackingAt:now-4000});
+ const plan=chooseSubscriptionPlan([pin(1),pin(2),pin(3),sample],
+  3,usdPerSol,DEFAULT_RULES,now,1);
+ assert.equal(plan.reservedForFreshLaunches,1);
+ assert.ok(plan.mints.includes('FRESH'),'Confirmed sample must retain discovery slot');
+ assert.equal(plan.pinnedWaiting.length,1);
+ const aged={...sample,startedTrackingAt:now-16000,launched:now-21000};
+ const release=chooseSubscriptionPlan([pin(1),pin(2),pin(3),aged],
+  3,usdPerSol,DEFAULT_RULES,now,1);
+ assert.equal(release.reservedForFreshLaunches,0);
+ assert.ok(!release.mints.includes('FRESH'),'Sample slot becomes available to pins after initial observation');
+ assert.equal(release.pinnedWaiting.length,0);
+});
