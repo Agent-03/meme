@@ -139,3 +139,19 @@ test('3-minute active sample only includes trades at or before now and since new
  assert.ok(engine.status().windows[180000].buySol>0);
  assert.equal(engine.status().classificationEligible,true);
 });
+
+test('unconfirmed provider messages cannot add sentiment transition confirmations',()=>{
+ const {observations,engine}=fixture();
+ populate(observations);
+ engine.calculate(observations,BASE+2200);
+ assert.equal(engine.status().candidateConfirmations,1);
+ observations.trade({mint:MINTS[0],at:BASE+8500,
+  side:'buy',sol:2,capSol:125,solUsd:100,solUsdAt:BASE+8500,
+  wallet:'unverified-buyer',confirmed:false,feedHealthy:false});
+ engine.calculate(observations,BASE+9000);
+ assert.equal(engine.status().candidateConfirmations,1);
+ assert.equal(engine.status().regime,'UNKNOWN');
+ trade(observations,MINTS[0],BASE+9200);
+ engine.calculate(observations,BASE+9400);
+ assert.equal(engine.status().candidateConfirmations,2);
+});
