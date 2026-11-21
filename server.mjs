@@ -12,6 +12,9 @@ import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperP
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
+import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
+ interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
+ coverageSummary} from './position-lifecycle.mjs';
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
@@ -169,7 +172,7 @@ if(!demo)try{
  const saved=JSON.parse(readFileSync(shadowPath,'utf8'));
  if(saved.version===1&&Array.isArray(saved.positions))
   for(const p of saved.positions){
-   if(typeof p?.mint==='string'&&['OPEN','CLOSED','UNRESOLVED'].includes(p.status))
+   if(typeof p?.mint==='string'&&['OPEN','PENDING_ENTRY','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
     shadowPositions.set(p.mint,p);
   }
 }catch{}
@@ -276,6 +279,41 @@ function saveEntries(){
  }catch(error){notice='Could not save entry watchlist: '+String(error?.message||error).slice(0,80)}
 }
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
+const ledgers=()=>[
+ {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
+ {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
+ {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'}
+];
+function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
+ let altered=0;
+ for(const {positions,save,key} of ledgers()){
+  const old=positions.get(mint);
+  if(!positionRequiresCoverage(old))continue;
+  const {position,changed}=change(old,{at,reason});
+  if(!changed)continue;
+  positions.set(mint,position);save();altered++;
+  const token=items.get(mint);if(token&&key)token[key]=position.status;
+ }
+ return altered;
+}
+function interruptMonitoring(mint,reason,at=Date.now()){
+ return reconcileMonitoring(mint,interruptPositionCoverage,at,reason);
+}
+function resumeMonitoring(mint,at=Date.now()){
+ return reconcileMonitoring(mint,confirmPositionCoverage,at);
+}
+function dismissStrategyPositions(mint,at=Date.now()){
+ const changed=[];
+ for(const {positions,tag,save,key} of ledgers()){
+  const old=positions.get(mint);
+  const transition=transitionPositionOnDismiss(old,{at,strategy:tag});
+  if(!transition.changed)continue;
+  positions.set(mint,transition.position);
+  if(key&&items.has(mint))items.get(mint)[key]=transition.position.status;
+  save();record(transition.event);changed.push(tag);
+ }
+ return changed;
+}
 const rejectionFile='.data/rejections.json',persistedRejections=new Map();
 try{
  const existing=JSON.parse(readFileSync(rejectionFile,'utf8'));
@@ -401,15 +439,10 @@ function normalizeMetadataToken(x){
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
-  paperSeq:Math.max(
-   firstAlertPositions.get(x.mint)?.alertSequence||0,
-   firstAlertPositions.get(x.mint)?.entrySequence||0,
-   firstAlertPositions.get(x.mint)?.lastExitSequence||0,
-   firstAlertPositions.get(x.mint)?.pendingExit?.triggerSequence||0,
-   paperPositions.get(x.mint)?.entrySequence||0,
-   paperPositions.get(x.mint)?.signalSequence||0,
-   paperPositions.get(x.mint)?.lastExitSequence||0),
-  subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
+  paperSeq:positionSequenceFloor(
+   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),shadowPositions.get(x.mint)),
+  subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
+  lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
 }
@@ -459,7 +492,8 @@ function saveSnapshot(){
    capSol:t.capSol,initialCapSol:t.initialCapSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
-   coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
+   coverageGaps:t.coverageGaps,lastCoverageInterruptedAt:t.lastCoverageInterruptedAt,
+   lastCoverageReason:t.lastCoverageReason,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
    paperSeq:t.paperSeq,
    paperDiagnostic:t.paperDiagnostic,
    intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
@@ -505,19 +539,21 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
+   t.lastCoverageInterruptedAt=Number.isFinite(saved.lastCoverageInterruptedAt)?
+    saved.lastCoverageInterruptedAt:null;
+   t.lastCoverageReason=typeof saved.lastCoverageReason==='string'?
+    saved.lastCoverageReason:null;
    t.paperDiagnostic=saved.paperDiagnostic&&typeof saved.paperDiagnostic==='object'?
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
-    firstAlertPositions.get(t.mint)?.alertSequence||0,
-    firstAlertPositions.get(t.mint)?.entrySequence||0,
-    firstAlertPositions.get(t.mint)?.lastExitSequence||0,
-    paperPositions.get(t.mint)?.entrySequence||0,
-    paperPositions.get(t.mint)?.signalSequence||0,
-    paperPositions.get(t.mint)?.lastExitSequence||0);
+    positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
+     shadowPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
+   t.paperStatus=paperPositions.get(t.mint)?.status||null;
+   t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
@@ -746,7 +782,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 }
 function coverageGap(t,at,reason){
  if(!t)return;
- t.coverageGaps++;
+ t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
   lastTradeAt:t.totals.lastObservedAt,
   subscribedSince:t.lastConfirmedAt,coverageComplete:false});
@@ -756,6 +793,7 @@ function markConfirmed(t,mint,now,via){
  confirmed.add(mint);
  if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
+  resumeMonitoring(mint,now);
   if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
   t.lastConfirmedAt=now;t.retryAfter=0;
  }
@@ -871,6 +909,7 @@ function sync(){
   const was=t.tracking;
   t.tracking=confirmed.has(t.mint);
   if(t.tracking&&!was){
+   resumeMonitoring(t.mint,now);
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
    if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
    t.lastConfirmedAt=now;
@@ -999,101 +1038,91 @@ async function refreshSolPrice(){
  emit();
 }
 restoreSnapshot();
-// An interrupted confirmation cannot be trusted across process restarts:
- // there is no continuous trade observation during the downtime.
+// Reconcile ALL three independently persisted strategy ledgers. An interrupted
+// pending entry is cancelled; an OPEN paper position remains OPEN but is marked
+// as having incomplete observation coverage (never an invented sale).
 if(!demo){
- let canceled=0;
- for(const p of paperPositions.values()){
-  if(p.status!=='PENDING_ENTRY')continue;
-  p.status='CANCELLED';p.closedAt=Date.now();
-  p.reason='COLLECTOR_RESTART_INTERRUPTED_CONFIRMATION';
-  const t=items.get(p.mint);if(t)t.paperStatus='CANCELLED';
-  record({type:'paper_trade',mint:p.mint,action:'CANCEL',
-   at:p.closedAt,paperOnly:true,status:p.status,
-   reason:p.reason,entryFdvUsd:null,
-   realizedProxyPnlUsd:0,remainingFraction:0});
-  canceled++;
+ const at=Date.now();
+ for(const {positions,tag,save,key} of ledgers()){
+  let changes=0;
+  for(const [mint,previous] of positions){
+   let next=previous,changed=false;
+   const pending=reconcilePendingRestart(next,{at,strategy:tag,
+    reason:tag==='first_alert_trade'?
+     'COLLECTOR_RESTART_INTERRUPTED_FIRST_ALERT_ENTRY':
+     tag==='shadow_trade'?'COLLECTOR_RESTART_INTERRUPTED_SHADOW_CONFIRMATION':
+     'COLLECTOR_RESTART_INTERRUPTED_CONFIRMATION'});
+   if(pending.changed){
+    next=pending.position;changed=true;record(pending.event);
+   }
+   // A dismissed watchlist is authoritative. Never recover an OPEN ledger
+   // silently under a previously dismissed mint.
+   if(dismissedEntries.has(mint)){
+    const dismissed=transitionPositionOnDismiss(next,{at,strategy:tag});
+    if(dismissed.changed){next=dismissed.position;changed=true;record(dismissed.event)}
+   }else if(next.status==='OPEN'){
+    const interrupted=interruptPositionCoverage(next,{at,reason:'collector_restart'});
+    if(interrupted.changed){next=interrupted.position;changed=true}
+   }
+   if(!changed)continue;
+   positions.set(mint,next);changes++;
+   const token=items.get(mint);if(token&&key)token[key]=next.status;
+  }
+  if(changes)save();
  }
- if(canceled)savePaperPositions();
-}
-// Interrupted first-alert pending entries cannot be reinterpreted as fresh.
-if(!demo){
- let cancelled=0;
- for(const p of firstAlertPositions.values()){
-  if(p.status!=='PENDING_ENTRY')continue;
-  p.status='CANCELLED';p.closedAt=Date.now();
-  p.reason='COLLECTOR_RESTART_INTERRUPTED_FIRST_ALERT_ENTRY';
-  const t=items.get(p.mint);if(t)t.firstAlertStatus='CANCELLED';
-  record({type:'first_alert_trade',strategy:'FIRST_ALERT_ANY_SELL',
-   mint:p.mint,at:p.closedAt,paperOnly:true,shadowOnly:true,
-   action:'CANCEL',status:p.status,reason:p.reason,
-   alertAt:p.alertAt,entryFdvUsd:null,realizedProxyPnlUsd:0});
-  cancelled++;
- }
- if(cancelled)saveFirstAlertPositions();
-}
-// Entries are durable even if the recent-trade snapshot is missing or incomplete.
-if(!demo){
+ // Replay only the saved pin/entry record. No historical trades, entry quotes
+ // or order fills are manufactured from a snapshot or signal timestamp.
+ let restored=0;
  for(const [mint,pin] of pinnedEntries){
-  if(items.has(mint)||dismissedEntries.has(mint)||
-   !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint))continue;
+  if(items.has(mint)||dismissedEntries.has(mint)||!isValidMint(mint))continue;
   const t=normalizeMetadataToken({mint,name:pin.name,symbol:pin.symbol});
   t.launched=pin.pinnedAt;
   t.entryPinnedAt=pin.pinnedAt;
   t.firstSignal=pin.firstSignal||null;
-  t.entryDismissed=false;
-  t.stage='ENTRY_WATCH';
-  t.decisionReason='Pinned entry restored from durable watchlist; live subscription pending';
-  items.set(mint,t);
-  enqueueMetadata(t);
+  t.entryDismissed=false;t.stage='ENTRY_WATCH';
+  t.decisionReason='Pinned entry restored; awaiting verified live subscription';
+  items.set(mint,t);enqueueMetadata(t);restored++;
  }
-}
-// An OPEN position in the durable ledger must remain monitorable even if
-// the smaller recent-token snapshot or separate watchlist file was missing.
-// Recover only observed facts stored in the paper position; don't invent ticks.
-if(!demo){
- let recovered=0;
- for(const p of paperPositions.values()){
-  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
-   !isValidMint(p.mint))continue;
-  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered paper position',
-   symbol:'PAPER',marketCapSol:null});
-  t.launched=Number.isFinite(p.signalAt)?p.signalAt:Date.now();
-  t.entryPinnedAt=Number.isFinite(p.openedAt)?p.openedAt:Date.now();
-  t.firstSignal={at:t.entryPinnedAt,setupType:'RECOVERED_PAPER_OPEN',
-   capUsd:p.entryFdvUsd??null,signalAt:p.signalAt??null};
-  t.stage='ENTRY_WATCH';
-  t.paperStatus='OPEN';t.paperSeq=Math.max(t.paperSeq||0,
-   p.entrySequence||0,p.lastExitSequence||0);
-  t.decisionReason='Paper position restored from ledger; waiting for fresh live coverage';
-  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
-   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
-  items.set(p.mint,t);enqueueMetadata(t);recovered++;
+ for(const [mint,p] of new Map([
+  ...[...paperPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...shadowPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN')
+ ])){
+  if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
+  let t=items.get(mint);
+  if(!t){
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??p.openedAt??Date.now();
+   const original=pinnedEntries.get(mint);
+   t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
+    symbol:original?.symbol||'PAPER',marketCapSol:null});
+   t.launched=paper?.signalAt??alert?.alertAt??anchor;
+   t.entryPinnedAt=original?.pinnedAt??anchor;
+   t.firstSignal=original?.firstSignal||{
+    at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
+    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??null};
+   t.stage='ENTRY_WATCH';
+   pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
+    symbol:t.symbol,firstSignal:t.firstSignal});
+   items.set(mint,t);enqueueMetadata(t);restored++;
+  }
+  // Snapshot could exist without a persisted pin or with stale token statuses.
+  t.paperStatus=paperPositions.get(mint)?.status??null;
+  t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
+  t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint)));
+  if(!isPinned(t)){
+   t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
+   t.firstSignal=t.firstSignal??{at:t.entryPinnedAt,
+    setupType:'RECOVERED_OPEN_POSITION'};
+   t.stage='ENTRY_WATCH';
+   pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
+    symbol:t.symbol,firstSignal:t.firstSignal});
+   restored++;
+  }
+  t.decisionReason='OPEN simulated position restored; coverage interrupted until new trade confirmation';
  }
- if(recovered){saveEntries();saveSnapshot()}
-}
-// An observed OPEN first-alert position retains a subscription after restart.
-// Recover only the recorded watchlist signal, not an imagined earlier trade.
-if(!demo){
- let recovered=0;
- for(const p of firstAlertPositions.values()){
-  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
-   !isValidMint(p.mint))continue;
-  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered first alert',
-   symbol:'ALERT',marketCapSol:null});
-  t.launched=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
-  t.entryPinnedAt=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
-  t.firstSignal={at:t.entryPinnedAt,setupType:p.setupType||'RECOVERED_FIRST_ALERT',
-   capUsd:p.alertFdvUsd??null};
-  t.stage='ENTRY_WATCH';t.firstAlertStatus='OPEN';
-  t.paperSeq=Math.max(t.paperSeq||0,p.alertSequence||0,p.entrySequence||0,
-   p.pendingExit?.triggerSequence||0);
-  t.decisionReason='First Alert position recovered; waiting for live exit observations';
-  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
-   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
-  items.set(p.mint,t);enqueueMetadata(t);recovered++;
- }
- if(recovered){saveEntries();saveSnapshot()}
+ if(restored){saveEntries();saveSnapshot()}
 }
 if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
 else{
@@ -1177,11 +1206,22 @@ function state(){
     since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
-   paper:paperSummary(paperPositions.get(t.mint)||null,
-    t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
-    paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
-   shadow:shadowSummary(shadowPositions.get(t.mint)||null,paperRules),
-   firstAlert:firstAlertSummary(firstAlertPositions.get(t.mint)||null),
+   paper:(()=>{
+    const p=paperPositions.get(t.mint);
+    const summary=paperSummary(p,t.capSol!==null&&solUsd!==null?
+     t.capSol*solUsd:null,p?.ruleSnapshot||paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   shadow:(()=>{
+    const p=shadowPositions.get(t.mint);
+    const summary=shadowSummary(p,paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   firstAlert:(()=>{
+    const p=firstAlertPositions.get(t.mint);
+    const summary=firstAlertSummary(p);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
    paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
@@ -1192,7 +1232,8 @@ function state(){
     launchToConfirmationMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched),
     firstFiveSecondsUnobserved:t.firstConfirmedAt===null?null:t.firstConfirmedAt>t.launched+5000,
     confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
-    gaps:t.coverageGaps,
+    gaps:t.coverageGaps,lastInterruptedAt:t.lastCoverageInterruptedAt,
+    lastInterruptionReason:t.lastCoverageReason,
     caveat:'Stream only: trades before first confirmation or during disconnected periods are not backfilled'
    },
    entryStatus:isPinned(t)?(!t.tracking?'AWAITING STREAM':
@@ -1282,8 +1323,14 @@ createServer(async(req,res)=>{
   if(typeof mint!=='string'||mint.length>80)return reply(res,400,{error:'Invalid mint'});
   const t=items.get(mint);
   if(!isPinned({mint})&&!pinnedEntries.has(mint))return reply(res,404,{error:'Entry not found'});
-  record({type:'entry_dismiss',mint,at:Date.now(),reason:'manual_dismiss',
+  const at=Date.now();
+  record({type:'entry_dismiss',mint,at,reason:'manual_dismiss',
    firstSignal:t?.firstSignal||null});
+  // Apply the end-of-monitoring transition to ALL ledgers, even when
+  // the token itself is missing from the recent observations snapshot.
+  // OPEN means unsold/UNRESOLVED; no fabricated exit fill or profit.
+  if(t?.tracking)coverageGap(t,at,'entry_dismissed');
+  const affectedStrategies=dismissStrategyPositions(mint,at);
   pinnedEntries.delete(mint);dismissedEntries.add(mint);
   if(t){
    const previous=t.stage;
@@ -1292,18 +1339,16 @@ createServer(async(req,res)=>{
    if(previous!=='EXPIRED')record({type:'stage_transition',mint,at:Date.now(),
     from:previous,to:'EXPIRED',reason:t.decisionReason});
    t.decision=null;t.tracking=false;
-   updateSignal(t,Date.now());
-   updatePaper(t,Date.now(),false);
+   updateSignal(t,at);
   }
   if(active.has(mint)){
    record({type:'subscription_closed',mint,at:Date.now(),
     reason:'entry_dismiss',wasConfirmed:confirmed.has(mint)});
-   if(t?.tracking)coverageGap(t,Date.now(),'entry_dismissed');
    send('unsubscribeTokenTrade',[mint]);
   }
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
   saveEntries();saveSnapshot();sync();emit();
-  return reply(res,200,{ok:true,mint});
+  return reply(res,200,{ok:true,mint,affectedStrategies});
  }
  if(req.method==='POST'&&u.pathname==='/api/evidence'){
   let b='';for await(const c of req){b+=c;if(b.length>12000)return reply(res,413,{error:'Too large'})}

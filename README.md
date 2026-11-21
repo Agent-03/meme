@@ -43,6 +43,41 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update B — durable paper position state and safe monitoring
+
+All three simulators (Primary Paper, Momentum Shadow, First Alert) now use a
+shared, deterministic lifecycle model. A manual Entries dismissal changes
+OPEN positions to **UNRESOLVED (UNSOLD)** and cancels PENDING_ENTRY positions,
+without inventing an observed exit, changing recorded proxy P&L, or erasing
+pending exit intents. Existing CLOSED/CANCELLED records are never reopened.
+The token and all independently stored ledgers are reconciled **before**
+subscription removal. Every actual dismissal transition is journaled with
+the strategy-specific event type.
+
+On restart, pending entry confirmations are cancelled (no retroactive
+purchase), but OPEN positions—including an interrupted queued sell—retain
+their original stake, entry, exit intent, and recorded observations. The
+engine restores any missing open token from whichever strategy ledger has it,
+even when the observations snapshot or Entries watchlist file is absent.
+Trade sequence floors are computed across **all three** strategies, including
+previous exits and queued exit trigger sequences, so a repeated old sequence
+cannot be treated as a new fill. Dismissed positions are never implicitly
+re-pinned or re-subscribed.
+
+The dashboard/API now report per-strategy `monitoring.status`:
+`OBSERVING` means the token has a confirmed subscription and the feed
+has recently delivered trade messages; it **does not guarantee** a healthy,
+complete market history or that a stop can be executed.
+`INTERRUPTED` means there is no reliable live observation. A dismissed
+OPEN position is `ENDED_UNRESOLVED`, never silently marked sold.
+
+Provider disconnects, subscription rotation, and server restarts are stored
+as coverage interruptions for active positions. If a pending sell trigger
+survives an observation gap, any **later** proxy exit is marked
+`coverageGapAfterTrigger=true`; it is not presented as a contiguous
+trade-to-trade observation or a guaranteed fill. No phantom ticks, sales,
+wallet actions, balance resets, or historical reconstruction are performed.
+
 ## Update A — execution realism (paper-only, additive)
 
 **The legacy FDV-ratio P&L is preserved unchanged** as `realizedProxyPnlUsd`,
