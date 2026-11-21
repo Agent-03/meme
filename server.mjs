@@ -1769,6 +1769,9 @@ async function refreshSolPrice(){
 // Recover journal tail after checkpoint (no account, position or signal replay).
 await recoverMarketObservationTail();
 marketObservations.markRestart(Date.now());
+// Create the initial durable checkpoint BEFORE receiving live data, so a
+// crash in the first five seconds still has a cursor for journal-tail replay.
+saveMarketObservations();
 restoreSnapshot();
 // Reconcile ALL three independently persisted strategy ledgers. An interrupted
 // pending entry is cancelled; an OPEN paper position remains OPEN but is marked
