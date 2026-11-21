@@ -690,7 +690,7 @@ function render(){
  $('quotaNote').textContent=(state.quota?.source||'Local usage is an estimate')+
   (state.quota?.providerQuotaConfirmed?' · PROVIDER CONFIRMED LIMIT':
    state.quota?.localQuotaReached?' · LOCAL COUNTER REACHED (NOT PROVIDER CONFIRMED)':'')+
-  (capacity.discoveryPaused?' · NEW DISCOVERY PAUSED':'');
+  (capacity.discoveryPaused?(feedStatus==='STALE'? ' · DISCOVERY CANARY PROBES ONLY':' · NEW DISCOVERY PAUSED'):'');
  const warnings=[state.notice,capacity.warning,
   serious&&!capacity.warning?feed.reason:null,
   state.journal?.lastError,
