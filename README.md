@@ -1,4 +1,4 @@
-# MEME RADAR · Autonomous Token Intelligence v3.1
+# MEME RADAR · Autonomous Token Intelligence v3.3
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
@@ -17,6 +17,14 @@ npm.cmd start
 
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
+
+## Workspace-first automated terminal
+
+The large landing hero and oversized summary cards have been removed. The dashboard opens on a compact automation status strip, **live data-backed terminal activity log**, and three immediately accessible scrolling token lists. Activity lines are derived from new launch messages, live trade-message counts, confirmed subscriptions and pinned entries; they are **not synthetic signals** in live mode. Token cards are compact and rounded, with FDV, selected rolling buy/sell counts, cumulative buy/sell counts, and current risk labels. Values animate in roughly **105ms**, new rows in 105ms and removed rows in 90ms; reduced-motion settings disable these effects.
+
+Subscriptions and other lanes preserve their DOM rows across refreshes, preventing live updates from constantly interrupting wheel scrolling.
+
+**Entries are durable pinned subscriptions.** A token that qualified once stays in Entries and receives top subscription priority, even if its buying pressure fades or the observed price collapses. Risk statuses change to warnings instead of silently removing it. Click **Dismiss** to remove it and stop its live subscription. Pinned mints are saved to `.data/entries.json` and restored after restarts; if the provider disconnects or subscription slots are exhausted the entry stays visible but cannot claim live coverage.
 
 ## List navigation and counters
 
