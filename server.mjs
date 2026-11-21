@@ -1612,6 +1612,7 @@ function state(){
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
  const uncoveredShadow=[...items.values()].filter(t=>t.shadowStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
+ const uncoveredSelective=[...items.values()].filter(t=>t.selectiveFirstAlertStatus==='OPEN'&&!t.tracking);
  const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstRunner=[...items.values()].filter(t=>t.firstRunnerStatus==='OPEN'&&!t.tracking);
  const uncoveredEarlyCap=[...items.values()].filter(t=>t.earlyCapStatus==='OPEN'&&!t.tracking);
@@ -1634,6 +1635,7 @@ function state(){
   unmonitoredOpenPaper:focusEnabled?0:uncoveredPaper.length,
   unmonitoredOpenShadow:focusEnabled?0:uncoveredShadow.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
+  unmonitoredOpenSelective:uncoveredSelective.length,
   unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   unmonitoredOpenFirstRunner:focusEnabled?0:uncoveredFirstRunner.length,
   unmonitoredOpenEarlyCap:uncoveredEarlyCap.length,
@@ -1645,6 +1647,8 @@ function state(){
     ' OPEN Runner Hold positions lack live trade coverage; stops and exits cannot be observed.':null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
+  uncoveredSelective.length?uncoveredSelective.length+
+    ' OPEN selective positions lack trade observations; protective exits cannot be guaranteed.':null,
    pinnedWaiting.length?pinnedWaiting.length+
     ' pinned Entries are awaiting provider capacity.':null,
    plan.protectedWaiting.length?plan.protectedWaiting.length+
@@ -1706,6 +1710,11 @@ function state(){
     const summary=firstAlertSummary(p);
     return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
    })(),
+   selectiveFirstAlert:(()=>{
+    const p=selectivePositions.get(t.mint);
+    const summary=selectiveFirstAlertSummary(p);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
    paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
@@ -1748,22 +1757,26 @@ function state(){
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   firstRunner:summarizeFirstRunner(firstRunnerPositions,firstAlertPositions,firstRunnerRules.enabled),
   earlyCap:summarizeEarlyCap(earlyCapPositions,earlyCapRules.enabled),
-  focus:{enabled:focusEnabled,entryMinUsd:focusEntryMinUsd,entryMaxUsd:focusEntryMaxUsd,
-   earlyCap:{enabled:earlyCapRules.enabled,targetUsd:earlyCapRules.targetUsd,
-    hardStopPct:earlyCapRules.hardStopPct,entryTimeoutMs:earlyCapRules.maxEntryWaitMs},
+  focus:{enabled:focusEnabled,entryMinUsd:rules.earlyMinUsd,entryMaxUsd:rules.entryMaxUsd,
+   earlyCap:{enabled:false,retired:true},
    firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
-   activeStrategies:['firstAlert','runnerHold','earlyCap'],
-   inactiveStrategies:['primary','shadow','firstRunner'],
+   selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
+    maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
+   activeStrategies:['firstAlert','selectiveFirstAlert','runnerHold',
+    ...(!focusEnabled?['primary','shadow','firstRunner']:[])],
+   inactiveStrategies:['earlyCap',...(focusEnabled?['primary','shadow','firstRunner']:[])],
    inBandObserved:[...items.values()].filter(t=>t.tracking&&
     Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&
-    t.capSol*solUsd>=focusEntryMinUsd&&t.capSol*solUsd<=focusEntryMaxUsd).length,
-   note:'Focused FDV band supersedes legacy EARLY_ENTRY, ENTRY_WATCH and EARLY_CAP_ENTRY bands. Observed valuations are not executable quotes.'},
+    t.capSol*solUsd>=rules.earlyMinUsd&&t.capSol*solUsd<=rules.entryMaxUsd).length,
+   note:focusEnabled?'Focused watch band active; observed FDV is not an executable quote.':
+    'Original nonfocused entry rules active; First Alert and selective research use the same alerts. Early Cap retired.'},
   strategyLab:buildStrategyLab({
    primary:paperPositions,shadow:shadowPositions,firstAlert:firstAlertPositions,
-   runnerHold:runnerHoldPositions,firstRunner:firstRunnerPositions,
+   selectiveFirstAlert:selectivePositions,runnerHold:runnerHoldPositions,firstRunner:firstRunnerPositions,
    earlyCap:earlyCapPositions
   }),
   tradeQuality:tradeDedup.status(),
@@ -1802,7 +1815,7 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
  if(req.method==='GET'&&u.pathname==='/api/trades'){
   const maps={primary:paperPositions,shadow:shadowPositions,
-   firstAlert:firstAlertPositions,runnerHold:runnerHoldPositions,
+   firstAlert:firstAlertPositions,selectiveFirstAlert:selectivePositions,runnerHold:runnerHoldPositions,
    firstRunner:firstRunnerPositions,earlyCap:earlyCapPositions};
   const query=Object.fromEntries(u.searchParams);
   try{
