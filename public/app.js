@@ -718,6 +718,7 @@ function renderPaperAccount(){
  $(prefix+'Note').textContent=
   'FUNDED OPEN '+num(first.open??0,0)+
   ' · CLOSED '+num(first.closed??0,0)+
+  ' · CAP REJECTS '+num(state.firstAlert?.sniper?.cancelledCap??0,0)+
   ' · PENDING EXIT '+num(first.pendingExitIntents??0,0)+
   ' · CAN FUND '+num(first.slotsAffordable??0,0)+' more $50 entries'+
   ' · LEGACY UNFUNDED '+num(first.legacyUnfundedPositions??0,0)+
