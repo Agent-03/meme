@@ -213,3 +213,25 @@ test('positive five-second volume prevents an arbitrary timed close at 60 second
   intelligence:{state:'PINNED_MONITORING',metrics:healthy}}),r);
  assert.equal(held.position.status,'OPEN');
 });
+
+
+test('interrupted buying resets timed confirmation; separate bursts cannot combine into a fill',()=>{
+ const rules={...DEFAULT_PAPER_RULES};
+ const robust={...metrics,buySolPrevious3s:.9};
+ const bad={...robust,buySol3s:.02,netSol3s:-.1,buySol5s:.2};
+ let p=stepPaper(null,tick(1,6200,T+100,{
+  intelligence:{state:'POTENTIAL_RUNNER',metrics:robust}}),rules).position;
+ p=stepPaper(p,tick(2,6350,T+1000,{
+  intelligence:{state:'POTENTIAL_RUNNER',metrics:robust}}),rules).position;
+ assert.equal(p.qualifiedSamples,2);
+ p=stepPaper(p,tick(3,6400,T+1800,{
+  intelligence:{state:'PINNED_MONITORING',metrics:bad}}),rules).position;
+ assert.equal(p.qualifiedSamples,0);
+ p=stepPaper(p,tick(4,6500,T+3400,{
+  intelligence:{state:'PINNED_MONITORING',metrics:robust}}),rules).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ assert.equal(p.qualifiedSamples,1);
+ const confirmed=stepPaper(p,tick(5,6650,T+4100,{
+  intelligence:{state:'PINNED_MONITORING',metrics:robust}}),rules);
+ assert.equal(confirmed.position.status,'OPEN');
+});
