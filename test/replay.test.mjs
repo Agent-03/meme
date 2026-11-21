@@ -65,3 +65,34 @@ test('journal retry duplicates are deduplicated by run-id/sequence number',()=>{
  assert.equal(summary.observations.trades,1);
  assert.equal(summary.integrity.duplicateRecordsIgnored,1);
 });
+
+
+test('fast research signals replay as an ordered timeline with runner-to-entry latency',()=>{
+ seq=0;
+ const events=[
+  evt('launch',0,{symbol:'FAST'}),
+  evt('subscription_confirmed',180,{via:'provider_ack'}),
+  evt('research_signal',2200,{signal:'POTENTIAL_RUNNER',priorState:'SCANNING',
+   reason:'Fast launch burst',evidence:{buySol3s:1.6,uniqueBuyers3s:5},capSol:41,solUsd:150}),
+  evt('entry_signal',5100,{signal:{at:at+5100,capUsd:6400,setupType:'EARLY_ACCUMULATION'}}),
+  evt('research_signal',5200,{signal:'ENTRY_OPPORTUNITY',priorState:'POTENTIAL_RUNNER',
+   reason:'Fast entry',capSol:43,solUsd:150}),
+  evt('research_signal',8000,{signal:'MOMENTUM_WEAKENING',priorState:'ENTRY_OPPORTUNITY',
+   reason:'Buy volume faded',evidence:{buySol3s:.2,previous3sBuySol:1.8}}),
+  evt('research_signal',12500,{signal:'EXIT_ZONE_WATCH',priorState:'MOMENTUM_WEAKENING',
+   reason:'Exit zone',capSol:70,solUsd:150}),
+  evt('research_signal',14500,{signal:'EXIT_WARNING',priorState:'EXIT_ZONE_WATCH',
+   reason:'Heavy selling',evidence:{sellSol5s:2.5}})
+ ];
+ const replay=replayRecords(events,{mint:MINT,asOf:at+250000});
+ assert.equal(replay.signalHistory.firstPotentialRunnerAt,at+2200);
+ assert.equal(replay.signalHistory.firstExitZoneAt,at+12500);
+ assert.equal(replay.signalHistory.firstExitWarningAt,at+14500);
+ assert.equal(replay.signalHistory.firstMomentumWeakeningAt,at+8000);
+ assert.equal(replay.signalHistory.runnerToEntryMs,2900);
+ assert.equal(replay.signalHistory.counts.POTENTIAL_RUNNER.events,1);
+ assert.equal(replay.signalHistory.events.length,5);
+ assert.equal(replay.signalHistory.events.at(-1).to,'EXIT_WARNING');
+ assert.equal(replay.signalHistory.events[0].fdvUsd,6150);
+ assert.match(replay.signalHistory.caveat,/No future-profit guarantee/);
+});
