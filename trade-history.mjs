@@ -40,7 +40,23 @@ export function tradeHistoryRow(key,p,token=null){
   strategy:key,strategyLabel:labelFor.get(key)??key,
   mint:p.mint,name:token?.name??null,symbol:token?.symbol??null,
   status:p.status??'UNKNOWN',
-  route:p.route??p.setupType??null,
+  route:p.route??p.setupType??null,entryMode:p.mode??null,
+  rulesetVersion:p.rulesetVersion??null,
+  continuationScreen:p.continuationScreen?{
+   eligible:p.continuationScreen.eligible,
+   failureReasons:p.continuationScreen.failureReasons,
+   observedFdvUsd:number(p.continuationScreen.evidence?.fdvUsd),
+   observedSequence:p.continuationScreen.evidence?.observedSequence??null,
+   buySol3s:number(p.continuationScreen.evidence?.buySol3s),
+   netSol3s:number(p.continuationScreen.evidence?.netSol3s),
+   rawScore:number(p.continuationScreen.rawScore),
+   adjustedScore:number(p.continuationScreen.adjustedScore)
+  }:null,
+  entryContinuationEvidence:p.entryContinuationEvidence?{
+   rawScore:number(p.entryContinuationEvidence.rawScore),
+   adjustedScore:number(p.entryContinuationEvidence.adjustedScore),
+   evidence:p.entryContinuationEvidence.evidence
+  }:null,
   signalAt:number(p.signalAt??p.alertAt??p.runnerSignalAt),
   openedAt:entryAt,closedAt:number(p.closedAt),
   lastAt:date(p),entryFdvUsd:number(p.entryFdvUsd),
@@ -115,7 +131,9 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
  const q=normalizeTradeHistoryQuery({...query,page:1,limit:100});
  const headers=['strategy','status','mint','token','leg','observed_at','observed_fdv_usd',
   'trigger_fdv_usd','fraction','exit_reason','leg_proxy_pnl_usd',
-  'position_realized_proxy_pnl_usd','execution_status','observed_sequence'];
+  'position_realized_proxy_pnl_usd','execution_status','observed_sequence',
+  'entry_mode','ruleset_version','continuation_raw_score',
+  'continuation_adjusted_score','continuation_screen_reasons'];
  const lines=[headers.map(csvSafe).join(',')];
  // Complete unpaginated export, not limited by dashboard page size.
  const all=listTradeHistory(maps,{query:{...q,page:1,limit:100},tokens});
@@ -135,7 +153,11 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
   a.mint.localeCompare(b.mint));
  const line=(r,leg,at,fdv,trigger,fraction,reason,pnl,status,seq)=>[
   r.strategy,r.status,r.mint,r.name??r.symbol,leg,at===null?'':new Date(at).toISOString(),
-  fdv,trigger,fraction,reason,pnl,r.realizedProxyPnlUsd,status,seq
+  fdv,trigger,fraction,reason,pnl,r.realizedProxyPnlUsd,status,seq,
+  r.entryMode,r.rulesetVersion,
+  r.entryContinuationEvidence?.rawScore??r.continuationScreen?.rawScore??null,
+  r.entryContinuationEvidence?.adjustedScore??r.continuationScreen?.adjustedScore??null,
+  (r.continuationScreen?.failureReasons??[]).join('|')
  ].map(csvSafe).join(',');
  for(const r of rows){
   lines.push(line(r,r.openedAt===null?'NO_ENTRY':'ENTRY',r.openedAt??r.signalAt,
