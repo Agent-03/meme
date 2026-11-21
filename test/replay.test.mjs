@@ -212,3 +212,33 @@ test('replay shows shadow-only decision and next-trade fill without confusing it
  assert.equal(result.paperSimulation.exits.length,1);
  assert.equal(result.shadowSimulation.events.filter(e=>e.action==='MOMENTUM_FAILURE_SAMPLE').length,1);
 });
+
+test('first-alert replay preserves buy-after-alert, first sell trigger, later exit fill',()=>{
+ seq=0;
+ const history=[
+  evt('entry_signal',1000,{signal:{at:at+1000,setupType:'EARLY_ACCUMULATION',capUsd:6400}}),
+  evt('first_alert_trade',1000,{strategy:'FIRST_ALERT_ANY_SELL',action:'ALERT',
+   paperOnly:true,shadowOnly:true,status:'PENDING_ENTRY',alertFdvUsd:6400}),
+  evt('first_alert_trade',1500,{strategy:'FIRST_ALERT_ANY_SELL',action:'OPEN',
+   paperOnly:true,shadowOnly:true,status:'OPEN',entryFdvUsd:7100,
+   realizedProxyPnlUsd:0}),
+  evt('first_alert_trade',1700,{strategy:'FIRST_ALERT_ANY_SELL',action:'EXIT_INTENT',
+   paperOnly:true,shadowOnly:true,status:'OPEN',reason:'FIRST_OBSERVED_SELL',
+   triggerFdvUsd:7300,realizedProxyPnlUsd:0}),
+  evt('first_alert_trade',1800,{strategy:'FIRST_ALERT_ANY_SELL',action:'EXIT',
+   paperOnly:true,shadowOnly:true,status:'CLOSED',realizedProxyPnlUsd:-5,
+   exit:{at:at+1800,reason:'FIRST_OBSERVED_SELL',fraction:1,
+    triggerAt:at+1700,triggerFdvUsd:7300,observedFdvUsd:7000,
+    waitMs:100,proxyPnlUsd:-5}})
+ ];
+ const data=replayRecords(history,{mint:MINT,asOf:at+10000});
+ assert.equal(data.firstAlertSimulation.available,true);
+ assert.equal(data.firstAlertSimulation.status,'CLOSED');
+ assert.equal(data.firstAlertSimulation.openedAt,at+1500);
+ assert.equal(data.firstAlertSimulation.entryObservedFdvUsd,7100);
+ assert.equal(data.firstAlertSimulation.exits[0].triggerFdvUsd,7300);
+ assert.equal(data.firstAlertSimulation.exits[0].observedFdvUsd,7000);
+ assert.equal(data.firstAlertSimulation.closedAt,at+1800);
+ assert.equal(data.firstAlertSimulation.pairedWithPaper,false);
+ assert.equal(data.paperSimulation.available,false);
+});
