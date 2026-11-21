@@ -43,6 +43,42 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Complete six-strategy trade history (read-only)
+
+The dashboard's **Trade history** panel, directly below the six-strategy
+scoreboard, now lists **all saved paper positions across all six strategies**,
+not just the ~160 latest token cards. Select **All Strategies** or a specific
+strategy, filter by **OPEN, PENDING ENTRY, CLOSED, CANCELLED, UNRESOLVED**,
+search by mint or currently known token symbol/name, and page through
+**25/50/100** positions per page. Click a position to see the signal, entry
+observation, every simulated partial/full exit leg, pending exit intent,
+recorded timestamps, reported execution quality and token/replay links.
+The table refreshes its data automatically while visible. An unfilled
+intent or cancelled entry is never represented as an executed purchase/sale.
+
+The new JSON API is:
+
+```text
+GET /api/trades?strategy=all&status=ALL&page=1&limit=50
+GET /api/trades?strategy=earlyCap&status=CLOSED&page=1&limit=100
+GET /api/trades?strategy=firstAlert&search=<mint-or-name>&page=1
+GET /api/trades?strategy=all&status=ALL&format=csv
+```
+
+Use strategy keys `primary`, `shadow`, `firstAlert`, `runnerHold`,
+`firstRunner`, and `earlyCap`. The CSV download includes **every
+matching paper position without the page limit**, with a separate row for
+each entry, observed exit leg, and outstanding exit intent. The local
+API does not mutate positions or strategy rules. Search by name/symbol
+only works while the corresponding token metadata remains in live memory;
+mint search always works for saved positions.
+
+**Scope:** This covers the **current persisted `.data/*-positions.json`
+ledgers**. A prior account reset moves earlier data to a ZIP backup and
+cannot automatically repopulate the live dashboard. These are distinct
+hypothetical strategy outcomes, not a combined balance or verified trade
+fills. All prices and P&L remain observed-FDV proxies.
+
 ## Early Cap Sniper — experimental sixth paper strategy
 
 An independent sixth paper-only experiment uses **$3K–$4K indicative USD FDV**
