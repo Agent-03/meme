@@ -12,6 +12,7 @@ import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperP
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
+import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
@@ -122,6 +123,19 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
+const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
+ enabled:process.env.FIRST_RUNNER_ENABLED!=='0',
+ stakeUsd:Number(process.env.FIRST_RUNNER_STAKE_USD??paperRules.stakeUsd),
+ entrySlippageBps:paperRules.entrySlippageBps,
+ exitSlippageBps:paperRules.exitSlippageBps,
+ feeBpsPerSide:paperRules.feeBpsPerSide,
+ quoteMaxAgeMs:paperRules.quoteMaxAgeMs,
+ maxEntryWaitMs:Number(process.env.FIRST_RUNNER_ENTRY_TIMEOUT_MS??10000)
+};
+if(!Number.isFinite(firstRunnerRules.stakeUsd)||firstRunnerRules.stakeUsd<=0||
+ !Number.isFinite(firstRunnerRules.maxEntryWaitMs)||
+ firstRunnerRules.maxEntryWaitMs<100||firstRunnerRules.maxEntryWaitMs>300000)
+ throw Error('Invalid First Runner paper settings');
 const runnerHoldRules={...DEFAULT_RUNNER_HOLD_RULES,
  enabled:process.env.RUNNER_HOLD_ENABLED!=='0'&&firstAlertRules.enabled,
  hardStopPct:Number(process.env.RUNNER_HOLD_HARD_STOP_PCT??0.12),
@@ -235,6 +249,31 @@ if(!demo)try{
     ['OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
     runnerHoldPositions.set(p.mint,p);
 }catch{}
+// Separate First Runner ledger; no Entries alert, First Alert, or old runner history backfill.
+const firstRunnerPath='.data/first-runner-positions.json',firstRunnerPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(firstRunnerPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    firstRunnerPositions.set(p.mint,p);
+}catch{}
+let firstRunnerSaveTimer=null;
+function queueFirstRunnerSave(){
+ if(demo||firstRunnerSaveTimer)return;
+ firstRunnerSaveTimer=setTimeout(()=>{firstRunnerSaveTimer=null;saveFirstRunnerPositions()},300);
+ firstRunnerSaveTimer.unref?.();
+}
+function saveFirstRunnerPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=firstRunnerPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...firstRunnerPositions.values()]}));
+  renameSync(temp,firstRunnerPath);
+ }catch(error){notice='First Runner persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let runnerHoldSaveTimer=null;
 function queueRunnerHoldSave(){
  if(demo||runnerHoldSaveTimer)return;
@@ -331,7 +370,8 @@ const ledgers=()=>[
  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
  {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
- {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'}
+ {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
+ {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
 ];
 function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
  let altered=0;
@@ -438,7 +478,7 @@ function observeFeedState(now=Date.now()){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveRunnerHoldPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveRunnerHoldPositions();saveFirstRunnerPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -488,10 +528,11 @@ function normalizeMetadataToken(x){
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
+  firstRunnerStatus:firstRunnerPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
    firstAlertPositions.get(x.mint),paperPositions.get(x.mint),
-   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint)),
+   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint),firstRunnerPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
   lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
@@ -533,7 +574,8 @@ function saveSnapshot(){
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
   const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN');
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN'||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
   const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
@@ -598,7 +640,8 @@ function restoreSnapshot(){
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
     positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
-     shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint)));
+     shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint),
+     firstRunnerPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
@@ -606,6 +649,7 @@ function restoreSnapshot(){
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
+   t.firstRunnerStatus=firstRunnerPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
