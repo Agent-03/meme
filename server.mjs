@@ -16,6 +16,9 @@ import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperP
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSelectiveFirstAlert,DEFAULT_SELECTIVE_FIRST_ALERT_RULES} from './selective-first-alert.mjs';
+import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
+import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account.mjs';
+import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -26,10 +29,19 @@ import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismi
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
+const envOverrides=[];
 try{
  for(const line of readFileSync('.env','utf8').split(/\r?\n/)){
   const m=line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
-  if(m&&!process.env[m[1]])process.env[m[1]]=m[2].trim();
+  if(!m)continue;
+  const key=m[1],value=m[2].trim();
+  // Local .env is authoritative for the experiment modes: a stale shell
+  // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  if(experimentConfig){
+   if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
+   process.env[key]=value;
+  }else if(process.env[key]===undefined||process.env[key]==='')process.env[key]=value;
  }
 }catch{}
 const demo=process.argv.includes('--demo');
@@ -171,6 +183,36 @@ if(!Object.entries(selectiveRules).every(([k,v])=>
  selectiveRules.maxHoldMs<1000||selectiveRules.maxHoldMs>3600000||
  selectiveRules.softReviewMs<0||selectiveRules.softMinBuySol3s<0)
  throw Error('Invalid SELECTIVE_FIRST_ALERT settings');
+// 2.1 runs alongside unchanged original First Alert and unchanged 2.0.
+const v21AccountRules={...DEFAULT_V21_ACCOUNT_RULES,
+ startingCashUsd:Number(process.env.PAPER_ACCOUNT_STARTING_USD??1000),
+ stakeUsd:Number(process.env.PAPER_ACCOUNT_ENTRY_USD??50)
+};
+if(!(v21AccountRules.startingCashUsd>0&&v21AccountRules.stakeUsd>0&&
+ v21AccountRules.stakeUsd<=v21AccountRules.startingCashUsd))
+ throw Error('Invalid $1,000 paper account / $50 entry settings');
+const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
+ enabled:firstAlertRules.enabled&&process.env.SELECTIVE_V21_ENABLED!=='0',
+ stakeUsd:v21AccountRules.stakeUsd,
+ minBuySol3s:Number(process.env.SELECTIVE_V21_MIN_BUY_SOL_3S??.75),
+ minimumQualityScore:Number(process.env.SELECTIVE_V21_MIN_QUALITY_SCORE??60),
+ directWindowMs:Number(process.env.SELECTIVE_V21_DIRECT_WINDOW_MS??5000),
+ recoveryWindowMs:Number(process.env.SELECTIVE_V21_RECOVERY_WINDOW_MS??25000),
+ hardStopPct:Number(process.env.SELECTIVE_V21_HARD_STOP_PCT??.05),
+ firstProfitPct:Number(process.env.SELECTIVE_V21_FIRST_PROFIT_PCT??.20),
+ firstProfitFraction:Number(process.env.SELECTIVE_V21_FIRST_PROFIT_FRACTION??.50),
+ quoteMaxAgeMs:firstAlertRules.quoteMaxAgeMs,
+ entrySlippageBps:firstAlertRules.entrySlippageBps,
+ exitSlippageBps:firstAlertRules.exitSlippageBps,
+ feeBpsPerSide:firstAlertRules.feeBpsPerSide
+};
+if(!Object.entries(v21Rules).every(([k,v])=>k==='enabled'||Number.isFinite(v))||
+ v21Rules.minimumQualityScore<0||v21Rules.minimumQualityScore>100||
+ v21Rules.directWindowMs<1000||v21Rules.recoveryWindowMs<v21Rules.directWindowMs||
+ v21Rules.recoveryWindowMs>300000||v21Rules.minBuySol3s<=0||
+ v21Rules.firstProfitFraction<=0||v21Rules.firstProfitFraction>=1||
+ v21Rules.hardStopPct<=0||v21Rules.hardStopPct>=1)
+ throw Error('Invalid SELECTIVE_V21 strategy settings');
 const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
  enabled:!focusEnabled&&process.env.FIRST_RUNNER_ENABLED!=='0',
  stakeUsd:Number(process.env.FIRST_RUNNER_STAKE_USD??paperRules.stakeUsd),
@@ -331,6 +373,31 @@ function saveSelectivePositions(){
   writeFileSync(tmp,JSON.stringify({version:1,positions:[...selectivePositions.values()]}));
   renameSync(tmp,selectivePath);
  }catch(error){notice='Selective paper persistence error: '+String(error?.message||error).slice(0,100)}
+}
+// Dedicated v2.1 position ledger. Rebuilding paper account from these
+// durable records avoids phantom spend/refunds after restart.
+const v21Path='.data/selective-v21-positions.json',v21Positions=new Map();
+if(!demo)try{
+ const data=JSON.parse(readFileSync(v21Path,'utf8'));
+ if(data.version===1&&Array.isArray(data.positions))
+  for(const p of data.positions)if(typeof p?.mint==='string'&&
+   ['WATCHING','PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+   v21Positions.set(p.mint,p);
+}catch{}
+let v21SaveTimer=null;
+function saveV21Positions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tmp=v21Path+'.tmp';
+  writeFileSync(tmp,JSON.stringify({version:1,positions:[...v21Positions.values()]}));
+  renameSync(tmp,v21Path);
+ }catch(error){notice='2.1 ledger save error: '+String(error?.message||error).slice(0,100)}
+}
+function queueV21Save(){
+ if(demo||v21SaveTimer)return;
+ v21SaveTimer=setTimeout(()=>{v21SaveTimer=null;saveV21Positions()},300);
+ v21SaveTimer.unref?.();
 }
 // Runner Hold never backfills previously observed First Alert entries.
 const runnerHoldPath='.data/runner-hold-positions.json',runnerHoldPositions=new Map();
