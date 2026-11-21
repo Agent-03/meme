@@ -990,12 +990,18 @@ createServer(async(req,res)=>{
    const x=JSON.parse(b),t=items.get(x.mint),e=x.event;
    if(!t)return reply(res,404,{error:'Unknown mint'});
    const at=Date.parse(e.observedAt);
-   if(!['x','telegram','other'].includes(e.source)||e.verified!==true||e.independent!==true||
-    !/^https:\/\//.test(e.url)||!Number.isFinite(at)||at>Date.now()||Date.now()-at>3600000)
-    return reply(res,400,{error:'Requires independently verified recent source'});
-   t.evidence.push({id:safe(e.id,130),source:e.source,verified:true,independent:true,
-    url:safe(e.url,500),observedAt:at,engagement:Number(e.engagement)||0});
-   t.evidence=t.evidence.slice(-80);emit();return reply(res,201,{ok:true});
+   if(!e||!['x','telegram','other'].includes(e.source)||
+    typeof e.url!=='string'||!/^https:\/\//.test(e.url)||
+    !Number.isFinite(at)||at>Date.now()||Date.now()-at>3600000)
+    return reply(res,400,{error:'Requires a valid, recent HTTPS source'});
+   // Submitted flags are claims, never server-confirmed verification.
+   t.evidence.push({id:safe(e.id,130),source:e.source,verified:false,
+    independent:false,submittedClaimVerified:e.verified===true,
+    url:safe(e.url,500),observedAt:at,engagement:Number(e.engagement)||0,
+    verification:'USER_SUBMITTED_UNVERIFIED'});
+   t.evidence=t.evidence.slice(-80);emit();
+   return reply(res,202,{ok:true,verification:'USER_SUBMITTED_UNVERIFIED',
+    note:'Not independently verified; does not count toward verified social score'});
   }catch{return reply(res,400,{error:'Invalid JSON'})}
  }
  reply(res,404,{error:'Not found'});
