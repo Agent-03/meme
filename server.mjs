@@ -4,6 +4,7 @@ import {scoreEvidence} from './signals.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
+import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
@@ -747,9 +748,8 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
  const signature=status+'|'+assessment.mode+'|'+assessment.normalFailures.join(',')+'|'+
   assessment.fastFailures.join(',');
  diagnosticCounters.checks++;
- if(signature!==t.paperDiagnosticLogKey){
+ if(coalescePaperDiagnostic(t,signature,now)){
   diagnosticCounters.transitions++;
-  t.paperDiagnosticLogKey=signature;t.paperDiagnosticLoggedAt=now;
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
  }else diagnosticCounters.unchanged++;
 }
