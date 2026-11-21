@@ -235,3 +235,36 @@ test('interrupted buying resets timed confirmation; separate bursts cannot combi
   intelligence:{state:'PINNED_MONITORING',metrics:robust}}),rules);
  assert.equal(confirmed.position.status,'OPEN');
 });
+
+
+test('a confirmed entry still takes first profit if the next observed FDV jumps beyond $10K',()=>{
+ const pending=stepPaper(null,tick(1,6500),r).position;
+ const opened=stepPaper(pending,tick(2,6600),r).position;
+ const tp=stepPaper(opened,tick(3,11200),r);
+ assert.equal(tp.position.status,'OPEN');
+ assert.equal(tp.position.exits[0].reason,'FIRST_TARGET');
+ assert.equal(tp.position.exits[0].observedFdvUsd,11200);
+ assert.equal(tp.position.exits[0].fraction,0.7);
+ assert.equal(tp.position.remainingFraction,0.3);
+ const later=stepPaper(tp.position,tick(4,15200),r);
+ assert.equal(later.position.status,'CLOSED');
+ assert.equal(later.position.exits.at(-1).reason,'FINAL_TARGET');
+});
+test('a single gap above final $15K target closes entire paper position at next observed FDV',()=>{
+ const pending=stepPaper(null,tick(1,6500),r).position;
+ const opened=stepPaper(pending,tick(2,6600),r).position;
+ const jump=stepPaper(opened,tick(3,16700),r);
+ assert.equal(jump.position.status,'CLOSED');
+ assert.equal(jump.position.exits[0].reason,'FINAL_TARGET');
+ assert.equal(jump.position.exits[0].fraction,1);
+ assert.equal(jump.position.exits[0].observedFdvUsd,16700);
+});
+test('paper entry does not chase $10K+ before any entry fill',()=>{
+ const outside=stepPaper(null,tick(1,11000),r);
+ assert.equal(outside.position,null);
+ const candidate=stepPaper(null,tick(1,6500),r).position;
+ const leap=stepPaper(candidate,tick(2,10500),r);
+ assert.equal(leap.position.status,'CANCELLED');
+ assert.equal(leap.events[0].reason,'FDV_ABOVE_ENTRY_BAND');
+ assert.equal(leap.position.openedAt,null);
+});
