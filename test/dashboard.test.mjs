@@ -209,7 +209,7 @@ test('First Runner is displayed as a fifth independent paper strategy',()=>{
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  assert.match(js,/renderStrategy\('firstRunner',t\.firstRunner\)/);
- assert.match(js,/FIVE STRATEGIES/);
+ assert.match(js,/SIX STRATEGIES/);
  assert.match(html,/id="firstRunnerStatus"/);
  assert.match(js,/FIRST RUNNER SIGNAL/);
 });
