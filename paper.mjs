@@ -147,6 +147,7 @@ function exitPosition(p,x,r,fraction,reason){
  const exit={at:x.now,observedFdvUsd:x.fdvUsd,proxyFdvUsd:proxySellPrice,
   fraction:rounded(f),proceedsUsd:rounded(received),costBasisUsd:rounded(cost),
   proxyPnlUsd:rounded(gain),reason,observedSequence:x.seq,
+  coverageGapAfterTrigger:!!p.pendingExit?.coverageGapAfterTrigger,
   execution:assessExitExecution({
    entryExecution:p.entryExecution,stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,
    fraction:f,evidence:x.executionEvidence,
