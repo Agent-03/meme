@@ -163,7 +163,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
    Number(a.paperStatus==='OPEN'||a.firstAlertStatus==='OPEN'||a.runnerHoldStatus==='OPEN'||['OPEN','PENDING_ENTRY'].includes(a.firstRunnerStatus))||
    Number(b.tracking)-Number(a.tracking)||
    a.entryPinnedAt-b.entryPinnedAt);
- const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&liveEligible(t))
+ const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&
+  !['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)&&liveEligible(t))
   .sort((a,b)=>subscriptionPriority(b,solUsd,rules,now)-
    subscriptionPriority(a,solUsd,rules,now));
  // Reserve discovery capacity through the initial observation, not only until ack.
