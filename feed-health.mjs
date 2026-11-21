@@ -69,7 +69,8 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots){
  // A pending sell intent remains part of an OPEN position.
  const important=t=>t&&(
   ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)
+  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+  t.runnerHoldStatus==='OPEN'
  );
  const tokenByMint=new Map(tokens.map(t=>[t.mint,t]));
  const result=[...activeMints].filter(mint=>important(tokenByMint.get(mint)));
