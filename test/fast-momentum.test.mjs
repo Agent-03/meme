@@ -46,7 +46,7 @@ test('when FDV jumps past $11K, exit-zone watch still reports missed valuation b
  assert.equal(a.state,'EXIT_ZONE_WATCH');
  assert.match(a.reason,/above the preferred/);
 });
-test('buying volume fading across adjacent three-second windows raises caution before large sell wave',()=>{
+test('brief three-second volume fade stays informational until five-second selling or drawdown confirms weakness',()=>{
  const t=base({launched:now-30000,entryPinnedAt:now-20000,
   firstSignal:{capUsd:6600},capSol:62,peakCapSol:65,
   trades:[
@@ -54,8 +54,9 @@ test('buying volume fading across adjacent three-second windows raises caution b
    tr(1250,'buy','D',.14),tr(450,'sell','S',.18)
   ]});
  const a=evaluateIntelligence(t,now,150);
- assert.equal(a.state,'MOMENTUM_WEAKENING');
+ assert.equal(a.state,'PINNED_MONITORING');
  assert.equal(a.metrics.volumeFade,true);
+ assert.equal(a.metrics.volumeFadeConfirmed,false);
  assert.ok(a.metrics.continuousBuyRatio3s<.42);
 });
 test('no trades after a connection gap causes DATA_GAP, not an exit signal',()=>{
