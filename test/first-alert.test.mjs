@@ -145,3 +145,15 @@ test('durable ledger does not re-open a closed position from repeated alerts',()
  assert.equal(ignored.position.exits.length,1);
  assert.equal(ignored.events.length,0);
 });
+
+test('first entry observation that is itself a sell immediately queues next-trade exit',()=>{
+ const first=alert().position;
+ const opened=stepFirstAlert(first,tick(2,6800,'sell'),rules);
+ assert.equal(opened.position.status,'OPEN');
+ assert.equal(opened.position.pendingExit.reason,'FIRST_OBSERVED_SELL');
+ assert.deepEqual(opened.events.map(e=>e.action),['OPEN','EXIT_INTENT']);
+ const later=stepFirstAlert(opened.position,tick(3,6400,'buy'),rules);
+ assert.equal(later.position.status,'CLOSED');
+ assert.equal(later.position.exits[0].observedFdvUsd,6400);
+ assert.equal(later.position.exits[0].triggerFdvUsd,6800);
+});
