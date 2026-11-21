@@ -82,7 +82,7 @@ function updateCard(ref,t,lane){
  ref.reason.textContent=lane==='entry'?'In entry zone · '+(t.decisionReason||'Awaiting details'):(t.decisionReason||'Awaiting assessment');
  const directSales=creator.sells||0;
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
- ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'buying recovered':'absorption unconfirmed'):
+ ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
@@ -147,7 +147,7 @@ function makeInspector(t){
  metrics.append(statGrid);
  const risks=e('section','detail-section');risks.append(e('div','detail-label','DEVELOPER & EARLY BUYER ANALYSIS'));
  const facts={};
- for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale absorption'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status']]){
+ for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale buy response'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status']]){
   facts[key]=kv(risks,label,'—');
  }
  risks.append(e('div','detail-label','ENTRY WATCH RULES'));
@@ -188,7 +188,7 @@ function updateInspector(t){
  o.entryText.textContent=d.qualified?
   'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
   d.inZone?'Valuation is in the zone; waiting for buying breadth, economic volume, and creator-sale absorption checks.':
-  'Entry watch requires confirmed '+zone+' indicative USD FDV, sustained volume and independent buyers. Creator selling alone does not reject a token.';
+  'Entry watch requires confirmed '+zone+' indicative USD FDV, sustained volume and distinct buyer wallets. Wallet ownership is not verified; creator selling alone does not reject a token.';
  const linkHash=JSON.stringify(t.links||{});
  if(linkHash!==o.linksHash){o.linksHash=linkHash;addLinks(o.links,t.links)}
  const evidence=t.social?.evidence||[],evidenceHash=JSON.stringify(evidence);
