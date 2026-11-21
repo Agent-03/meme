@@ -160,3 +160,13 @@ test('subscription cards with paper diagnostics do not reference an undefined va
  assert.ok(js.includes("t.tracking||t.subscriptionStatus==='requested'"));
  assert.ok(js.includes('Trade authentication inactive'));
 });
+
+test('shadow comparison and live journal recoveries are visible without claiming actual fills',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.ok(html.includes('id="shadowStatus"'));
+ for(const phrase of ['journal.recoveredWrites','state.shadow','t.shadow',
+  'triggerFdvUsd','waitMs','postExitTrackingCoverage','entryEvidence','NO ORDERS']){
+  assert.ok(js.includes(phrase),'Missing shadow/reliability presentation: '+phrase);
+ }
+});

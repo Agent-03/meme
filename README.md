@@ -2,6 +2,35 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Reliability + early-fade SHADOW experiment
+
+The main paper engine is unchanged. The new parallel shadow engine starts ONLY when
+a newly opened paper position is observed. It copies the same entry, observed
+market stream, fees, slippage, targets, hard stop and next-trade fills, but can
+propose an early FAST_VOLUME momentum-failure exit after TWO time-separated,
+verified weak-buying samples. The shadow has no real orders and cannot buy/re-enter.
+
+The UI now shows **SHADOW PAIRED**, paired P&L difference, per-token shadow
+status, original entry-flow evidence and each exit decision-to-fill gap.
+Only pairs where both strategies have CLOSED appear in paired comparisons;
+incomplete/unobserved outcomes are excluded. This is a research comparison,
+not proof of an improved strategy.
+
+Windows journal lock errors (`EBUSY`, etc.) are retried with bounded
+backoff. The journal reports recovered transient failures separately from
+unrecovered errors and data gaps; an uncertain partially completed append may
+contain duplicates, removed by replay's `runId:seq` deduplication.
+On clean shutdown an unflushed journal now raises an error instead of silently
+returning success.
+
+Legacy paper position fields are conservatively initialized in memory at startup
+without changing historic P&L, fills or recorded peaks. The dashboard explicitly
+labels legacy post-exit tracking **PARTIAL**, since missing historical lows
+and subscription gaps cannot be reconstructed.
+
+New local records: `.data/shadow-positions.json`. Existing data remains
+in place. Do not clear your account to use this update.
+
 ## Start or update (Windows PowerShell)
 
 Requires **Node.js 22+**. No npm dependencies.

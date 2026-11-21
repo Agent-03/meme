@@ -339,6 +339,9 @@ function makeInspector(t){
  const paperExits=e('div','paper-exits');
  paperPanel.append(paperHeading,paperDescription,paperDetails,paperExits);
  overview.append(paperPanel);
+ overview.append(e('div','detail-label','EARLY MOMENTUM FAILURE · SHADOW ONLY'));
+ const shadowPanel=e('div','reason-panel','Shadow comparison starts with the next observed paper entry.');
+ overview.append(shadowPanel);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -382,7 +385,7 @@ function makeInspector(t){
  source.append(replayLink);risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,shadowPanel,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -440,9 +443,21 @@ function updateInspector(t){
     usd(paper.realizedProxyPnlUsd??0)+
    (paper.unrealizedProxyPnlUsd!=null?
     ' · UNREALIZED PROXY '+(paper.unrealizedProxyPnlUsd>=0?'+':'')+usd(paper.unrealizedProxyPnlUsd):'');
-  o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>
-   e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
-    usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+usd(x.proxyPnlUsd))));
+  o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>{
+   const trigger=Number.isFinite(x.triggerFdvUsd)&&Number.isFinite(x.observedFdvUsd)?
+    ' · SIGNAL '+usd(x.triggerFdvUsd)+' → FILL '+usd(x.observedFdvUsd)+
+    ' ('+num((x.observedFdvUsd/x.triggerFdvUsd-1)*100,1)+'%, '+num(x.waitMs,0)+'ms)':
+    ' · legacy exit: decision-to-fill gap unavailable';
+   return e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
+    usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+
+    usd(x.proxyPnlUsd)+trigger);
+  }));
+  const evidence=paper.entryEvidence;
+  if(evidence)o.paperDetails.textContent+=' · ENTRY FLOW 3S '+num(evidence.buySol3s,2)+
+   ' SOL / '+num(evidence.uniqueBuyers3s,0)+' BUYERS · PEAK POST EXIT '+
+   usd(paper.postExitPeakObservedFdvUsd);
+  if(paper.postExitTrackingCoverage==='LEGACY_PARTIAL')
+   o.paperDetails.textContent+=' · LEGACY POST-EXIT HISTORY PARTIAL (EARLIER LOWS UNKNOWN)';
  }else if(diag){
   o.paperDetails.textContent='FDV '+(diag.fdvUsd!=null?usd(diag.fdvUsd):'—')+
    ' · LAST CHECK '+new Date(diag.at).toLocaleTimeString()+
@@ -452,6 +467,18 @@ function updateInspector(t){
    ' · Missing live coverage can prevent a paper entry.';
   o.paperExits.replaceChildren();
  }else{o.paperDetails.textContent='Research-only simulator · $100 default paper stake · no live trade execution';o.paperExits.replaceChildren()}
+ const shadow=t.shadow;
+ if(shadow){
+  const diff=paper?.status==='CLOSED'&&shadow.status==='CLOSED'?
+   ' · SHADOW MINUS PAPER '+(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd>=0?'+':'')+
+   usd(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd):' · PAIR NOT YET CLOSED';
+  o.shadowPanel.textContent='RESEARCH ONLY · '+shadow.status+
+   ' · PROXY '+(shadow.realizedProxyPnlUsd>=0?'+':'')+
+   usd(shadow.realizedProxyPnlUsd)+
+   ' · WEAK-FLOW SAMPLES '+(shadow.momentumFailureSamples??0)+
+   ' · LAST EXIT '+(shadow.lastExitReason||'NONE').replaceAll('_',' ')+diff+
+   ' · SAME ENTRY, SAME NEXT-TRADE EXECUTION · NO ORDERS';
+ }else o.shadowPanel.textContent='No shadow trade for this token. Historical paper entries are intentionally not backfilled.';
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -526,7 +553,8 @@ function render(){
  const journal=state.journal||{};
  const recLabel=journal.enabled?
   journal.dropped||journal.lastError?'REC DEGRADED':
-  'REC '+num(journal.written??0,0)+' EVENTS':
+  'REC '+num(journal.written??0,0)+' EVENTS'+
+   (journal.recoveredWrites?' · LOCK RECOVERIES '+num(journal.recoveredWrites,0):''):
   'REC OFF'+(state.mode==='DEMO'?' · DEMO':'');
  $('journalStatus').textContent=recLabel+
   (state.tradeQuality?.duplicatesSkipped?' · DUPLICATES '+state.tradeQuality.duplicatesSkipped:'');
@@ -554,6 +582,10 @@ function render(){
   ' · PROXY '+(Number(paper.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
    usd(paper.totalClosedRealizedProxyPnlUsd??0):
    'PAPER DISABLED';
+ const shadow=state.shadow||{};
+ $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
+  ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
+  ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');

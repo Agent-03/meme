@@ -64,24 +64,34 @@ export function tradeRecord(e,normalized,mint,at,solUsd){
   marketContext:marketContext(e),...extractChainOrder(e)
  };
 }
+// A reported EBUSY may occur before or after an append reaches the file.
+// Replay deduplicates by runId:seq; an interrupted write remains "at least once".
+const LOCK_CODES=new Set(['EBUSY','EPERM','EACCES','EMFILE','ENFILE']);
+const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export class EventJournal{
- constructor({directory='.data/journal',flushMs=125,flushSize=250,maximumQueue=maxQueue,clock=Date.now}={}){
-  this.directory=directory;this.flushMs=flushMs;this.flushSize=flushSize;this.maximumQueue=maximumQueue;this.clock=clock;
-  this.queue=[];this.timer=null;this.pending=null;this.closed=false;
+ constructor({directory='.data/journal',flushMs=125,flushSize=250,
+  maximumQueue=maxQueue,clock=Date.now,appendFileFn=appendFile,mkdirFn=mkdir,
+  sleepFn=pause,retryLimit=4,retryBaseMs=35}={}){
+  this.directory=directory;this.flushMs=flushMs;this.flushSize=flushSize;
+  this.maximumQueue=maximumQueue;this.clock=clock;
+  this.appendFileFn=appendFileFn;this.mkdirFn=mkdirFn;this.sleepFn=sleepFn;
+  this.retryLimit=Math.max(0,Math.min(10,Math.floor(retryLimit)));
+  this.retryBaseMs=Math.max(1,retryBaseMs);
+  this.queue=[];this.inflightCount=0;this.timer=null;this.pending=null;this.closed=false;
   this.runId=randomUUID();this.sequence=0;this.written=0;this.failed=0;this.dropped=0;
+  this.retryAttempts=0;this.recoveredWrites=0;this.lastFailureAt=null;
   this.lastError=null;this.lastWrittenAt=null;
  }
  append(payload){
   if(this.closed)throw Error('Journal is closed');
   if(!payload||typeof payload.type!=='string')throw Error('Event type required');
-  if(this.queue.length>=this.maximumQueue){
+  if(this.queue.length+this.inflightCount>=this.maximumQueue){
    this.dropped++;
    this.lastError='Journal queue full: observation not recorded; replay coverage is incomplete';
    return false;
   }
   const at=finite(payload.at)??this.clock();
-  const event={schema:JOURNAL_VERSION,runId:this.runId,seq:++this.sequence,
-   ...payload,at};
+  const event={schema:JOURNAL_VERSION,runId:this.runId,seq:++this.sequence,...payload,at};
   this.queue.push(JSON.stringify(event)+'\n');
   if(this.queue.length>=this.flushSize)void this.flush();
   else this.arm();
@@ -92,38 +102,55 @@ export class EventJournal{
   this.timer=setTimeout(()=>{this.timer=null;void this.flush()},this.flushMs);
   this.timer.unref?.();
  }
+ async writeWithRetry(day,content){
+  for(let attempt=0;;attempt++){
+   try{
+    await this.appendFileFn(join(this.directory,day+'.ndjson'),content,{encoding:'utf8'});
+    if(attempt>0)this.recoveredWrites++;
+    return;
+   }catch(error){
+    this.failed++;this.lastFailureAt=this.clock();
+    this.lastError='Journal disk write failed: '+String(error?.message||error).slice(0,180);
+    if(!LOCK_CODES.has(error?.code)||attempt>=this.retryLimit)throw error;
+    this.retryAttempts++;
+    await this.sleepFn(Math.min(1000,this.retryBaseMs*(2**attempt)));
+   }
+  }
+ }
  async flush(){
   if(this.timer){clearTimeout(this.timer);this.timer=null}
   if(this.pending)return this.pending;
   if(!this.queue.length)return true;
   const batch=this.queue.splice(0,this.flushSize);
+  this.inflightCount=batch.length;
   const job=(async()=>{
+   let offset=0;
    try{
-    await mkdir(this.directory,{recursive:true});
-    // UTC-day rollover is split before writing. Array order is preserved.
-    let day=null,buffer='',count=0;
-    const persist=async()=>{if(count){
-      await appendFile(join(this.directory,day+'.ndjson'),buffer,{encoding:'utf8'});
-      this.written+=count;this.lastWrittenAt=this.clock();
-      buffer='';count=0;
-    }};
-    for(const line of batch){
-     const e=JSON.parse(line);
-     const nextDay=new Date(e.at).toISOString().slice(0,10);
-     if(day!==null&&day!==nextDay)await persist();
-     day=nextDay;buffer+=line;count++;
+    await this.mkdirFn(this.directory,{recursive:true});
+    // Confirm one UTC date at a time. A successfully written prefix never
+    // goes back into the retry queue if a later date fails.
+    while(offset<batch.length){
+     const event=JSON.parse(batch[offset]);
+     const day=new Date(event.at).toISOString().slice(0,10);
+     let end=offset+1;
+     while(end<batch.length&&new Date(JSON.parse(batch[end]).at)
+      .toISOString().slice(0,10)===day)end++;
+     await this.writeWithRetry(day,batch.slice(offset,end).join(''));
+     this.written+=end-offset;
+     this.lastWrittenAt=this.clock();
+     offset=end;
     }
-    await persist();
-    this.lastError=null;return true;
+    this.lastError=null;
+    return true;
    }catch(error){
-    this.failed++;
-    this.lastError='Journal disk write failed: '+String(error?.message||error).slice(0,180);
-    // Partial files may have committed; retain only events not yet confirmed on disk.
-    // Persist() clears flushed prefixes. Current implementation keeps full batch on
-    // error, so replay readers deduplicate by runId:seq if partial writes occurred.
-    this.queue.unshift(...batch);
+    if(!this.lastError)
+     this.lastError='Journal disk write failed: '+String(error?.message||error).slice(0,180);
+    // Do not replay already-confirmed date segments.
+    // An uncertain failing segment may contain partial bytes; replay dedups.
+    this.queue.unshift(...batch.slice(offset));
     return false;
    }finally{
+    this.inflightCount=0;
     this.pending=null;
     if(this.queue.length&&!this.closed)this.arm();
    }
@@ -133,10 +160,12 @@ export class EventJournal{
  }
  status(){
   return {enabled:true,storage:this.directory,runId:this.runId,
-   queued:this.queue.length,written:this.written,
-   writeFailures:this.failed,dropped:this.dropped,
-   lastError:this.lastError,lastWrittenAt:this.lastWrittenAt,
-   complete:this.dropped===0&&this.failed===0&&!this.lastError};
+   queued:this.queue.length,inflight:this.inflightCount,written:this.written,
+   writeFailures:this.failed,retryAttempts:this.retryAttempts,
+   recoveredWrites:this.recoveredWrites,lastFailureAt:this.lastFailureAt,
+   dropped:this.dropped,lastError:this.lastError,lastWrittenAt:this.lastWrittenAt,
+   complete:this.dropped===0&&!this.lastError,
+   note:'Temporary lock errors are retried; recorded observations may be duplicated after uncertain partial writes and are deduplicated on replay'};
  }
  async close(){
   if(this.timer){clearTimeout(this.timer);this.timer=null}

@@ -11,6 +11,12 @@ export const DEFAULT_PAPER_RULES=Object.freeze({
  exitSellDominanceFactor:1.35,exitRiskMinDrawdownPct:0.03,
  postTakeProfitTrailPct:0.12,postTpFadeMinDrawdownPct:0.05,
  postExitPeakStepPct:0.08,
+ // Disabled in the actual paper ledger; only the parallel shadow may enable it.
+ shadowEarlyExitEnabled:false,shadowEarlyExitFromMs:10000,shadowEarlyExitUntilMs:25000,
+ shadowEarlyExitMaxPeakGainPct:.06,shadowEarlyExitMinPriorBuySol3s:.35,
+ shadowEarlyExitMaxBuySol3s:.30,shadowEarlyExitFadeRatio:.45,
+ shadowEarlyExitMaxNetSol3s:.10,shadowEarlyExitMaxBuyers3s:2,
+ shadowEarlyExitSamples:2,shadowEarlyExitSpacingMs:1500,
  exitRequiresNextTrade:true,exitExecutionDelayMs:0,postExitMonitorEnabled:true,
  postExitRecoveryMinMs:3000,postExitRecoverySpacingMs:3000,postExitMinRecoveryPct:.10,
  postExitMinBuySol3s:.6,postExitMinBuyers3s:3,postExitMaxWalletConcentration:.65,postExitMinSamples:2,
@@ -153,9 +159,32 @@ function exitPosition(p,x,r,fraction,reason){
    p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
    p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
    p.postExitObservedTrades=0;p.postExitMonitorStatus='WATCHING';
+   p.postExitTrackingCoverage='OBSERVED_ONLY';
    p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
  }
  return makeEvent('EXIT',p,x.now,{exit});
+}
+// Normalize old closed records using only facts that were already stored.
+// Exit valuation is a known starting baseline, NOT a reconstructed historic low.
+export function migrateLegacyPaperPosition(position){
+ if(!position||position.status!=='CLOSED')return position;
+ const p={...position};
+ const exit=p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null;
+ const exitAt=p.lastExitAt??p.exits?.at(-1)?.at??p.closedAt??null;
+ const incomplete=p.postExitTroughObservedFdvUsd==null||
+  p.postExitMonitorStatus==null||p.postExitObservedTrades==null;
+ p.postExitPeakObservedFdvUsd??=exit;
+ p.postExitPeakAt??=p.postExitPeakObservedFdvUsd===exit?exitAt:null;
+ p.postExitTroughObservedFdvUsd??=exit;
+ p.postExitTroughAt??=exitAt;
+ p.postExitLastObservedFdvUsd??=exit;
+ p.postExitLastAt??=exitAt;
+ p.postExitObservedTrades??=0;
+ p.postExitMonitorStatus??='WATCHING';
+ p.postExitRecoverySamples??=0;
+ p.postExitLastRecoverySampleAt??=null;
+ p.postExitTrackingCoverage??=incomplete?'LEGACY_PARTIAL':'OBSERVED_ONLY';
+ return p;
 }
 export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
  if(!p)return null;
@@ -171,7 +200,7 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   entrySignalFdvUsd:p.signalFdvUsd??null,observedFdvUsd:good(fdv)?fdv:null,
   stakeUsd:p.stakeUsd??null,remainingFraction:p.remainingFraction??null,
   realizedProxyPnlUsd:p.realizedProxyPnlUsd??0,unrealizedProxyPnlUsd:unrealized,
-  exits:p.exits??[],reason:p.reason||null,
+  exits:p.exits??[],entryEvidence:p.entryEvidence??null,reason:p.reason||null,
   lastExitReason:p.lastExitReason??p.exits?.at(-1)?.reason??null,
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null,
   lastExitAt:p.lastExitAt??p.exits?.at(-1)?.at??null,
@@ -182,6 +211,7 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   postExitPeakObservedFdvUsd:p.postExitPeakObservedFdvUsd??null,
   postExitPeakAt:p.postExitPeakAt??null,
    postExitTroughObservedFdvUsd:p.postExitTroughObservedFdvUsd??null,
+   postExitTrackingCoverage:p.postExitTrackingCoverage??null,
    postExitLastObservedFdvUsd:p.postExitLastObservedFdvUsd??null,
    postExitObservedTrades:p.postExitObservedTrades??0,
    postExitMonitorStatus:p.postExitMonitorStatus??null,
@@ -262,6 +292,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
     p.entryProxyFdvUsd=x.fdvUsd*(1+r.entrySlippageBps/10000);
     p.units=p.stakeUsd/(x.fdvUsd*(1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
     p.remainingFraction=1;p.lastObservedFdvUsd=x.fdvUsd;
+    p.entryEvidence={...(x.intelligence?.metrics||{}),observedAt:x.now,side:x.tradeSide};
     p.bestObservedFdvUsd=x.fdvUsd;
     p.reason='Paper opened after timed multi-observation confirmation; next live trade proxy';
     events.push(makeEvent('OPEN',p,x.now,{observedSequence:x.seq,
@@ -371,6 +402,37 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
    Number.isFinite(metrics.buySol3s)&&Number.isFinite(metrics.buySolPrevious3s)&&
    metrics.buySolPrevious3s>=0.3&&
    metrics.buySol3s<=metrics.buySolPrevious3s*0.4));
+ // Shadow counterfactual uses the same baseline stops, friction and NEXT-tick fills.
+ // A short-lived burst must produce two separate weak-flow observations.
+ let earlyFailure=false;
+ if(r.shadowEarlyExitEnabled===true&&p.route==='FAST_VOLUME'){
+  const heldMs=x.now-p.openedAt;
+  const eligibleWindow=heldMs>=(r.shadowEarlyExitFromMs??10000)&&
+   heldMs<=(r.shadowEarlyExitUntilMs??25000);
+  const prior=metrics.buySolPrevious3s,current=metrics.buySol3s;
+  const weak=eligibleWindow&&
+   metrics.volumeComplete3s===true&&metrics.coverageConfirmed===true&&
+   Number.isFinite(prior)&&prior>=(r.shadowEarlyExitMinPriorBuySol3s??.35)&&
+   Number.isFinite(current)&&current<=(r.shadowEarlyExitMaxBuySol3s??.3)&&
+   current<=prior*(r.shadowEarlyExitFadeRatio??.45)&&
+   Number.isFinite(metrics.netSol3s)&&metrics.netSol3s<=(r.shadowEarlyExitMaxNetSol3s??.1)&&
+   Number.isFinite(metrics.uniqueBuyers3s)&&
+   metrics.uniqueBuyers3s<=(r.shadowEarlyExitMaxBuyers3s??2)&&
+   Number.isFinite(metrics.sellSol3s)&&
+   p.bestObservedFdvUsd<p.entryFdvUsd*(1+(r.shadowEarlyExitMaxPeakGainPct??.06));
+  if(weak){
+   if(p.lastShadowFailureSampleAt==null||
+    x.now-p.lastShadowFailureSampleAt>=(r.shadowEarlyExitSpacingMs??1500)){
+    p.shadowFailureSamples=(p.shadowFailureSamples??0)+1;
+    p.lastShadowFailureSampleAt=x.now;
+    events.push(makeEvent('MOMENTUM_FAILURE_SAMPLE',p,x.now,{
+     samples:p.shadowFailureSamples,observedFdvUsd:x.fdvUsd,observedSequence:x.seq,
+     evidence:{buySol3s:current,buySolPrevious3s:prior,
+      netSol3s:metrics.netSol3s,uniqueBuyers3s:metrics.uniqueBuyers3s}}));
+   }
+  }else{p.shadowFailureSamples=0;p.lastShadowFailureSampleAt=null}
+  earlyFailure=(p.shadowFailureSamples??0)>=(r.shadowEarlyExitSamples??2);
+ }
  let exit=null;
   const planExit=(fraction,reason)=>{
    if(r.exitRequiresNextTrade===false)return exitPosition(p,x,r,fraction,reason);
@@ -389,6 +451,8 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   exit=planExit(p.remainingFraction,'FINAL_TARGET');
  else if(x.fdvUsd>=r.firstTargetUsd&&p.remainingFraction>=0.999)
   exit=planExit(r.firstTakeFraction,'FIRST_TARGET');
+ else if(earlyFailure)
+  exit=planExit(p.remainingFraction,'EARLY_MOMENTUM_FAILURE_SHADOW');
  else if(warningConfirmed)
   exit=planExit(p.remainingFraction,'CONFIRMED_SELL_PRESSURE');
  else if(p.remainingFraction<0.999&&

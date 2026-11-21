@@ -8,7 +8,8 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
-import {advancePaperLedger,paperSummary,paperEntryAssessment,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -21,7 +22,9 @@ const demo=process.argv.includes('--demo');
 const journalEnabled=!demo||process.env.JOURNAL_RECORD_DEMO==='1';
 const journal=journalEnabled?new EventJournal({
  directory:process.env.JOURNAL_DIR||'.data/journal',
- flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125)
+ flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125),
+ retryLimit:Math.max(0,Math.min(8,Math.floor(Number(process.env.JOURNAL_WRITE_RETRIES??4)))),
+ retryBaseMs:Math.max(5,Math.min(1000,Number(process.env.JOURNAL_RETRY_BASE_MS??35)))
 }):null;
 let shuttingDown=false;
 function record(event){if(journal&&!shuttingDown)journal.append(event)}
@@ -91,6 +94,27 @@ const paperRules={...DEFAULT_PAPER_RULES,
  postExitMonitorEnabled:process.env.PAPER_POST_EXIT_MONITOR_ENABLED!=='0'
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
+const shadowEnabled=process.env.PAPER_SHADOW_ENABLED!=='0';
+const shadowRules={...paperRules,
+ shadowEarlyExitFromMs:Number(process.env.PAPER_SHADOW_EARLIEST_MS??10000),
+ shadowEarlyExitUntilMs:Number(process.env.PAPER_SHADOW_LATEST_MS??25000),
+ shadowEarlyExitSamples:Number(process.env.PAPER_SHADOW_MIN_SAMPLES??2),
+ shadowEarlyExitSpacingMs:Number(process.env.PAPER_SHADOW_SAMPLE_SPACING_MS??1500),
+ shadowEarlyExitMaxBuySol3s:Number(process.env.PAPER_SHADOW_MAX_BUY_SOL_3S??0.30),
+ shadowEarlyExitFadeRatio:Number(process.env.PAPER_SHADOW_FADE_RATIO??0.45),
+ shadowEarlyExitMaxPeakGainPct:Number(process.env.PAPER_SHADOW_MAX_PEAK_GAIN_PCT??0.06)
+};
+if(!Number.isFinite(shadowRules.shadowEarlyExitFromMs)||shadowRules.shadowEarlyExitFromMs<0||
+ !Number.isFinite(shadowRules.shadowEarlyExitUntilMs)||
+ shadowRules.shadowEarlyExitUntilMs<=shadowRules.shadowEarlyExitFromMs||
+ !Number.isInteger(shadowRules.shadowEarlyExitSamples)||shadowRules.shadowEarlyExitSamples<2||
+ !Number.isFinite(shadowRules.shadowEarlyExitSpacingMs)||shadowRules.shadowEarlyExitSpacingMs<100||
+ !Number.isFinite(shadowRules.shadowEarlyExitMaxBuySol3s)||shadowRules.shadowEarlyExitMaxBuySol3s<0||
+ !Number.isFinite(shadowRules.shadowEarlyExitFadeRatio)||shadowRules.shadowEarlyExitFadeRatio<0||
+ shadowRules.shadowEarlyExitFadeRatio>1||
+ !Number.isFinite(shadowRules.shadowEarlyExitMaxPeakGainPct)||
+ shadowRules.shadowEarlyExitMaxPeakGainPct<0||shadowRules.shadowEarlyExitMaxPeakGainPct>1)
+ throw Error('Invalid shadow momentum failure configuration');
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
  'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration','exitExecutionDelayMs']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
@@ -114,9 +138,33 @@ if(!demo)try{
  if(saved.version===1&&Array.isArray(saved.positions))
   for(const p of saved.positions){
    if(typeof p?.mint==='string'&&['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
-    paperPositions.set(p.mint,p);
+    paperPositions.set(p.mint,migrateLegacyPaperPosition(p));
   }
 }catch{}
+const shadowPath='.data/shadow-positions.json',shadowPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(shadowPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions){
+   if(typeof p?.mint==='string'&&['OPEN','CLOSED','UNRESOLVED'].includes(p.status))
+    shadowPositions.set(p.mint,p);
+  }
+}catch{}
+let shadowSaveTimer=null;
+function queueShadowSave(){
+ if(demo||shadowSaveTimer)return;
+ shadowSaveTimer=setTimeout(()=>{shadowSaveTimer=null;saveShadowPositions()},300);
+ shadowSaveTimer.unref?.();
+}
+function saveShadowPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=shadowPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...shadowPositions.values()]}));
+  renameSync(temp,shadowPath);
+ }catch(error){notice='Shadow position persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let paperSaveTimer=null;
 function queuePaperSave(){
  if(demo||paperSaveTimer)return;
@@ -229,7 +277,7 @@ function countTradeMessage(){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -237,7 +285,11 @@ async function shutdown(){
     reason:'collector_shutdown',lastTradeAt:t.totals.lastObservedAt});
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
-  if(journal)await journal.close();
+  const finalJournal=journal?await journal.close():null;
+  if(finalJournal&&(finalJournal.queued||finalJournal.inflight||finalJournal.dropped||finalJournal.lastError)){
+   console.error('Unflushed journal records or observed data gaps:',JSON.stringify(finalJournal));
+   process.exit(1);
+  }
   process.exit(0);
  }catch(error){
   console.error('Shutdown journal flush failed:',String(error?.message||error));
@@ -481,6 +533,22 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  const {position,events,changed}=advancePaperLedger(paperPositions,current,
   {...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
+ const shadow=advanceShadowLedger(shadowPositions,position,current,
+  {...paperRules,...(prior?.ruleSnapshot||{}),
+   shadowEarlyExitFromMs:shadowRules.shadowEarlyExitFromMs,
+   shadowEarlyExitUntilMs:shadowRules.shadowEarlyExitUntilMs,
+   shadowEarlyExitSamples:shadowRules.shadowEarlyExitSamples,
+   shadowEarlyExitSpacingMs:shadowRules.shadowEarlyExitSpacingMs,
+   shadowEarlyExitMaxBuySol3s:shadowRules.shadowEarlyExitMaxBuySol3s,
+   shadowEarlyExitFadeRatio:shadowRules.shadowEarlyExitFadeRatio,
+   shadowEarlyExitMaxPeakGainPct:shadowRules.shadowEarlyExitMaxPeakGainPct},{
+   enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
+  });
+ if(shadow.changed){
+  if(shadow.events.length)saveShadowPositions();
+  else queueShadowSave();
+ }
+ for(const event of shadow.events)record(event);
  if(changed){
   t.paperStatus=position.status;
   if(!events.length)queuePaperSave();
@@ -916,6 +984,7 @@ function state(){
    paper:paperSummary(paperPositions.get(t.mint)||null,
     t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
     paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
+   shadow:shadowSummary(shadowPositions.get(t.mint)||null,paperRules),
    paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
@@ -951,7 +1020,8 @@ function state(){
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
-  paper:paperStats(),tradeQuality:tradeDedup.status(),
+  paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
+  tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,

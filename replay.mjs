@@ -54,6 +54,10 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const changes=unique.filter(e=>e.type==='stage_transition');
  const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
  const paperEvents=unique.filter(e=>e.type==='paper_trade'&&e.paperOnly===true);
+ const shadowEvents=unique.filter(e=>e.type==='shadow_trade'&&e.shadowOnly===true);
+ const shadowOpen=shadowEvents.find(e=>e.action==='OPEN')||null;
+ const shadowExits=shadowEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const shadowLast=shadowEvents.at(-1)||null;
  const paperDiagnostics=unique.filter(e=>e.type==='paper_entry_diagnostic');
  const paperSignal=paperEvents.find(e=>e.action==='SIGNAL')||null;
  const paperOpen=paperEvents.find(e=>e.action==='OPEN')||null;
@@ -172,6 +176,23 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     reason:e.reason??e.exit?.reason??null,
     remainingFraction:e.remainingFraction??null})),
    caveat:'Only PAPER simulated proxy transactions. FDV is not an executable token price; no actual trades or verified fills occurred.'
+  },
+  shadowSimulation:{
+   available:shadowEvents.length>0,shadowOnly:true,strategy:'FAST_MOMENTUM_FAILURE',
+   status:shadowLast?.status??'NO_RECORDED_SHADOW_ACTION',
+   openedAt:shadowOpen?.at??null,entryObservedFdvUsd:shadowOpen?.entryFdvUsd??null,
+   closedAt:shadowExits.findLast(e=>e.status==='CLOSED')?.at??null,
+   exits:shadowExits.map(e=>({...e.exit})),
+   realizedProxyPnlUsd:shadowLast?.realizedProxyPnlUsd??null,
+   pairedPnlDifferenceUsd:
+    shadowLast?.status==='CLOSED'&&paperLast?.status==='CLOSED'&&
+    Number.isFinite(shadowLast?.realizedProxyPnlUsd)&&
+    Number.isFinite(paperLast?.realizedProxyPnlUsd)?
+    shadowLast.realizedProxyPnlUsd-paperLast.realizedProxyPnlUsd:null,
+   events:shadowEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    reason:e.reason??e.exit?.reason??null,
+    samples:e.samples??null,realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
+   caveat:'Counterfactual only; identical observed entry, independent exit. No executable price, missing-tick backfill or automatic re-entry.'
   },
   noPaperEntryAudit:{
    hasPinnedEntry:!!pinned,
