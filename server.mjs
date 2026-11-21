@@ -1017,6 +1017,43 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  }
  return changed||events.length>0;
 }
+// Compare only already observed prices in the preceding 3s. This is an
+// indicative FDV spike check, never a complete market-wide price history.
+function observedSpikePct3s(t,now,capSol){
+ if(!Number.isFinite(capSol)||capSol<=0)return null;
+ const recent=t.trades.filter(q=>q.at>=now-3000&&q.at<=now&&
+  Number.isFinite(q.capSol)&&q.capSol>0);
+ const prior=recent.slice(0,-1); // final trade is the current observation
+ if(!prior.length)return null;
+ const low=Math.min(...prior.map(q=>q.capSol));
+ return low>0?Math.max(0,capSol/low-1):null;
+}
+function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
+ tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
+ if(!selectiveRules.enabled)return false;
+ const prior=selectivePositions.get(t.mint)||null;
+ if(!prior&&!newAlert)return false;
+ const cap=isNewTrade?tradeCapSol:t.capSol;
+ const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
+ const x={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
+  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null,
+  metrics:t.intelligence?.metrics??null,
+  spikePct3s:isNewTrade?observedSpikePct3s(t,now,cap):null
+ };
+ const {position,events,changed}=advanceSelectiveFirstAlertLedger(
+  selectivePositions,x,prior?.ruleSnapshot||selectiveRules,
+  {newAlert,firstSignal:newAlert?t.firstSignal:null});
+ if(!position)return false;
+ if(changed){t.selectiveFirstAlertStatus=position.status;
+  if(!events.length)queueSelectiveSave();}
+ if(events.length){
+  for(const e of events)record(e);
+  saveSelectivePositions();emit();
+ }
+ return changed||events.length>0;
+}
 function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
  if(!runnerHoldRules.enabled)return false;
  const firstAlert=firstAlertPositions.get(t.mint)||null;
@@ -1163,11 +1200,12 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
   Number.isFinite(t.firstSignal.at);
  const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
+ const selectiveChange=updateSelectiveFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
  const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
  const firstRunnerChange=updateFirstRunner(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
  const earlyCapChange=updateEarlyCap(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
   const entryRetired=autoRetireCompletedEntry(t.mint,now);
- return oldStage!==t.stage||paperChange||firstAlertChange||runnerHoldChange||firstRunnerChange||earlyCapChange||entryRetired;
+ return oldStage!==t.stage||paperChange||firstAlertChange||selectiveChange||runnerHoldChange||firstRunnerChange||earlyCapChange||entryRetired;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -1478,6 +1516,7 @@ if(!demo){
   ...(!focusEnabled?[...paperPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...(!focusEnabled?[...shadowPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...selectivePositions].filter(([,p])=>p.status==='OPEN'),
   ...[...runnerHoldPositions].filter(([,p])=>p.status==='OPEN'),
   ...(!focusEnabled?[...firstRunnerPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...earlyCapPositions].filter(([,p])=>p.status==='OPEN')
@@ -1485,8 +1524,8 @@ if(!demo){
   if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
   let t=items.get(mint);
   if(!t){
-   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),hold=runnerHoldPositions.get(mint),early=firstRunnerPositions.get(mint),sniper=earlyCapPositions.get(mint);
-   const anchor=paper?.openedAt??alert?.alertAt??hold?.openedAt??early?.openedAt??sniper?.openedAt??p.openedAt??Date.now();
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),selective=selectivePositions.get(mint),hold=runnerHoldPositions.get(mint),early=firstRunnerPositions.get(mint),sniper=earlyCapPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??selective?.alertAt??hold?.openedAt??early?.openedAt??sniper?.openedAt??p.openedAt??Date.now();
    const original=pinnedEntries.get(mint);
    t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
     symbol:original?.symbol||'PAPER',marketCapSol:null});
@@ -1520,6 +1559,7 @@ if(!demo){
   const firstRunnerOnly=(firstRunnerPositions.get(mint)?.status==='OPEN'||earlyCapPositions.get(mint)?.status==='OPEN')&&
    !pinnedEntries.has(mint)&&!['OPEN','PENDING_ENTRY'].includes(paperPositions.get(mint)?.status)&&
    !['OPEN','PENDING_ENTRY'].includes(firstAlertPositions.get(mint)?.status)&&
+   !['OPEN','PENDING_ENTRY'].includes(selectivePositions.get(mint)?.status)&&
    runnerHoldPositions.get(mint)?.status!=='OPEN';
   if(!isPinned(t)&&!firstRunnerOnly){
    t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
