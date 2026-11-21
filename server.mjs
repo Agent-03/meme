@@ -211,11 +211,11 @@ if(!(v21AccountRules.startingCashUsd>0&&v21AccountRules.stakeUsd>0&&
  throw Error('Invalid $1,000 paper account / $50 entry settings');
 const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  enabled:firstAlertRules.enabled&&process.env.SELECTIVE_V21_ENABLED!=='0',
- // Retire new high-valuation continuation entries even if older local .env
- // still contains SELECTIVE_V21_CONTINUATION_ENABLED=1. Historical rule
- // snapshots, exits and existing positions remain untouched.
+ // Restore the original 2.1 profile from before the later experiments.
+ // Ignore old .env flags that may still say =1 for early/continuation.
+ // Previously OPEN positions retain their saved execution/exit rules.
  continuationEnabled:false,
- earlyEnabled:process.env.SELECTIVE_V21_EARLY_ENABLED!=='0',
+ earlyEnabled:false,
  earlyMinFdvUsd:Number(process.env.SELECTIVE_V21_EARLY_MIN_FDV_USD??3000),
  earlyMaxFdvUsd:Number(process.env.SELECTIVE_V21_EARLY_MAX_FDV_USD??6000),
  earlySignalWindowMs:Number(process.env.SELECTIVE_V21_EARLY_SIGNAL_WINDOW_MS??20000),
@@ -1241,7 +1241,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  // A 3K-6K candidate must be identified from THIS genuine observed trade,
  // before the first normal $6K-$10K First Alert even exists. We do not
  // change the normal First Alert or Selective 2.0 signal conditions.
- const earlyScout=!prior&&!newAlert&&isNewTrade&&!t.firstSignal?
+ const earlyScout=v21Rules.earlyEnabled&&!prior&&!newAlert&&isNewTrade&&!t.firstSignal?
   assessV21EarlyScout(x,v21Rules):null;
  const earlySignal=earlyScout?.eligible===true;
  if(!prior&&!newAlert&&!earlySignal)return false;
@@ -1255,7 +1255,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  const {position,events,changed}=advanceSelectiveV21Ledger(v21Positions,x,v21Rules,
   {newAlert:(!prior&&(newAlert||earlySignal)),firstSignal:signal,
    baselineAlert:!!prior&&newAlert,baselineSignal:newAlert?t.firstSignal:null,
-   canFund:before.canEnter});
+   canFund:before.canEnter,restoreOriginalBaseline:true});
  if(!position)return false;
  if(changed){
   t.selectiveV21Status=position.status;
@@ -2011,8 +2011,10 @@ function state(){
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
+    profile:'ORIGINAL_2_1_RESTORED',source:'FIRST_ALERT_ONLY',
+    originalDirectAndPullback:true,
     minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
-    early:{enabled:v21Rules.earlyEnabled,
+    early:{enabled:v21Rules.earlyEnabled,retired:true,
      entryRangeUsd:[v21Rules.earlyMinFdvUsd,v21Rules.earlyMaxFdvUsd],
      minBuySol3s:v21Rules.earlyMinBuySol3s,
      minNetSol3s:v21Rules.earlyMinNetSol3s,
