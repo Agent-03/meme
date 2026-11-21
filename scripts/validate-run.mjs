@@ -11,7 +11,8 @@ const option=(flag,fallback)=>{const i=args.indexOf(flag);return i<0?fallback:ar
 const directory=resolve(option('--dir','.data'));
 const rows={
  primary:'paper-positions.json',shadow:'shadow-positions.json',
- firstAlert:'first-alert-positions.json',runnerHold:'runner-hold-positions.json',
+ firstAlert:'first-alert-positions.json',
+ selectiveFirstAlert:'selective-first-alert-positions.json',runnerHold:'runner-hold-positions.json',
  firstRunner:'first-runner-positions.json',earlyCap:'early-cap-positions.json'
 };
 const maps={},warnings=[],problems=[];
@@ -56,7 +57,7 @@ for(const [mint,events]of eventsByMint){
 }
 const report={
  tool:'MEME_RADAR_UPDATE_F_READ_ONLY',dataDirectory:directory,
- assessedAt:new Date().toISOString(),source:'five persisted ledgers + observed journal rows only',
+ assessedAt:new Date().toISOString(),source:'independent persisted ledgers + observed journal rows only',
  strategies:lab.rows.map(({key,total,closed,open,pending,unresolved,winRatePct,
   totalClosedProxyPnlUsd,modeledClosed,unverifiedClosed,legacyClosed,matchedPair})=>({
    key,total,closed,open,pending,unresolved,winRatePct,
