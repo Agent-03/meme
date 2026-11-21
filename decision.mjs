@@ -40,6 +40,8 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
  const warnings=[];
  if(creatorSales.length)warnings.push('Creator wallet sold; evaluate post-sale buyer absorption');
  if(earlyWallets.size>=4)warnings.push('Multiple early buyers; shared ownership is unverified');
+ if(t.startedTrackingAt!==null&&t.startedTrackingAt!==undefined&&t.startedTrackingAt>t.launched+5000)
+  warnings.push('Initial five-second buyer cohort was missed before subscription confirmation');
  if(!creator)warnings.push('Creator wallet identity missing');
  if(capUsd===null)warnings.push('USD FDV unavailable; entry zone cannot be verified');
  if(!t.tracking&&t.startedTrackingAt!==null&&t.startedTrackingAt!==undefined)warnings.push('Trade observation interrupted; coverage is incomplete');
@@ -54,27 +56,27 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   return {stage,reason,strength,capUsd,inZone,qualified:false,warnings,
    creator:{wallet:creator||null,sells:creatorSales.length,sellSol:total(creatorSales,'sol'),
     initialBuySol:t.creatorInitialBuySol??null,absorbed:creatorAbsorbed,postSaleBuyers:new Set(postCreatorSell.map(x=>x.wallet).filter(Boolean)).size},
-   early:{wallets:earlyWallets.size,buySol:earlyVol,shareOfObservedEarlyBuySol:earlyAllVol>0?earlyVol/earlyAllVol:null,linkedOwnerConfirmed:false},
+   early:{wallets:earlyWallets.size,buySol:earlyVol,shareOfObservedEarlyBuySol:earlyAllVol>0?earlyVol/earlyAllVol:null,linkedOwnerConfirmed:false,coverage:'partial'},
    dropPct:drop,flow:{'5s':m5,'15s':m15,'30s':m30}};
  }
  if(collapse){
   stage='REJECTED';reason='Rug-like collapse suspected: >=40% observed FDV drop plus heavy selling (not proof of fraud)';
  }else if(t.startedTrackingAt!==null&&t.startedTrackingAt!==undefined&&t.tracking){
-  if(qualified){stage='ENTRY_WATCH';reason='In $9K–$10K zone with sustained independent buying and positive SOL flow';}
+  if(qualified){stage='ENTRY_WATCH';reason='In $9K–$10K zone with sustained buying from distinct wallets and positive SOL flow';}
   else if(observedSampleMs>=rules.entryMs){stage='EXPIRED';reason='Maximum entry-watch age reached';}
   else if(observedSampleMs>=rules.monitorMs&&t.stage!=='ENTRY_WATCH'){stage='EXPIRED';reason='Monitoring window completed';}
   else if(observedSampleMs>=rules.minSampleMs&&recent!==null&&recent>=rules.staleMs){
    stage='EXPIRED';reason='Trade flow went stale';}
   else if(observedSampleMs>=rules.maxSampleMs&&!sustained&&m15.buyers<2){
    stage='EXPIRED';reason='Weak buyer participation after initial sample';}
-  else if(sustained){stage='MONITORING';reason=creatorSales.length?'Buying pressure continues despite observed direct creator sale':'Multiple buyers and positive economic trade flow';}
+  else if(sustained){stage='MONITORING';reason=creatorSales.length?'Buying pressure continues despite observed direct creator sale':'Multiple distinct wallets and positive observed trade flow';}
   else{stage='SAMPLING';reason=creatorSales.length?'Developer sale observed; waiting to measure buyer absorption':'Sampling volume and independent buyers';}
  }else if(stage==='NEW'){stage='QUEUED';reason='Waiting for available subscription capacity'}
  if(stage==='ENTRY_WATCH'&&!qualified){stage='MONITORING';reason='Entry conditions weakened; subscription continues for risk review'}
  return {stage,reason,strength,capUsd,inZone,qualified:stage==='ENTRY_WATCH'&&qualified,warnings,
   creator:{wallet:creator||null,sells:creatorSales.length,sellSol:total(creatorSales,'sol'),
    initialBuySol:t.creatorInitialBuySol??null,absorbed:creatorAbsorbed,postSaleBuyers:new Set(postCreatorSell.map(x=>x.wallet).filter(Boolean)).size},
-  early:{wallets:earlyWallets.size,buySol:earlyVol,shareOfObservedEarlyBuySol:earlyAllVol>0?earlyVol/earlyAllVol:null,linkedOwnerConfirmed:false},
+  early:{wallets:earlyWallets.size,buySol:earlyVol,shareOfObservedEarlyBuySol:earlyAllVol>0?earlyVol/earlyAllVol:null,linkedOwnerConfirmed:false,coverage:'partial'},
   dropPct:drop,flow:{'5s':m5,'15s':m15,'30s':m30}};
 }
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
