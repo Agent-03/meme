@@ -8,7 +8,7 @@ import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
 import {canAutoRemoveEntry} from './entry-lifecycle.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
-import {replayMint} from './replay.mjs';
+import {replayMint,streamJournal} from './replay.mjs';
 import {buildStrategyLab} from './strategy-lab.mjs';
 import {listTradeHistory,tradeHistoryCsv} from './trade-history.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
@@ -20,6 +20,7 @@ import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSel
 import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,assessV21EarlyScout,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
 import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account.mjs';
 import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
+import {MarketObservationLedger,applyHistoricalMarketEvent} from './market-observations.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -55,6 +56,65 @@ const journal=journalEnabled?new EventJournal({
 }):null;
 let shuttingDown=false;
 function record(event){if(journal&&!shuttingDown)journal.append(event)}
+// Phase A research evidence is entirely independent of all strategy ledgers.
+const marketObservationFile='.data/market-observations.json';
+let marketObservations=new MarketObservationLedger();
+let marketObservationCheckpoint=null,marketObservationRestoreWarning=null;
+if(!demo)try{
+ const checkpoint=JSON.parse(readFileSync(marketObservationFile,'utf8'));
+ marketObservations=MarketObservationLedger.restore(checkpoint);
+ marketObservationCheckpoint=checkpoint;
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  marketObservationRestoreWarning='Market observation checkpoint unavailable: '+
+   String(error?.message||error).slice(0,120);
+  marketObservations.missingJournalTail=true;
+ }
+}
+function recordMarketEvents(events){for(const event of events)record(event)}
+function saveMarketObservations(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const cursor=journal?{runId:journal.runId,seq:journal.sequence}:null;
+  const data=marketObservations.serialize({savedAt:Date.now(),journalCursor:cursor});
+  const temp=marketObservationFile+'.tmp';
+  writeFileSync(temp,JSON.stringify(data));renameSync(temp,marketObservationFile);
+ }catch(error){
+  marketObservationRestoreWarning='Market observation checkpoint save failed: '+
+   String(error?.message||error).slice(0,120);
+  marketObservations.missingJournalTail=true;
+ }
+}
+async function recoverMarketObservationTail(){
+ if(!marketObservationCheckpoint||demo)return;
+ const checkpoint=marketObservationCheckpoint;
+ if(!Number.isFinite(checkpoint.savedAt)||!checkpoint.journalCursor?.runId||
+  !Number.isSafeInteger(checkpoint.journalCursor?.seq)){
+  marketObservations.missingJournalTail=true;return;
+ }
+ let seen=0;
+ try{
+  for await(const event of streamJournal({
+   directory:journal?.directory||'.data/journal',
+   fromAt:Math.max(0,checkpoint.savedAt-1000)})){
+   if(event.runId===checkpoint.journalCursor.runId&&
+    event.seq<=checkpoint.journalCursor.seq)continue;
+   if(event.runId!==checkpoint.journalCursor.runId&&
+    event.at<checkpoint.savedAt)continue;
+   if(!['launch','trade','subscription_requested','subscription_confirmed',
+    'subscription_closed','subscription_timeout','coverage_gap',
+    'feed_health_transition'].includes(event.type))continue;
+   if(++seen>100000){marketObservations.missingJournalTail=true;break}
+   applyHistoricalMarketEvent(marketObservations,event);
+  }
+  marketObservations.recoveredTailEvents=seen;
+ }catch(error){
+  marketObservations.missingJournalTail=true;
+  marketObservationRestoreWarning='Market observation tail replay failed: '+
+   String(error?.message||error).slice(0,120);
+ }
+}
 function journalState(){return journal?journal.status():{
  enabled:false,storage:null,queued:0,inflight:0,buffered:0,written:0,dropped:0,
  writeFailures:0,healthy:false,fullyFlushed:false,hasKnownGaps:false,
@@ -1686,6 +1746,9 @@ async function refreshSolPrice(){
  }catch{if(solUsdTime&&Date.now()-solUsdTime>300000){solUsd=null;solUsdSource='unavailable'}}
  emit();
 }
+// Recover journal tail after checkpoint (no account, position or signal replay).
+await recoverMarketObservationTail();
+marketObservations.markRestart(Date.now());
 restoreSnapshot();
 // Reconcile ALL three independently persisted strategy ledgers. An interrupted
 // pending entry is cancelled; an OPEN paper position remains OPEN but is marked
@@ -1801,7 +1864,8 @@ if(!demo){
  }
  if(restored){saveEntries();saveSnapshot()}
 }
-if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
+if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.();
+ setInterval(saveMarketObservations,5000).unref?.()}
 else{
  solUsd=150;solUsdTime=Date.now();solUsdSource='synthetic demo';
  const names=[['Nothing Ever Happens','NEVER'],['Cat In A Suit','CAT'],['Moon Frog','FROG'],['Neon Trader','NEON']];
@@ -1827,7 +1891,10 @@ else{
   emit();
  },270).unref?.();
 }
-setInterval(()=>{observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();emit()},1000).unref?.();
+setInterval(()=>{
+ observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();
+ recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
+},1000).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
