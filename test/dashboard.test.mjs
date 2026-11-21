@@ -136,7 +136,7 @@ test('unverified execution evidence is conspicuously distinguished from realized
  assert.ok(html.includes('Observed FDV ≠ executable price'));
  assert.ok(js.includes('Observed FDV paper proxy only'));
  assert.ok(js.includes('REALIZED'));
- assert.ok(js.includes('NO ENTRY'));
+ assert.ok(js.includes('NO SELECTIVE SIGNAL YET'));
  assert.ok(js.includes('No positions yet'));
  assert.ok(js.includes("new URLSearchParams({"));
  assert.ok(html.includes('id="focusExport"'));
