@@ -261,8 +261,31 @@ export function summarizeFirstAlert(firstAlerts,paperPositions,enabled=true){
  const paired=closed.filter(p=>paperPositions.get(p.mint)?.status==='CLOSED');
  const sum=a=>round(a.reduce((total,p)=>total+(p.realizedProxyPnlUsd||0),0));
  const pairedPaper=sum(paired.map(p=>paperPositions.get(p.mint)));
+ const sniper=all.filter(p=>p.sniperMode==='FIRST_ALERT_SNIPER_V1');
+ const sniperFilled=sniper.filter(p=>good(p.entryFdvUsd));
+ const sniperClosed=sniper.filter(p=>p.status==='CLOSED');
+ const avg=values=>values.length?round(values.reduce((n,x)=>n+x,0)/values.length):null;
+ const entryLags=sniperFilled.map(p=>p.entryLagMs).filter(valid);
+ const exitLags=sniperClosed.flatMap(p=>(p.exits||[]).map(e=>e.waitMs)).filter(valid);
  return {
   enabled,strategy:'FIRST_ALERT_ANY_SELL',
+  sniper:{
+   mode:'FIRST_ALERT_SNIPER_V1',signalCount:sniper.length,
+   filled:sniperFilled.length,closed:sniperClosed.length,
+   cancelledCap:sniper.filter(p=>
+    p.reason==='SNIPER_NEXT_TRADE_OUTSIDE_4000_6900').length,
+   cancelledTimeout:sniper.filter(p=>
+    p.reason==='NO_NEXT_OBSERVED_TRADE_WITHIN_ENTRY_WINDOW').length,
+   maxObservedEntryFdvUsd:sniperFilled.length?
+    Math.max(...sniperFilled.map(p=>p.entryFdvUsd)):null,
+   meanSignalToEntryMs:avg(entryLags),
+   meanExitIntentToNextTradeMs:avg(exitLags),
+   observedProfitTargetExits:sniperClosed.filter(p=>
+    p.lastExitReason==='SNIPER_FAST_PROFIT_TARGET').length,
+   observedTimeTriggeredExits:sniperClosed.filter(p=>
+    p.lastExitReason==='SNIPER_MAX_HOLD').length,
+   note:'These are receipt-time paper observation latencies, not swap execution or network latency measurements.'
+  },
   total:all.length,pending:all.filter(p=>p.status==='PENDING_ENTRY').length,
   open:all.filter(p=>p.status==='OPEN').length,closed:closed.length,
   cancelled:all.filter(p=>p.status==='CANCELLED').length,
