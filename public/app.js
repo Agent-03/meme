@@ -216,9 +216,9 @@ function updateCard(ref,t,lane){
  }else if(diagnostic){
   const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
   const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
-  const noChase=diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
-   diag.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
-    diag.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
+  const noChase=diagnostic.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
+   diagnostic.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
+    diagnostic.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
   ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · '+
    (noChase?'ABOVE ENTRY BAND / NO CHASE · ':'')+
    'STANDARD '+normal.replaceAll('_',' ')+
@@ -526,7 +526,9 @@ function render(){
  updateNumber($('launches'),num(state.launches??0,0));
  updateNumber($('tracked'),num(state.subscriptions??0,0));
  const tokens=state.tokens||[];
- const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
+ // A confirmed provider stream remains visible regardless of the token's screening stage.
+ // Also show in-flight subscribe requests so the lane does not falsely appear empty.
+ const active=tokens.filter(t=>t.tracking||t.subscriptionStatus==='requested');
  const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
  updateNumber($('entryCount'),num(entries.length,0));
@@ -565,6 +567,12 @@ function render(){
  $('subscriptionTabCount').textContent=num(live.length,0);
  $('entryTabCount').textContent=num(entry.length,0);
  $('laneGrid').dataset.activeLane=activeLane;
+ $('subscriptionEmpty').textContent=!state.authed&&state.mode!=='DEMO'?
+  'Trade authentication inactive — check PumpDev API key. Launches remain visible but subscriptions cannot start.':
+  !state.connected?'Provider disconnected — subscriptions will appear after reconnection.':
+  capacity.pendingRequests>0?'Subscription requests pending provider acknowledgement.':
+  state.subscriptions>0?'Confirmed subscriptions are not in the current token snapshot; inspect server logs.':
+  'No active trade subscriptions. New eligible launches will appear here when capacity is available.';
  drawLane('launch','launchList','launchEmpty',launches);
  drawLane('subscription','subscriptionList','subscriptionEmpty',live);
  drawLane('entry','entryList','entryEmpty',entry);
