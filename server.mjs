@@ -250,7 +250,8 @@ function normalizeMetadataToken(x){
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
-  checkpointDone:[],intelligence:null,paperSeq:Math.max(
+  checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
+  paperSeq:Math.max(
    paperPositions.get(x.mint)?.entrySequence||0,
    paperPositions.get(x.mint)?.signalSequence||0,
    paperPositions.get(x.mint)?.lastExitSequence||0),
@@ -421,6 +422,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
  if(!position)return false;
  if(events.length){
   paperPositions.set(t.mint,position);
+  t.paperStatus=position.status;
   for(const event of events)record(event);
   // The first actual simulated fill promotes a verified early runner into the
   // durable Entries watchlist. The paper trade can close; the Entry remains pinned.
@@ -763,6 +765,7 @@ function state(){
  const allPinned=[...items.values()].filter(isPinned);
  const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
  const retries=allPinned.filter(t=>t.retryAfter>now);
+ const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
  const capacityInfo={
   slots:maxSubscriptions,discoveryReserveConfigured:discoveryReserve,
   discoveryReserveActive:plan.reservedForFreshLaunches,
@@ -773,7 +776,10 @@ function state(){
   pinnedSelected:allPinned.filter(t=>desired.has(t.mint)).length,
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
-  warning:pinnedWaiting.length?
+  unmonitoredOpenPaper:uncoveredPaper.length,
+  warning:uncoveredPaper.length?uncoveredPaper.length+
+   ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':
+   pinnedWaiting.length?
    pinnedWaiting.length+' pinned Entries cannot receive uninterrupted monitoring at current subscription capacity. Increase MAX_TRACKED_TOKENS or dismiss Entries.':
    null
  };
