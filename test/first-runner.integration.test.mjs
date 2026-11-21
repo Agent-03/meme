@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -84,5 +84,68 @@ test('confirmed runner signal triggers earlier independent paper entry without a
    child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));
   }
   await rm(cwd,{recursive:true,force:true});
+ }
+});
+
+test('first-runner-only open state restores without inventing Entries pin or retroactive First Alert', {timeout:16000},async()=>{
+ const cwd=await mkdtemp(join(tmpdir(),'meme-first-runner-restart-'));
+ const paused=fileURLToPath(new URL('./mock-paused-provider.mjs',import.meta.url));
+ await mkdir(join(cwd,'.data'),{recursive:true});
+ const historical={
+  mint:MINT,strategy:'FIRST_RUNNER_SIGNAL',status:'OPEN',alertAt:100000,
+  alertSequence:4,runnerSignalAt:100000,alertFdvUsd:6500,
+  openedAt:100150,entrySequence:5,entryFdvUsd:6600,stakeUsd:100,
+  units:.015,remainingFraction:1,realizedProxyPnlUsd:0,exits:[],
+  pendingExit:{reason:'FIRST_OBSERVED_SELL',triggerAt:100300,
+   triggerSequence:7,triggerFdvUsd:6800},
+  ruleSnapshot:{enabled:true,stakeUsd:100,quoteMaxAgeMs:90000,
+   maxEntryWaitMs:10000,exitSlippageBps:100,feeBpsPerSide:30}
+ };
+ await writeFile(join(cwd,'.data/first-runner-positions.json'),
+  JSON.stringify({version:1,positions:[historical]}));
+ const child=spawn(process.execPath,['--import',paused,server],{
+  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+   SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
+   FIRST_RUNNER_ENABLED:'1'},
+  stdio:['ignore','pipe','pipe']
+ });
+ try{
+  let output='',err='';
+  const url=await new Promise((resolve,reject)=>{
+   let done=false;const timer=setTimeout(()=>finish(Error('timeout '+err)),9000);
+   function finish(e,value){if(done)return;done=true;clearTimeout(timer);
+    e?reject(e):resolve(value)}
+   child.stdout.on('data',b=>{
+    output+=String(b);const m=output.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+    if(m)finish(null,'http://127.0.0.1:'+m[1])
+   });
+   child.stderr.on('data',b=>err+=String(b));
+   child.once('exit',c=>finish(Error('exit '+c+' '+err)));
+  });
+  let state,token;
+  for(let i=0;i<30;i++){
+   state=await(await fetch(url+'/api/state')).json();
+   token=state.tokens.find(t=>t.mint===MINT);
+   if(token?.firstRunner?.status==='OPEN')break;
+   await wait(100);
+  }
+  assert.ok(token);
+  assert.equal(token.firstRunner.status,'OPEN');
+  assert.equal(token.firstRunner.pendingExit.triggerSequence,7);
+  assert.equal(token.firstRunner.monitoring.status,'INTERRUPTED');
+  assert.equal(token.entryPinnedAt,null);
+  assert.equal(token.firstAlert,null);
+  assert.equal(state.pipeline.entries,0);
+  assert.ok(state.firstRunner.open===1);
+  const persisted=JSON.parse(await readFile(
+   join(cwd,'.data/first-runner-positions.json'),'utf8'));
+  assert.equal(persisted.positions[0].status,'OPEN');
+  assert.equal(persisted.positions[0].pendingExit.coverageGapAfterTrigger,true);
+  assert.equal(persisted.positions[0].exits.length,0);
+ }finally{
+  if(child.exitCode===null){
+   child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))
+  }
+  await rm(cwd,{force:true,recursive:true});
  }
 });
