@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {stepRunnerHold,advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,
  DEFAULT_RUNNER_HOLD_RULES} from '../runner-hold.mjs';
 import {stepFirstAlert,DEFAULT_FIRST_ALERT_RULES} from '../first-alert.mjs';
+import {positionSequenceFloor} from '../position-lifecycle.mjs';
 const T=100000, mint='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const tick=(seq,fdv,side='buy',sol=.0004,ms=seq*100,metrics={})=>({
  mint,now:T+ms,seq,isNewTrade:true,tracking:true,fdvUsd:fdv,
@@ -156,4 +157,12 @@ test('separate journal event ids and duplicate observations do not create duplic
  assert.equal(step.events.filter(e=>e.action==='EXIT').length,1);
  step=advanceRunnerHoldLedger(map,alert,tick(4,5600));
  assert.equal(step.events.length,0);
+});
+
+test('restart sequence floor includes the last Runner Hold observation to avoid duplicate tick reuse',()=>{
+ const {hold}=opened();
+ hold.lastObservedSequence=37;
+ assert.equal(positionSequenceFloor(hold),37);
+ hold.pendingExit={reason:'TRAILING_STOP',triggerSequence:41,triggerAt:12345};
+ assert.equal(positionSequenceFloor(hold),41);
 });
