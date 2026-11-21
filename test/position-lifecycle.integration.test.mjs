@@ -61,7 +61,7 @@ async function stop(child){
   if(child.exitCode===null){child.kill('SIGKILL');await exited}
  }
 }
-async function fixture({paper='OPEN',shadow='OPEN',first='OPEN',dismissed=false}={}){
+async function fixture({paper='OPEN',shadow='OPEN',first='OPEN',hold=null,dismissed=false}={}){
  const cwd=await mkdtemp(join(tmpdir(),'meme-lifecycle-'));
  await mkdir(join(cwd,'.data'),{recursive:true});
  await writeFile(join(cwd,'.data/paper-positions.json'),JSON.stringify({
@@ -70,6 +70,8 @@ async function fixture({paper='OPEN',shadow='OPEN',first='OPEN',dismissed=false}
   version:1,positions:[position('shadow',shadow)]}));
  await writeFile(join(cwd,'.data/first-alert-positions.json'),JSON.stringify({
   version:1,positions:[position('first',first)]}));
+ if(hold)await writeFile(join(cwd,'.data/runner-hold-positions.json'),JSON.stringify({
+  version:1,positions:[position('runner',hold)]}));
  await writeFile(join(cwd,'.data/entries.json'),JSON.stringify({
   version:1,pins:[{mint:MINT,pinnedAt:99000,name:'Test',
    symbol:'TEST',firstSignal:{at:99000,setupType:'EARLY_ACCUMULATION',capUsd:6500}}],
@@ -77,16 +79,16 @@ async function fixture({paper='OPEN',shadow='OPEN',first='OPEN',dismissed=false}
  return cwd;
 }
 const get=async(url)=>await(await fetch(url+'/api/state')).json();
-test('restart preserves all 3 OPEN positions and exit intent, then dismissal resolves them once',
+test('restart preserves all 4 OPEN positions and exit intents, then dismissal resolves them once',
  {timeout:25000},async()=>{
- const cwd=await fixture();let process=null;
+ const cwd=await fixture({hold:'OPEN'});let process=null;
  try{
   process=await start(cwd);
   let result=null;
   for(let i=0;i<30;i++){
    const s=await get(process.url);
    const token=s.tokens.find(t=>t.mint===MINT);
-   if(token?.tracking&&token.firstAlert&&token.paper&&token.shadow){
+   if(token?.tracking&&token.firstAlert&&token.paper&&token.shadow&&token.runnerHold){
     result={token,state:s};break
    }
    await pause(80);
@@ -96,6 +98,9 @@ test('restart preserves all 3 OPEN positions and exit intent, then dismissal res
   assert.equal(token.paper.status,'OPEN');
   assert.equal(token.shadow.status,'OPEN');
   assert.equal(token.firstAlert.status,'OPEN');
+  assert.equal(token.runnerHold.status,'OPEN');
+  assert.equal(token.runnerHold.pendingExit.triggerSequence,15);
+  assert.equal(token.runnerHold.monitoring.status,'INTERRUPTED');
   assert.equal(token.firstAlert.pendingExit.triggerSequence,15);
   assert.equal(token.paper.pendingExit.triggerSequence,15);
   assert.equal(token.paper.monitoring.status,'INTERRUPTED',
@@ -115,6 +120,8 @@ test('restart preserves all 3 OPEN positions and exit intent, then dismissal res
   assert.ok(token,'Open position must survive restart even without original observations');
   assert.equal(token.firstAlert.status,'OPEN');
   assert.equal(token.firstAlert.pendingExit.triggerSequence,15);
+  assert.equal(token.runnerHold.pendingExit.triggerSequence,15);
+  assert.equal(token.runnerHold.realizedProxyPnlUsd,0);
   assert.equal(token.firstAlert.realizedProxyPnlUsd,0);
   assert.equal(token.paper.entryFdvUsd,6500);
   const response=await fetch(process.url+'/api/entries/dismiss',{
@@ -125,18 +132,20 @@ test('restart preserves all 3 OPEN positions and exit intent, then dismissal res
   assert.equal(response.status,200);
   const data=await response.json();
   assert.deepEqual(data.affectedStrategies.sort(),
-   ['first_alert_trade','paper_trade','shadow_trade'].sort());
+   ['first_alert_trade','paper_trade','shadow_trade','runner_hold_trade'].sort());
   s=await get(process.url);
   token=s.tokens.find(t=>t.mint===MINT);
   assert.equal(token.paper.status,'UNRESOLVED');
   assert.equal(token.shadow.status,'UNRESOLVED');
   assert.equal(token.firstAlert.status,'UNRESOLVED');
+  assert.equal(token.runnerHold.status,'UNRESOLVED');
+  assert.equal(token.runnerHold.monitoring.status,'ENDED_UNRESOLVED');
   assert.equal(token.firstAlert.monitoring.status,'ENDED_UNRESOLVED');
   assert.equal(token.firstAlert.pendingExit.triggerSequence,15);
   assert.equal(token.firstAlert.exits.length,0);
   assert.equal(token.firstAlert.realizedProxyPnlUsd,0);
   assert.equal(token.paper.exits.length,0);
-  for(const file of ['paper-positions','shadow-positions','first-alert-positions']){
+  for(const file of ['paper-positions','shadow-positions','first-alert-positions','runner-hold-positions']){
    const saved=await snapshot(join(cwd,'.data',file+'.json'));
    assert.equal(saved.positions[0].status,'UNRESOLVED',file);
    assert.equal(saved.positions[0].remainingFraction,1,file);
@@ -163,7 +172,7 @@ test('restart preserves all 3 OPEN positions and exit intent, then dismissal res
   const contents=(await Promise.all(names.filter(n=>n.endsWith('.ndjson'))
    .map(n=>readFile(join(cwd,'.data/journal',n),'utf8')))).join('');
   const events=contents.split('\n').filter(Boolean).map(JSON.parse);
-  for(const type of ['paper_trade','shadow_trade','first_alert_trade'])
+  for(const type of ['paper_trade','shadow_trade','first_alert_trade','runner_hold_trade'])
    assert.equal(events.filter(e=>e.type===type&&e.action==='UNRESOLVED').length,1,type);
   assert.equal(events.filter(e=>e.action==='EXIT').length,0);
  }finally{

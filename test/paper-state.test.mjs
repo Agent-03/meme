@@ -66,6 +66,6 @@ test('source integration preserves paper state between silent events and passes 
  assert.match(server,/if\(changed\)\{\s*t\.paperStatus=position\.status;/);
  assert.match(server,/if\(!events\.length\)queuePaperSave\(\)/);
  assert.match(server,/const candidateCap=isNewTrade\?tradeCapSol:t\.capSol/);
- assert.match(server,/assess\(t,now,true,trade\.side,trade\.capSol,executionEvidence\)/);
+ assert.match(server,/assess\(t,now,true,trade\.side,trade\.capSol,executionEvidence,trade\.sol\)/);
  assert.match(server,/captureExecutionEvidence\(e,trade,solUsd,now\)/);
 });

@@ -60,6 +60,10 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const firstAlertOpen=firstAlertEvents.find(e=>e.action==='OPEN')||null;
  const firstAlertExits=firstAlertEvents.filter(e=>e.action==='EXIT'&&e.exit);
  const firstAlertLast=firstAlertEvents.at(-1)||null;
+ const runnerHoldEvents=unique.filter(e=>e.type==='runner_hold_trade'&&e.strategy==='RUNNER_HOLD');
+ const runnerHoldOpen=runnerHoldEvents.find(e=>e.action==='OPEN')||null;
+ const runnerHoldExits=runnerHoldEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const runnerHoldLast=runnerHoldEvents.at(-1)||null;
  const shadowEvents=unique.filter(e=>e.type==='shadow_trade'&&e.shadowOnly===true);
  const shadowOpen=shadowEvents.find(e=>e.action==='OPEN')||null;
  const shadowExits=shadowEvents.filter(e=>e.action==='EXIT'&&e.exit);
@@ -233,6 +237,32 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     entryFdvUsd:e.entryFdvUsd??null,alertFdvUsd:e.alertFdvUsd??null,
     realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
    caveat:'Independent first-alert counterfactual. Entry uses next observed trade after first watchlist alert; first sell or FDV below entry queues an exit for the next observed trade. All values are research-only, not executable quotes.'
+  },
+  runnerHoldSimulation:{
+   available:runnerHoldEvents.length>0,paperOnly:true,shadowOnly:true,
+   strategy:'RUNNER_HOLD',status:runnerHoldLast?.status??'NO_RECORDED_RUNNER_HOLD',
+   openedAt:runnerHoldOpen?.at??null,
+   entryObservedFdvUsd:runnerHoldOpen?.entryFdvUsd??null,
+   closedAt:runnerHoldExits.findLast(e=>e.status==='CLOSED')?.at??null,
+   exits:runnerHoldExits.map(e=>({...e.exit})),
+   execution:recordedExecution(runnerHoldOpen,runnerHoldExits,runnerHoldLast),
+   realizedProxyPnlUsd:runnerHoldLast?.realizedProxyPnlUsd??null,
+   pairedWithFirstAlert:runnerHoldLast?.status==='CLOSED'&&
+    firstAlertLast?.status==='CLOSED'&&
+    runnerHoldOpen?.entrySequence===firstAlertOpen?.observedSequence&&
+    runnerHoldOpen?.entryFdvUsd===firstAlertOpen?.entryFdvUsd,
+   pairedPnlDifferenceUsd:
+    runnerHoldLast?.status==='CLOSED'&&firstAlertLast?.status==='CLOSED'&&
+    Number.isFinite(runnerHoldLast?.realizedProxyPnlUsd)&&
+    Number.isFinite(firstAlertLast?.realizedProxyPnlUsd)&&
+    runnerHoldOpen?.entrySequence===firstAlertOpen?.observedSequence?
+    runnerHoldLast.realizedProxyPnlUsd-firstAlertLast.realizedProxyPnlUsd:null,
+   events:runnerHoldEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    reason:e.reason??e.exit?.reason??null,
+    entryFdvUsd:e.entryFdvUsd??null,
+    realizedProxyPnlUsd:e.realizedProxyPnlUsd??null,
+    observedSequence:e.observedSequence??null})),
+   caveat:'Shares exact first-alert entry observation; independent hold/exit. Requires later trade to fill, no unobserved market path or executable quote.'
   },
   noPaperEntryAudit:{
    hasPinnedEntry:!!pinned,

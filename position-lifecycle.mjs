@@ -8,7 +8,7 @@ export function positionSequenceFloor(...positions){
  let floor=0;
  for(const p of positions)if(p){
   floor=Math.max(floor,
-   ...['alertSequence','entrySequence','signalSequence','lastExitSequence']
+   ...['alertSequence','entrySequence','signalSequence','lastExitSequence','lastObservedSequence']
     .map(k=>floorValue(p[k])),
    floorValue(p.pendingExit?.triggerSequence),
    ...(p.exits||[]).map(e=>floorValue(e.observedSequence)));
@@ -31,8 +31,8 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
    interruptions:(result.coverage?.interruptions||0)+1};
   if(result.pendingExit)result.pendingExit.coverageGapAfterTrigger=true;
  }
- const type=strategy==='shadow_trade'?'shadow_trade':
-  strategy==='first_alert_trade'?'first_alert_trade':'paper_trade';
+ const type=['shadow_trade','first_alert_trade','runner_hold_trade'].includes(strategy)?
+  strategy:'paper_trade';
  const action=pending?'CANCEL':'UNRESOLVED';
  const event={type,at,mint:p.mint,action,status:result.status,reason:result.reason,
   paperOnly:true,entryFdvUsd:p.entryFdvUsd??null,
@@ -41,7 +41,9 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
   pendingExit:result.pendingExit??null,
   ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{}),
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',
-   shadowOnly:true,alertAt:p.alertAt??null}:{})};
+   shadowOnly:true,alertAt:p.alertAt??null}:{}),
+  ...(type==='runner_hold_trade'?{strategy:'RUNNER_HOLD',shadowOnly:true,
+   alertAt:p.alertAt??null}:{})};
  return {position:result,changed:true,event};
 }
 export function interruptPositionCoverage(p,{at,reason}={}){
@@ -70,7 +72,7 @@ export function reconcilePendingRestart(p,{at,reason,strategy='paper_trade'}={})
  if(!finite(at)||!reason)throw Error('Pending restart cancellation requires timestamp and cause');
  const result=structuredClone(p);
  result.status='CANCELLED';result.closedAt=at;result.reason=reason;
- const type=['first_alert_trade','shadow_trade'].includes(strategy)?strategy:'paper_trade';
+ const type=['first_alert_trade','shadow_trade','runner_hold_trade'].includes(strategy)?strategy:'paper_trade';
  return {position:result,changed:true,event:{
   type,mint:p.mint,at,action:'CANCEL',status:'CANCELLED',reason,
   paperOnly:true,entryFdvUsd:null,realizedProxyPnlUsd:0,remainingFraction:0,

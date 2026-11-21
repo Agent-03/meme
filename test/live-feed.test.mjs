@@ -57,6 +57,11 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
     token.paper.execution.modeledRealizedPnlUsd);
   assert.equal(state.paper.executionQuality.modeledClosed,1);
   assert.equal(state.firstAlert.enabled,true);
+  assert.equal(state.runnerHold.enabled,true);
+  assert.ok(token.runnerHold,'Runner Hold should copy the newly observed First Alert entry');
+  assert.equal(token.runnerHold.entrySequence,token.firstAlert.entrySequence);
+  assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
+  assert.deepEqual(token.runnerHold.entryExecution,token.firstAlert.execution.entry);
   assert.ok(token.firstAlert,'A first watchlist alert must create an independent first-alert strategy');
   assert.equal(token.firstAlert.execution.entry.status,'MODEL_ONLY');
   assert.equal(token.firstAlert.execution.entry.source,'SAME_TRADE_CANONICAL_POOL_RESERVES');
@@ -97,6 +102,9 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.equal(firstAlertSaved.alertFdvUsd,token.firstAlert.alertFdvUsd);
   assert.ok(firstAlertSaved.status==='OPEN'||firstAlertSaved.status==='CLOSED');
   assert.ok(state.firstAlert.total>=1);
+  const runnerSaved=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
+  assert.equal(runnerSaved.positions.find(p=>p.mint===MINT).entryFdvUsd,firstAlertSaved.entryFdvUsd);
+  assert.ok(state.runnerHold.total>=1);
   assert.ok(saved.bestObservedFdvUsd>=75);
   await new Promise(r=>setTimeout(r,350));
   const response=await fetch(url+'/api/replay?mint='+MINT);
@@ -109,6 +117,8 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.equal(replay.paperSimulation.execution.modeledRealizedPnlUsd,
    token.paper.execution.modeledRealizedPnlUsd);
   assert.equal(replay.firstAlertSimulation.execution.entry.status,'MODEL_ONLY');
+  assert.equal(replay.runnerHoldSimulation.available,true);
+  assert.equal(replay.runnerHoldSimulation.entryObservedFdvUsd,replay.firstAlertSimulation.entryObservedFdvUsd);
   assert.equal(replay.paperSimulation.exits[0].reason,token.paper.lastExitReason);
  }finally{
   if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))}

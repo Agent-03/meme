@@ -11,6 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
@@ -121,6 +122,28 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
+const runnerHoldRules={...DEFAULT_RUNNER_HOLD_RULES,
+ enabled:process.env.RUNNER_HOLD_ENABLED!=='0'&&firstAlertRules.enabled,
+ hardStopPct:Number(process.env.RUNNER_HOLD_HARD_STOP_PCT??0.12),
+ trailArmGainPct:Number(process.env.RUNNER_HOLD_TRAIL_ARM_GAIN_PCT??0.20),
+ trailingStopPct:Number(process.env.RUNNER_HOLD_TRAILING_STOP_PCT??0.15),
+ significantSellSol:Number(process.env.RUNNER_HOLD_SIGNIFICANT_SELL_SOL??0.4),
+ flowSellSol3s:Number(process.env.RUNNER_HOLD_FLOW_SELL_SOL_3S??0.8),
+ flowSellDominance:Number(process.env.RUNNER_HOLD_FLOW_SELL_DOMINANCE??1.5),
+ softTimeMs:Number(process.env.RUNNER_HOLD_SOFT_TIME_MS??45000),
+ softTimeMinGainPct:Number(process.env.RUNNER_HOLD_SOFT_TIME_MIN_GAIN_PCT??0.08),
+ absoluteMaxHoldMs:Number(process.env.RUNNER_HOLD_ABSOLUTE_MAX_HOLD_MS??90000),
+ quoteMaxAgeMs:firstAlertRules.quoteMaxAgeMs,
+ exitSlippageBps:firstAlertRules.exitSlippageBps,
+ feeBpsPerSide:firstAlertRules.feeBpsPerSide
+};
+if(Object.entries(runnerHoldRules).some(([key,value])=>
+ key!=='enabled'&&(!Number.isFinite(value)||value<0))||
+ runnerHoldRules.hardStopPct>=1||runnerHoldRules.trailingStopPct>=1||
+ runnerHoldRules.flowSellDominance<1||
+ runnerHoldRules.absoluteMaxHoldMs<runnerHoldRules.softTimeMs||
+ runnerHoldRules.significantSellSol<=0||runnerHoldRules.flowSellSol3s<=0)
+ throw Error('Invalid Runner Hold settings');
 const shadowRules={...paperRules,
  shadowEarlyExitFromMs:Number(process.env.PAPER_SHADOW_EARLIEST_MS??10000),
  shadowEarlyExitUntilMs:Number(process.env.PAPER_SHADOW_LATEST_MS??25000),
@@ -202,6 +225,31 @@ function saveFirstAlertPositions(){
   renameSync(temp,firstAlertPath);
  }catch(error){notice='First-alert position persistence error: '+String(error?.message||error).slice(0,120)}
 }
+// Runner Hold never backfills previously observed First Alert entries.
+const runnerHoldPath='.data/runner-hold-positions.json',runnerHoldPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(runnerHoldPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    runnerHoldPositions.set(p.mint,p);
+}catch{}
+let runnerHoldSaveTimer=null;
+function queueRunnerHoldSave(){
+ if(demo||runnerHoldSaveTimer)return;
+ runnerHoldSaveTimer=setTimeout(()=>{runnerHoldSaveTimer=null;saveRunnerHoldPositions()},300);
+ runnerHoldSaveTimer.unref?.();
+}
+function saveRunnerHoldPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=runnerHoldPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...runnerHoldPositions.values()]}));
+  renameSync(temp,runnerHoldPath);
+ }catch(error){notice='Runner Hold persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let shadowSaveTimer=null;
 function queueShadowSave(){
  if(demo||shadowSaveTimer)return;
@@ -282,7 +330,8 @@ function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.m
 const ledgers=()=>[
  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
  {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
- {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'}
+ {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
+ {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'}
 ];
 function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
  let altered=0;
@@ -389,7 +438,7 @@ function observeFeedState(now=Date.now()){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveRunnerHoldPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -438,9 +487,11 @@ function normalizeMetadataToken(x){
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
+  runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
-   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),shadowPositions.get(x.mint)),
+   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),
+   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
   lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
@@ -482,7 +533,7 @@ function saveSnapshot(){
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
   const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus));
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN');
   const essentialMints=new Set(essential.map(t=>t.mint));
   const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
@@ -547,13 +598,14 @@ function restoreSnapshot(){
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
     positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
-     shadowPositions.get(t.mint)));
+     shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
+   t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
@@ -735,7 +787,38 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  }
  return changed||events.length>0;
 }
-function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
+function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
+ if(!runnerHoldRules.enabled)return false;
+ const firstAlert=firstAlertPositions.get(t.mint)||null;
+ const prior=runnerHoldPositions.get(t.mint)||null;
+ if(!prior&&!(isNewTrade&&firstAlert?.status==='OPEN'&&
+  firstAlert.entrySequence===(t.paperSeq??0)&&firstAlert.openedAt===now))return false;
+ const cap=isNewTrade?tradeCapSol:t.capSol;
+ const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
+ const current={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
+  tradeSol:isNewTrade?tradeSol:null,
+  metrics:t.intelligence?.metrics??null,
+  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null
+ };
+ const {position,events,changed}=advanceRunnerHoldLedger(
+  runnerHoldPositions,firstAlert,current,prior?.ruleSnapshot||runnerHoldRules,{
+   openedFirstAlertOnThisTick:!prior&&isNewTrade&&firstAlert?.status==='OPEN'&&
+    firstAlert.entrySequence===current.seq&&firstAlert.openedAt===now
+  });
+ if(!position)return false;
+ if(changed){
+  t.runnerHoldStatus=position.status;
+  if(!events.length)queueRunnerHoldSave();
+ }
+ if(events.length){
+  for(const e of events)record(e);
+  saveRunnerHoldPositions();emit();
+ }
+ return changed||events.length>0;
+}
+function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
@@ -778,7 +861,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
   Number.isFinite(t.firstSignal.at);
  const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
- return oldStage!==t.stage||paperChange||firstAlertChange;
+ const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
+ return oldStage!==t.stage||paperChange||firstAlertChange||runnerHoldChange;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -993,7 +1077,7 @@ function handleMessage(raw){
     }
     t.paperSeq=(t.paperSeq??0)+1;
     const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
-    const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence);
+    const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
@@ -1086,21 +1170,22 @@ if(!demo){
  for(const [mint,p] of new Map([
   ...[...paperPositions].filter(([,p])=>p.status==='OPEN'),
   ...[...shadowPositions].filter(([,p])=>p.status==='OPEN'),
-  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN')
+  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...runnerHoldPositions].filter(([,p])=>p.status==='OPEN')
  ])){
   if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
   let t=items.get(mint);
   if(!t){
-   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint);
-   const anchor=paper?.openedAt??alert?.alertAt??p.openedAt??Date.now();
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),hold=runnerHoldPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??hold?.openedAt??p.openedAt??Date.now();
    const original=pinnedEntries.get(mint);
    t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
     symbol:original?.symbol||'PAPER',marketCapSol:null});
-   t.launched=paper?.signalAt??alert?.alertAt??anchor;
+   t.launched=paper?.signalAt??alert?.alertAt??hold?.alertAt??anchor;
    t.entryPinnedAt=original?.pinnedAt??anchor;
    t.firstSignal=original?.firstSignal||{
     at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
-    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??null};
+    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??hold?.entryFdvUsd??null};
    t.stage='ENTRY_WATCH';
    pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
     symbol:t.symbol,firstSignal:t.firstSignal});
@@ -1109,8 +1194,9 @@ if(!demo){
   // Snapshot could exist without a persisted pin or with stale token statuses.
   t.paperStatus=paperPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
+  t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
-   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint)));
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),runnerHoldPositions.get(mint)));
   if(!isPinned(t)){
    t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
    t.firstSignal=t.firstSignal??{at:t.entryPinnedAt,
@@ -1145,7 +1231,7 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol,null,x.sol);
   }
   emit();
  },270).unref?.();
@@ -1159,6 +1245,7 @@ function state(){
  const retries=allPinned.filter(t=>t.retryAfter>now);
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
+ const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const capacityInfo={
   slots:maxSubscriptions,discoveryPaused:health.discoveryPaused||health.status==='STALE',
   discoveryPauseReason:health.discoveryPaused||health.status==='STALE'?health.reason:null,
@@ -1174,8 +1261,11 @@ function state(){
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
+  unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   warning:[
    health.status==='STALE'||health.status==='QUOTA_LIMITED'?health.reason:null,
+   uncoveredRunnerHold.length?uncoveredRunnerHold.length+
+    ' OPEN Runner Hold positions lack live trade coverage; stops and exits cannot be observed.':null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
    uncoveredPaper.length?uncoveredPaper.length+
@@ -1215,6 +1305,11 @@ function state(){
    shadow:(()=>{
     const p=shadowPositions.get(t.mint);
     const summary=shadowSummary(p,paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   runnerHold:(()=>{
+    const p=runnerHoldPositions.get(t.mint);
+    const summary=runnerHoldSummary(p);
     return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
    })(),
    firstAlert:(()=>{
@@ -1263,6 +1358,7 @@ function state(){
   feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,

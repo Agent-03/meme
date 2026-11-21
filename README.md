@@ -43,6 +43,40 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update C — independent Runner Hold experiment
+
+Runner Hold is a fourth paper-only strategy that **copies the exact new First
+Alert OPEN observation, stake, units, entry FDV, and entry execution-quality
+evidence**. It neither buys at the alert signal nor creates a second simulated
+order. Historical First Alert entries are not backfilled; only new events
+after deploying this update start Runner Hold.
+
+First Alert is left unchanged as the first-sell baseline. Runner Hold
+ignores a microscopic sell by itself, but creates an immediate exit **intent**
+on a 12% FDV loss from entry, a 15% drawdown after a 20% peak gain, a
+single observed sell of at least 0.4 SOL, or sufficiently dominant three-second
+sell flow (>=0.8 SOL sold at >=1.5x buys). After 45 seconds, a weak
+price/flow condition can close; an absolute 90-second limit always queues exit
+on the next new observation. Hard protection is never delayed by a mandatory
+hold time. In all cases a later distinct observed trade is needed to assign
+a **proxy exit**; no missing-data price, market fill, or actual wallet order
+is invented. If coverage is interrupted, a pending exit stays unresolved
+until further observations; trigger-to-fill gaps are flagged.
+
+The strategy lives in `runner-hold.mjs` and saves to independent
+`.data/runner-hold-positions.json`. It emits `runner_hold_trade`
+journal events, has a dedicated /api/state `runnerHold` aggregate and token
+`runnerHold` section, a fourth dashboard strategy card and a
+`runnerHoldSimulation` replay result. The dashboard reports matched-pair
+P&L delta only for CLOSED trades with the exact same First Alert entry.
+Every entry and exit uses the shared Update A execution-quality model:
+FDV proxy gains are **not** claimed as executable profits.
+
+Default parameters can be changed with `RUNNER_HOLD_*` variables in
+`.env.example`; historical positions retain their original rule snapshot.
+No trading-data reset is required. When exporting audits, include
+`runner-hold-positions.json` alongside the other three ledgers.
+
 ## Update B — durable paper position state and safe monitoring
 
 All three simulators (Primary Paper, Momentum Shadow, First Alert) now use a
