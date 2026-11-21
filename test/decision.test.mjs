@@ -73,3 +73,33 @@ test('rejected tokens do not consume subscription slots',()=>{
  assert.ok(selected.includes('PROMISING'));assert.ok(selected.includes('NEW'));
  assert.ok(!selected.includes('REJECTED'));
 });
+
+
+test('pinned entry retains long-term stage despite weak flow or severe risk and stays first in subscriptions',()=>{
+ const pinned=token({
+  mint:'PINNED',entryPinnedAt:now-90000,entryDismissed:false,
+  stage:'ENTRY_WATCH',tracking:false,capSol:28,peakCapSol:100,
+  startedTrackingAt:now-90000,trades:[
+   trade(now-2400,'sell','A',.4,45),
+   trade(now-1500,'sell','B',.4,33),
+   trade(now-500,'sell','C',.5,28)
+  ]
+ });
+ const result=analyzeToken(pinned,now,150);
+ assert.equal(result.stage,'ENTRY_WATCH');
+ assert.equal(result.qualified,false);
+ assert.match(result.reason,/RISK ALERT/);
+ const selection=chooseSubscriptions([
+  pinned,token({mint:'OTHER',stage:'MONITORING',tracking:true})
+ ],1,150,DEFAULT_RULES,now);
+ assert.deepEqual(selection,['PINNED']);
+});
+test('manual dismissal permanently removes a pinned entry from subscription scheduling',()=>{
+ const dismissed=token({
+  mint:'DISMISSED',entryPinnedAt:now-1000,entryDismissed:true,
+  stage:'EXPIRED',tracking:false
+ });
+ assert.deepEqual(chooseSubscriptions([
+  dismissed,token({mint:'OTHER',stage:'QUEUED',tracking:false})
+ ],1,150,DEFAULT_RULES,now),['OTHER']);
+});
