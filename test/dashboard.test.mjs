@@ -38,7 +38,8 @@ test('dashboard HTML terminates correctly and loads separate frontend assets',()
  assert.ok(html.trimEnd().endsWith('</html>'));
  assert.ok(html.includes('src="/app.js"'));
  assert.ok(html.includes('href="/app.css"'));
- assert.ok(html.includes('id="tokenList"'));
+ for(const id of ['launchList','subscriptionList','entryList','detail'])assert.ok(html.includes('id="'+id+'"'));
+ assert.ok(html.includes('NO ORDERS'));
  assert.ok(!html.includes("'+esc("));
 });
 
