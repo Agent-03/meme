@@ -309,3 +309,29 @@ footer{padding:13px 2px;opacity:.65}
 .paper-exit-row{font:600 9px/1.45 ui-monospace,Consolas,monospace;
  border-top:1px solid #345147;padding-top:5px;color:#bad7c4}
 @media(prefers-reduced-motion:reduce){.paper-card-line,.paper-detail-panel{transition:none!important}}
+
+
+/* First Alert experiment: comparable strategy outcomes on each inspected token. */
+.strategy-compare{grid-column:1/-1;min-width:0;border-bottom:1px solid #353347;padding:0 0 15px}
+.strategy-compare>.detail-label{margin:0 0 10px;letter-spacing:1.1px}
+.strategy-cards{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.strategy-card{min-width:0;border:1px solid #34334a;border-radius:12px;background:#171927;
+ padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.strategy-card-heading{font-size:10px;font-weight:850;letter-spacing:1.1px;color:#bcb5d3}
+.strategy-card-status{font-size:10px;font-weight:750;color:#929cbd}
+.strategy-card-pnl{font-size:22px;line-height:1.15;letter-spacing:-.5px;
+ font-variant-numeric:tabular-nums;color:#e3e3ef;overflow-wrap:anywhere}
+.strategy-card-pnl[data-positive="yes"]{color:#8bdfbd}
+.strategy-card-pnl[data-positive="no"]{color:#ee9ca8}
+.strategy-card-detail{font-size:10px;line-height:1.55;color:#c4c5d6;
+ overflow-wrap:anywhere;min-height:31px}
+.strategy-card-hint{font-size:9px;line-height:1.45;color:#8388a2;margin-top:auto}
+.strategy-card[data-status="OPEN"]{border-color:#4c826f}
+.strategy-card[data-status="CLOSED"]{border-color:#484763}
+.strategy-card[data-status="PENDING_ENTRY"]{border-color:#796c45}
+@media(max-width:850px){
+ .strategy-cards{grid-template-columns:1fr}
+ .strategy-card{min-height:unset}
+ .strategy-card-pnl{font-size:19px}
+ .strategy-compare{grid-column:1/-1}
+}
