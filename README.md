@@ -36,8 +36,9 @@ exhaustion; unfilled exit intents stay pending rather than fabricating a sale.
 **estimate only** and is not incorrectly presented as confirmed account
 consumption. The quota status is not verified through the provider dashboard.
 
-Configure `TRADE_FEED_STALE_MS=45000` and
-`TRADE_FEED_MIN_LAUNCHES=3` if needed. Every status change is journaled as
+Configure `TRADE_FEED_STALE_MS=45000`,
+`TRADE_FEED_MIN_LAUNCHES=3` and `TRADE_FEED_PROBE_INTERVAL_MS=60000`
+if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
