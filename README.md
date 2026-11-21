@@ -2,6 +2,75 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Phase A — Market Sentiment research data foundation (current)
+
+**Observation collection ONLY.** No sentiment score, bullish/bearish
+regime, entry permission, risk multiplier, strategy restriction, or added
+PumpDev subscription is activated by this update. The original
+**Selective 2.1 direct/pullback** entries and the independent **First Alert
+$1,000 / $50** and **Selective 2.1 $1,000 / $50** accounts are unchanged.
+
+Every accepted PumpDev create / *deduplicated* normalized trade adds
+receipt-time evidence to an isolated `MarketObservationLedger`:
+- Actual launch time and confirmed trade-subscription segments.
+- Buy/sell SOL flow, transaction counts, observed buyer diversity,
+  and observed FDV from a **fresh** SOL/USD reference. Missing/stale
+  exchange-rate or quote information becomes **unknown**, not a
+  made-up $10K breakout.
+- Price thresholds at $10K and $20K **only when two distinct
+  received trades within one uninterrupted confirmed observation
+  segment cross from below to above**. A first post-connection trade
+  above threshold, or a jump across an unsubscribed period, does not
+  count. A $10K→$20K continuation must be observed in the same segment.
+- Rolling **1m / 3m / 5m** observed-launch and trade metrics,
+  including explicit `knownGapLaunches`, sample truncation, and
+  `evidenceStatus`. These are *not* market-wide statistics.
+- Causal **1-minute, 3-minute and 5-minute launch-horizon outcome
+  checkpoints** after each horizon closes. The underlying per-horizon
+  aggregates accept trades only at or **before** that horizon, so a
+  pump at 61 seconds cannot improve the stored one-minute outcome.
+  Unmonitored launches have `INSUFFICIENT_COVERAGE` rather than
+  inferred losing outcomes. Feed completeness cannot be guaranteed
+  even with confirmed subscriptions.
+
+**Durability**: The original append-only journal under
+`.data/journal/YYYY-MM-DD.ndjson` remains the raw event source.
+A new atomic, bounded `.data/market-observations.json` checkpoint
+stores recent token state, 5-minute samples, cursor and counters.
+On restart, Phase A alone replays raw launch/trade/coverage **and global
+feed-health** events after the checkpoint's journal cursor, avoiding
+double-counted replay rows. Continuity is forcibly broken after
+restart; no thresholds are inferred across missing history. The
+existing strategy, account and entry ledgers are never replayed by
+the observation recovery code. Journal-tail ambiguity is flagged
+`tailIncomplete` rather than concealed; bounded-memory evictions are
+reported, while full raw journal evidence remains on disk.
+
+**Read-only API**:
+
+```powershell
+# Compact summary: windows plus coverage and journal integrity
+$s = Invoke-RestMethod http://127.0.0.1:8787/api/state
+$s.marketObservations
+
+# Summary + 100 recently observed launch outcomes, including
+# prices, observed $10K/$20K crossings and 1/3/5m checkpoints
+Invoke-RestMethod "http://127.0.0.1:8787/api/market-observations?limit=100" |
+  ConvertTo-Json -Depth 20
+```
+
+Look for `phase: A_FOUNDATION`, `entryGate: false`,
+`scoreEnabled: false`, `regimeEnabled: false`, and
+`source: RECEIVED_PUMPDEV_TRADE_SAMPLE` in live mode. In
+`--demo`, source is `SYNTHETIC_DEMO`, not real observed trades.
+
+**Limitations**: Provider trade subscriptions are limited, and
+coverage gaps, missed launches, token pruning, feed outages and
+unverified SOL/USD conversions can bias the sample. This data
+is for future **Phase B scoring and calibration**, not a claim
+that the entire Pump.fun market is bullish or bearish. There is no
+backfill of the previously unmeasured Phase A state from old trades.
+
 ## CURRENT: Selective 2.1 original rules restored (before PR #17/#18)
 
 At the user's request, **new Selective 2.1 signals now use the original
