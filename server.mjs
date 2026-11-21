@@ -17,6 +17,7 @@ const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
+const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const rules={...DEFAULT_RULES,
  entryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
  entryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
@@ -25,7 +26,6 @@ const rules={...DEFAULT_RULES,
  rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4),
  monitorMs:Math.min(180000,trackingMs),entryMs:trackingMs};
 if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
-const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
