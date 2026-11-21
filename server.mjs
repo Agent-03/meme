@@ -891,7 +891,11 @@ function state(){
   ].filter(Boolean).join(' · ')||null
  };
  const recent=[...items.values()].reverse();
- const visible=[...recent.filter(t=>isPinned(t)),...recent.filter(t=>!isPinned(t)).slice(0,160)];
+ // Always include provider-active/requested tokens even if >160 newer launches arrive.
+ // The subscription lane must not drop a live monitor simply due to UI snapshot limits.
+ const essential=recent.filter(t=>isPinned(t)||active.has(t.mint)||confirmed.has(t.mint));
+ const essentialIds=new Set(essential.map(t=>t.mint));
+ const visible=[...essential,...recent.filter(t=>!essentialIds.has(t.mint)).slice(0,160)];
  const tokens=visible.map(t=>{
   const decision=t.decision||analyzeToken(t,now,solUsd,rules);
   return {
