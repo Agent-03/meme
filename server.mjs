@@ -1206,11 +1206,22 @@ function state(){
     since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
-   paper:paperSummary(paperPositions.get(t.mint)||null,
-    t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
-    paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
-   shadow:shadowSummary(shadowPositions.get(t.mint)||null,paperRules),
-   firstAlert:firstAlertSummary(firstAlertPositions.get(t.mint)||null),
+   paper:(()=>{
+    const p=paperPositions.get(t.mint);
+    const summary=paperSummary(p,t.capSol!==null&&solUsd!==null?
+     t.capSol*solUsd:null,p?.ruleSnapshot||paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   shadow:(()=>{
+    const p=shadowPositions.get(t.mint);
+    const summary=shadowSummary(p,paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   firstAlert:(()=>{
+    const p=firstAlertPositions.get(t.mint);
+    const summary=firstAlertSummary(p);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
    paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
@@ -1221,7 +1232,8 @@ function state(){
     launchToConfirmationMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched),
     firstFiveSecondsUnobserved:t.firstConfirmedAt===null?null:t.firstConfirmedAt>t.launched+5000,
     confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
-    gaps:t.coverageGaps,
+    gaps:t.coverageGaps,lastInterruptedAt:t.lastCoverageInterruptedAt,
+    lastInterruptionReason:t.lastCoverageReason,
     caveat:'Stream only: trades before first confirmation or during disconnected periods are not backfilled'
    },
    entryStatus:isPinned(t)?(!t.tracking?'AWAITING STREAM':
@@ -1311,8 +1323,14 @@ createServer(async(req,res)=>{
   if(typeof mint!=='string'||mint.length>80)return reply(res,400,{error:'Invalid mint'});
   const t=items.get(mint);
   if(!isPinned({mint})&&!pinnedEntries.has(mint))return reply(res,404,{error:'Entry not found'});
-  record({type:'entry_dismiss',mint,at:Date.now(),reason:'manual_dismiss',
+  const at=Date.now();
+  record({type:'entry_dismiss',mint,at,reason:'manual_dismiss',
    firstSignal:t?.firstSignal||null});
+  // Apply the end-of-monitoring transition to ALL ledgers, even when
+  // the token itself is missing from the recent observations snapshot.
+  // OPEN means unsold/UNRESOLVED; no fabricated exit fill or profit.
+  if(t?.tracking)coverageGap(t,at,'entry_dismissed');
+  const affectedStrategies=dismissStrategyPositions(mint,at);
   pinnedEntries.delete(mint);dismissedEntries.add(mint);
   if(t){
    const previous=t.stage;
@@ -1321,18 +1339,16 @@ createServer(async(req,res)=>{
    if(previous!=='EXPIRED')record({type:'stage_transition',mint,at:Date.now(),
     from:previous,to:'EXPIRED',reason:t.decisionReason});
    t.decision=null;t.tracking=false;
-   updateSignal(t,Date.now());
-   updatePaper(t,Date.now(),false);
+   updateSignal(t,at);
   }
   if(active.has(mint)){
    record({type:'subscription_closed',mint,at:Date.now(),
     reason:'entry_dismiss',wasConfirmed:confirmed.has(mint)});
-   if(t?.tracking)coverageGap(t,Date.now(),'entry_dismissed');
    send('unsubscribeTokenTrade',[mint]);
   }
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
   saveEntries();saveSnapshot();sync();emit();
-  return reply(res,200,{ok:true,mint});
+  return reply(res,200,{ok:true,mint,affectedStrategies});
  }
  if(req.method==='POST'&&u.pathname==='/api/evidence'){
   let b='';for await(const c of req){b+=c;if(b.length>12000)return reply(res,413,{error:'Too large'})}
