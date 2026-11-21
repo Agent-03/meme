@@ -477,6 +477,24 @@ else{
 setInterval(()=>{sync();emit()},1000).unref?.();
 function state(){
  const now=Date.now();
+ const plan=desiredPlan(now),desired=new Set(plan.mints);
+ const allPinned=[...items.values()].filter(isPinned);
+ const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
+ const retries=allPinned.filter(t=>t.retryAfter>now);
+ const capacityInfo={
+  slots:maxSubscriptions,discoveryReserveConfigured:discoveryReserve,
+  discoveryReserveActive:plan.reservedForFreshLaunches,
+  discoverySelected:plan.discoveryActive,
+  discoveryWaiting:plan.discoveryWaiting,
+  freshLaunchesWaiting:plan.freshnessWaiting,
+  pinnedTotal:allPinned.length,
+  pinnedSelected:allPinned.filter(t=>desired.has(t.mint)).length,
+  pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
+  pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
+  warning:pinnedWaiting.length?
+   pinnedWaiting.length+' pinned Entries cannot receive uninterrupted monitoring at current subscription capacity. Increase MAX_TRACKED_TOKENS or dismiss Entries.':
+   null
+ };
  const recent=[...items.values()].reverse();
  const visible=[...recent.filter(t=>isPinned(t)),...recent.filter(t=>!isPinned(t)).slice(0,160)];
  const tokens=visible.map(t=>{
@@ -491,10 +509,24 @@ function state(){
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
+   firstSignal:t.firstSignal||null,
+   coverage:{
+    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
+    firstTradeAt:t.totals.firstObservedAt,
+    launchToConfirmationMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched),
+    firstFiveSecondsUnobserved:t.firstConfirmedAt===null?null:t.firstConfirmedAt>t.launched+5000,
+    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
+    gaps:t.coverageGaps,
+    caveat:'Stream only: trades before first confirmation or during disconnected periods are not backfilled'
+   },
    entryStatus:isPinned(t)?(!t.tracking?'AWAITING STREAM':
     decision.dropPct>=rules.rugDropPct?'RISK ALERT':
     decision.qualified?'SIGNAL ACTIVE':'LONG-TERM MONITORING'):null,
-   subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):active.has(t.mint)?'requested':'inactive',
+   subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):
+    active.has(t.mint)?'requested':
+    t.retryAfter>now?'retrying':
+    isPinned(t)&&!desired.has(t.mint)?'waiting_capacity':
+    t.stage==='QUEUED'?'queued':'inactive',
    decision:{...decision,flow:undefined},
    market:{...marketActivity(t.trades,now),totals:publicLedger(t.totals)},social:scoreEvidence(t.evidence,now)
   };
@@ -508,9 +540,11 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  price:{solUsd,at:solUsdTime,source:solUsdSource},
+  price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
-    minBuySol:rules.minBuySol,minUniqueBuyers:rules.minUniqueBuyers},
+   earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
+   absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
+   minUniqueBuyers:rules.minUniqueBuyers},
   pipeline:{
     launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
     queued:tokens.filter(t=>t.stage==='QUEUED').length,
