@@ -2,6 +2,74 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Phase B — Research sentiment and compact command-center UI
+
+**Phase B is now a visible, compact monitor above the three main token
+columns**, not an oversized standalone landing page. The permanent
+asset inspector and both footers **below the three token columns are
+removed**; click any token to open its detail in a fixed side drawer,
+and close it with Close, Escape, or the backdrop. The saved trade
+history remains available inside the compact First Alert, Selective
+2.0, and restored Selective 2.1 strategy cards.
+
+Phase B reads only **Phase A's already received, confirmed, deduplicated
+trade samples**, not First Alert P&L, 2.1 P&L, strategy entry decisions,
+historical future outcomes, or unsampled Pump.fun market data.
+
+- Research sentiment score from 0–100, with observed 3-minute buy SOL
+  share (32% weight), breadth of buy-dominated tracked tokens (25%),
+  observed price collapse avoidance (17%), $10K crossings (10%),
+  distinct later $20K follow-through (8%), and 1m-vs-5m buy
+  acceleration (8%). Unavailable factors are not fabricated.
+  **These weights and bands are exploratory, not validated predictions.**
+- Provisional bands: Bearish ≤35, Transition 36–64, Bullish ≥65.
+  Hysteresis resists immediate regime switching at thresholds.
+  The engine requires at least 3 new trade observations across
+  a ≥10-second dwell period before confirming a new regime.
+- **UNKNOWN / collecting data** when the feed is unhealthy,
+  covered observations are stale, there are insufficient buyers,
+  trades, volume, or tokens, the journal tail is incomplete, or
+  buffer truncation undermines the sample. UNKNOWN is **not**
+  a bearish trading recommendation. Confidence is LOW / MEDIUM /
+  HIGH / INSUFFICIENT with coverage reasons shown.
+- The compact dashboard displays the actual score, current confirmed
+  regime, confidence, short observed timeline, momentum direction,
+  per-window observed buy pressure, factor contributions and a short
+  list of reasons if classification is unavailable. It is intentionally
+  much smaller than Phase B's original mockup, so the three token
+  lanes dominate the screen.
+- The research regime resets to UNKNOWN on restart until fresh
+  confirmed trade coverage is available. Only historical timeline
+  points and last-known regime are restored as *history*.
+  New observations do not retroactively reclassify previous entries.
+- A new read-only endpoint `GET /api/market-sentiment` and
+  `GET /api/state.marketSentiment` expose the same evidence,
+  labeled `B_SENTIMENT_RESEARCH` with `entryGate:false` and
+  `controlsTrading:false`. Confirmed transitions are journaled.
+  A short timeline is persisted at `.data/market-sentiment.json`
+  and retains only bounded scored points.
+- All sentiment calculations are **research-only**. First Alert,
+  Selective 2.0, original restored Selective 2.1, and Runner Hold
+  retain their existing rules. First Alert and Selective 2.1 keep
+  independent $1,000 virtual funded ledgers and $50 entries. No
+  wallet integration, new provider subscriptions, or data reset.
+
+To update: `git pull origin main`, restart using
+`npm.cmd start`, and hard refresh the dashboard in your browser
+with `Ctrl+Shift+R`. Verify with:
+
+```powershell
+$s = Invoke-RestMethod http://127.0.0.1:8787/api/state
+$s.marketSentiment | Select-Object phase,regime,score,confidence,direction,entryGate,controlsTrading
+Invoke-RestMethod http://127.0.0.1:8787/api/market-sentiment |
+ ConvertTo-Json -Depth 8
+```
+
+Limitations: This reflects **the limited set of tokens and wallets
+actually subscribed to**, not an exhaustive Pump.fun population.
+A good score is not a reliably profitable trade or a forecast.
+There is no verified real-order execution.
+
 ## Phase A — Market Sentiment research data foundation (current)
 
 **Observation collection ONLY.** No sentiment score, bullish/bearish

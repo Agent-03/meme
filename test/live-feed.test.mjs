@@ -79,6 +79,18 @@ test('focused live server: First Alert / Selective / Runner Hold, no retired Ear
   assert.equal(state.marketObservations.regimeEnabled,false);
   assert.equal(state.marketObservations.scoreEnabled,false);
   assert.equal(state.marketObservations.source,'RECEIVED_PUMPDEV_TRADE_SAMPLE');
+  assert.equal(state.marketSentiment.phase,'B_SENTIMENT_RESEARCH');
+  assert.equal(state.marketSentiment.entryGate,false);
+  assert.equal(state.marketSentiment.controlsTrading,false);
+  assert.equal(state.marketSentiment.source,'OBSERVED_PUMPDEV_SUBSCRIPTION_SAMPLE');
+  assert.ok(['UNKNOWN','TRANSITION','BULLISH','BEARISH'].includes(state.marketSentiment.regime));
+  assert.equal(state.marketSentiment.coverage?.providerCompletenessVerified,false);
+  const sentimentResponse=await fetch(url+'/api/market-sentiment');
+  assert.equal(sentimentResponse.status,200);
+  const sentiment=await sentimentResponse.json();
+  assert.equal(sentiment.entryGate,false);
+  assert.equal(sentiment.controlsTrading,false);
+  assert.ok(Array.isArray(sentiment.timeline));
   assert.ok(state.marketObservations.capacity.totalObservedLaunchesSinceActivation>=1);
   assert.ok(state.marketObservations.capacity.totalAcceptedTradeMessagesSinceActivation>=1);
   assert.ok(state.marketObservations.capacity.totalAcceptedTradeMessagesSinceActivation<

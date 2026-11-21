@@ -22,6 +22,7 @@ import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account
 import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
 import {MarketObservationLedger,applyHistoricalMarketEvent,
  streamMarketObservationJournal} from './market-observations.mjs';
+import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -73,6 +74,34 @@ if(!demo)try{
  }
 }
 function recordMarketEvents(events){for(const event of events)record(event)}
+// Phase B observes Phase A only; no strategy or funded-account path reads this.
+const sentimentPath='.data/market-sentiment.json';
+let marketSentiment=new MarketSentimentEngine();
+let marketSentimentSaveWarning=null;
+if(!demo)try{
+ marketSentiment=MarketSentimentEngine.restore(
+  JSON.parse(readFileSync(sentimentPath,'utf8')));
+}catch(e){
+ if(e?.code!=='ENOENT')marketSentimentSaveWarning=
+  'Historical sentiment timeline not restored: '+String(e?.message||e).slice(0,100);
+}
+function saveMarketSentiment(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=sentimentPath+'.tmp';
+  writeFileSync(temp,JSON.stringify(marketSentiment.serialize()));
+  renameSync(temp,sentimentPath);
+ }catch(error){
+  marketSentimentSaveWarning='Market sentiment history save failed: '+
+   String(error?.message||error).slice(0,110);
+ }
+}
+function updateMarketSentiment(now=Date.now()){
+ const events=marketSentiment.calculate(marketObservations,now);
+ recordMarketEvents(events);
+ if(events.length)emit();
+}
 function saveMarketObservations(){
  if(demo)return;
  try{
@@ -845,6 +874,7 @@ async function shutdown(){
     reason:'collector_shutdown',lastTradeAt:t.totals.lastObservedAt});
   }
   saveMarketObservations();
+  saveMarketSentiment();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -1769,6 +1799,7 @@ async function refreshSolPrice(){
 // Recover journal tail after checkpoint (no account, position or signal replay).
 await recoverMarketObservationTail();
 marketObservations.markRestart(Date.now());
+marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
 saveMarketObservations();
@@ -1888,7 +1919,8 @@ if(!demo){
  if(restored){saveEntries();saveSnapshot()}
 }
 if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.();
- setInterval(saveMarketObservations,5000).unref?.()}
+ setInterval(saveMarketObservations,5000).unref?.();
+ setInterval(saveMarketSentiment,5000).unref?.()}
 else{
  solUsd=150;solUsdTime=Date.now();solUsdSource='synthetic demo';
  const names=[['Nothing Ever Happens','NEVER'],['Cat In A Suit','CAT'],['Moon Frog','FROG'],['Neon Trader','NEON']];
@@ -1924,6 +1956,7 @@ setInterval(()=>{
  observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();
  recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
 },1000).unref?.();
+setInterval(()=>updateMarketSentiment(Date.now()),2500).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -2088,6 +2121,9 @@ function state(){
   marketObservations:{...marketObservations.summary(now),
    source:demo?'SYNTHETIC_DEMO':'RECEIVED_PUMPDEV_TRADE_SAMPLE',
    checkpointWarning:marketObservationRestoreWarning},
+  marketSentiment:{...marketSentiment.status(),
+   source:demo?'SYNTHETIC_DEMO':'OBSERVED_PUMPDEV_SUBSCRIPTION_SAMPLE',
+   storageWarning:marketSentimentSaveWarning},
   capacity:capacityInfo,
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
@@ -2192,6 +2228,10 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
+ if(req.method==='GET'&&u.pathname==='/api/market-sentiment')
+  return reply(res,200,{...marketSentiment.status(),
+   source:demo?'SYNTHETIC_DEMO':'OBSERVED_PUMPDEV_SUBSCRIPTION_SAMPLE',
+   storageWarning:marketSentimentSaveWarning});
  if(req.method==='GET'&&u.pathname==='/api/market-observations'){
   const rawLimit=u.searchParams.get('limit');
   const parsed=rawLimit===null?50:Number(rawLimit);

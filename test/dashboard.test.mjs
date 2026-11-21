@@ -160,3 +160,41 @@ test('backup-first reset remains guarded and credentials preserved',()=>{
  assert.ok(ignore.includes('backups/'));
  assert.ok(ignore.includes('.env'));
 });
+
+test('compact phase B dashboard shows live sentiment and ends at the three token columns',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ for(const id of ['marketSentimentPanel','sentimentScore','sentimentConfidence',
+  'sentimentRegime','sentimentMomentum','sentimentTransition','sentiment1m',
+  'sentiment3m','sentiment5m','sentimentTimeline',
+  'sentimentFactorRows','sentimentCoverage','sentimentExplanation'])
+  assert.ok(html.includes('id="'+id+'"'),'Missing Phase B monitor '+id);
+ assert.ok(js.includes('function renderMarketSentiment()'));
+ assert.ok(js.includes('state.marketSentiment'));
+ assert.ok(js.includes('m.classificationEligible'));
+ assert.ok(js.includes('renderMarketSentiment();'));
+ assert.ok(css.includes('.sentiment-panel')&&css.includes('.sentiment-score'));
+ for(const id of ['launchList','subscriptionList','entryList'])
+  assert.ok(html.includes('id="'+id+'"'));
+ assert.ok(!html.includes('class="inspector"'),
+  'No permanent inspector below the token columns');
+ assert.ok(!html.includes('class="terminal-footer"'),
+  'No bottom terminal footer below the token columns');
+ assert.ok(!html.includes('<footer>'),
+  'No page footer below the token columns');
+ assert.ok(html.includes('id="assetDrawer"'));
+ assert.ok(html.includes('id="assetDrawerClose"'));
+ assert.ok(html.includes('id="assetDrawerBackdrop"'));
+ assert.ok(html.includes('id="detail"'),'Inspector detail remains available inside drawer');
+ assert.ok(js.includes('function openAssetDrawer(mint)'));
+ assert.ok(js.includes('function closeAssetDrawer()'));
+ assert.ok(js.includes("if(event.key==='Escape'&&assetDrawerOpen)"));
+ assert.ok(js.includes('if(assetDrawerOpen)'));
+ assert.ok(!js.includes("$('quotaNote')"));
+ assert.ok(css.includes('.asset-drawer[hidden]'));
+ assert.ok(css.includes('.asset-drawer-panel'));
+ assert.ok(css.includes('.lane-scroll{height:clamp(280px'));
+ assert.ok(css.includes('.sentiment-score strong{font-size:22px'));
+ assert.doesNotThrow(()=>new Function(js));
+});

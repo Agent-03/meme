@@ -23,7 +23,16 @@ const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Mo
 const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
-let inspector=null;
+let inspector=null,assetDrawerOpen=false;
+function closeAssetDrawer(){
+ assetDrawerOpen=false;$('assetDrawer').hidden=true;
+}
+function openAssetDrawer(mint){
+ selected=mint;inspector=null;assetDrawerOpen=true;
+ $('assetDrawer').hidden=false;
+ $('assetDrawerClose').focus();
+ render();
+}
 const reduceMotion=window.matchMedia?.('(prefers-reduced-motion: reduce)').matches??false;
 function updateNumber(node,value){
  const next=String(value);
@@ -138,7 +147,7 @@ function makeCard(t,lane){
  const paperLine=e('div','paper-card-line');
  const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
  row.append(top,metrics,status,reason,risk,paperLine,bar);
- row.onclick=()=>{selected=t.mint;inspector=null;render()};
+ row.onclick=()=>openAssetDrawer(t.mint);
  let root=row;
  if(lane==='entry'){
   const wrapper=e('div','entry-card-wrap'),dismiss=e('button','entry-dismiss','Dismiss ×');
@@ -725,6 +734,90 @@ function renderPaperAccount(){
   (account.unpricedOpenPositions?' · Equity unknown with unpriced exposure':'')+
   ' · paper FDV proxy, never executable';
 }
+// Compact live Phase B display: visible above the token columns, not a giant hero.
+function renderMarketSentiment(){
+ const m=state.marketSentiment||{},panel=$('marketSentimentPanel');
+ if(!panel)return;
+ const regime=['BULLISH','BEARISH','TRANSITION'].includes(m.regime)?
+  m.regime:'UNKNOWN';
+ panel.dataset.regime=regime;
+ const eligible=m.classificationEligible===true;
+ const scored=Number.isFinite(m.score)&&m.score>=0&&m.score<=100;
+ $('sentimentRegime').textContent=regime==='UNKNOWN'?
+  eligible?'CONFIRMING':'COLLECTING DATA':regime;
+ $('sentimentScore').textContent=scored?num(m.score,0):'—';
+ $('sentimentConfidence').textContent=m.confidence||'INSUFFICIENT';
+ $('sentimentUpdated').textContent=Number.isFinite(m.asOf)?
+  'Updated '+ago(m.asOf):'Waiting for confirmed trades';
+ const marker=$('sentimentIndicator');marker.hidden=!scored;
+ if(scored)marker.style.left=Math.max(0,Math.min(99,m.score))+'%';
+ const momentum=Number.isFinite(m.momentumDeltaPct)?m.momentumDeltaPct:null;
+ $('sentimentMomentum').textContent=(m.direction||'UNKNOWN')+
+  (momentum===null?'':' · '+(momentum>0?'+':'')+num(momentum,1)+' pp');
+ $('sentimentTransition').textContent=m.possibleTransition?
+  m.possibleTransition.replaceAll('_',' '):
+  m.candidateRegime?'CONFIRMING '+m.candidateRegime+' '+
+   num(m.candidateConfirmations??0,0)+'/'+num(m.candidateRequired??3,0):
+  regime==='UNKNOWN'?'AWAITING COVERAGE':'REGIME '+regime;
+ const windows=m.windows||{};
+ for(const [id,key] of [['sentiment1m',60000],['sentiment3m',180000],['sentiment5m',300000]]){
+  const data=windows[key]||{},buy=data.buySol,sell=data.sellSol;
+  const total=Number.isFinite(buy)&&Number.isFinite(sell)?buy+sell:null;
+  $(id).textContent=total>0?num(buy*100/total,0)+'% BUY · '+
+   num(data.trades??0,0)+' T':'NO FLOW';
+ }
+ const coverage=m.coverage||{};
+ $('sentimentCoverage').textContent='3M · '+
+  num(coverage.observedTokens3m??0,0)+' TOKENS · '+
+  num(coverage.coveredTrades3m??0,0)+' TRADES'+
+  (coverage.knownTruncation?' · TRUNCATED':'');
+ const factors=Array.isArray(m.factors)?m.factors:[];
+ $('sentimentFactorRows').replaceChildren(...(factors.length?factors.map(x=>{
+  const item=e('div','sentiment-factor');
+  item.title=x.reason||x.name;
+  item.append(e('span','sentiment-factor-name',x.name),
+   e('strong','sentiment-factor-value',
+    x.available&&Number.isFinite(x.score)?num(x.score,0):'—'));
+  return item;
+ }):[e('span',null,'Awaiting observations…')]));
+ const plot=$('sentimentTimeline');
+ const points=(Array.isArray(m.timeline)?m.timeline:[])
+  .filter(p=>Number.isFinite(p?.score)&&p.score>=0&&p.score<=100).slice(-45);
+ const line=svg('line',{x1:0,y1:48,x2:440,y2:48,
+  stroke:'#334258','stroke-dasharray':'4 5'});
+ const elements=[line];
+ if(points.length){
+  const coords=points.map((p,i)=>[
+   points.length===1?220:2+i/(points.length-1)*436,
+   90-p.score*.8]);
+  if(coords.length>1){
+   elements.push(svg('path',{d:coords.map((p,i)=>(i?'L':'M')+
+    p[0].toFixed(1)+' '+p[1].toFixed(1)).join(' '),
+    fill:'none',stroke:regime==='BULLISH'?'#6ecfa4':
+    regime==='BEARISH'?'#ed90a1':'#a9baff','stroke-width':2.5,
+    'stroke-linejoin':'round','stroke-linecap':'round'}));
+  }
+  const latest=coords.at(-1);
+  elements.push(svg('circle',{cx:latest[0],cy:latest[1],r:4,fill:'#f3f7ff'}));
+ }else{
+  const label=svg('text',{x:220,y:54,'text-anchor':'middle',
+   fill:'#8193ac','font-size':11});
+  label.textContent='Collecting observations';
+  elements.push(label);
+ }
+ plot.replaceChildren(...elements);
+ plot.setAttribute('aria-label',points.length?
+  'Research sentiment score: '+points.length+' recent observations':
+  'No observed sentiment score yet');
+ const reasons=Array.isArray(m.reasons)?m.reasons:[];
+ const source=state.mode==='DEMO'?'Synthetic demo, not live Pump.fun data.':
+  'Partial observed Pump.fun sample.';
+ $('sentimentExplanation').textContent=eligible?
+  source+' Research only; no trade decisions affected.':
+  source+' Insufficient confidence: '+
+   (reasons.length?reasons.slice(0,3).map(x=>x.replaceAll('_',' ').toLowerCase()).join(' · '):
+    'waiting for verified flow')+'.';
+}
 function renderFocusPortfolio(){
  renderPaperAccount();
  const original=state.focus?.selectiveV21;
@@ -758,6 +851,7 @@ function renderFocusPortfolio(){
  }
 }
 function render(){
+ renderMarketSentiment();
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
@@ -847,10 +941,7 @@ function render(){
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
- $('quotaNote').textContent=(state.quota?.source||'Local usage is an estimate')+
-  (state.quota?.providerQuotaConfirmed?' · PROVIDER CONFIRMED LIMIT':
-   state.quota?.localQuotaReached?' · LOCAL COUNTER REACHED (NOT PROVIDER CONFIRMED)':'')+
-  (capacity.discoveryPaused?(feedStatus==='STALE'? ' · DISCOVERY CANARY PROBES ONLY':' · NEW DISCOVERY PAUSED'):'');
+ // Quota remains available in the top toolbar, not in a bottom footer.
  const warnings=[state.notice,capacity.warning,
   serious&&!capacity.warning?feed.reason:null,
   state.journal?.lastError,
@@ -875,10 +966,12 @@ function render(){
  drawLane('launch','launchList','launchEmpty',launches);
  drawLane('subscription','subscriptionList','subscriptionEmpty',live);
  drawLane('entry','entryList','entryEmpty',entry);
- if(!selected&&tokens.length)selected=tokens[0].mint;
- const t=tokens.find(x=>x.mint===selected);
- if(t)updateInspector(t);
- else if(inspector){inspector=null;$('detail').replaceChildren(e('div','detail-empty','Select a token to inspect'))}
+ // The asset inspector is a modal drawer, never rendered below the columns.
+ if(assetDrawerOpen){
+  const t=tokens.find(x=>x.mint===selected);
+  if(t)updateInspector(t);
+  else closeAssetDrawer();
+ }
  renderedAt=Date.now();
 }
 async function refresh(){
@@ -890,6 +983,11 @@ async function refresh(){
  finally{loading=false;if(needRefresh){needRefresh=false;setTimeout(refresh,220)}}
 }
 let debounce=null;
+$('assetDrawerClose').addEventListener('click',closeAssetDrawer);
+$('assetDrawerBackdrop').addEventListener('click',closeAssetDrawer);
+document.addEventListener('keydown',event=>{
+ if(event.key==='Escape'&&assetDrawerOpen)closeAssetDrawer();
+});
 document.querySelectorAll('[data-more]').forEach(button=>button.addEventListener('click',()=>{
  void refreshFocusFeed(button.dataset.more,{older:true});
 }));
