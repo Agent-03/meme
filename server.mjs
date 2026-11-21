@@ -60,6 +60,7 @@ const discoveryReserve=Math.max(0,Math.min(100,Math.floor(Number(process.env.DIS
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 // Focus mode supersedes legacy 6K/9K watch-band values and 3K–4K sniper
 // settings, so old .env files cannot silently block 4K–5K entries.
+const focusEnabled=process.env.FOCUS_MODE!=='0';
 const focusEntryMinUsd=Number(process.env.FOCUS_ENTRY_MIN_USD??4000);
 const focusEntryMaxUsd=Number(process.env.FOCUS_ENTRY_MAX_USD??5500);
 if(!Number.isFinite(focusEntryMinUsd)||!Number.isFinite(focusEntryMaxUsd)||
@@ -67,13 +68,13 @@ if(!Number.isFinite(focusEntryMinUsd)||!Number.isFinite(focusEntryMaxUsd)||
  focusEntryMaxUsd>50000)
  throw Error('Invalid focus FDV band: FOCUS_ENTRY_MIN_USD / FOCUS_ENTRY_MAX_USD');
 
-const rules={...DEFAULT_RULES,focusMode:true,
- entryMinUsd:focusEntryMinUsd,
- entryMaxUsd:focusEntryMaxUsd,
+const rules={...DEFAULT_RULES,focusMode:focusEnabled,
+ entryMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
+ entryMaxUsd:focusEnabled?focusEntryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
  minUniqueBuyers:Number(process.env.MIN_15S_UNIQUE_BUYERS||3),
  rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4),
- earlyMinUsd:focusEntryMinUsd,
+ earlyMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.EARLY_ENTRY_MIN_USD||6000),
  breakoutMaxUsd:Number(process.env.BREAKOUT_MAX_USD||25000),
  absorptionMaxUsd:Number(process.env.ABSORPTION_MAX_USD||18000),
  discoveryReserve,
@@ -98,7 +99,7 @@ if(intelligenceRules.fastEntryMaxUsd>intelligenceRules.targetMaxUsd||
  intelligenceRules.targetMinUsd>=intelligenceRules.targetMaxUsd)
  throw Error('Exit zone and fast entry FDV ranges conflict');
 const paperRules={...DEFAULT_PAPER_RULES,
- enabled:false, // Archived Primary: no new positions in three-strategy focus mode.
+ enabled:!focusEnabled&&process.env.PAPER_TRADING_ENABLED!=='0',
  stakeUsd:Number(process.env.PAPER_STAKE_USD||100),
  entryMinUsd:Number(process.env.PAPER_ENTRY_MIN_USD||6000),
  entryMaxUsd:Number(process.env.PAPER_ENTRY_MAX_USD||8500),
@@ -123,7 +124,7 @@ const paperRules={...DEFAULT_PAPER_RULES,
  postExitMonitorEnabled:process.env.PAPER_POST_EXIT_MONITOR_ENABLED!=='0'
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
-const shadowEnabled=false; // Archived shadow ledger preserved, no new trades.
+const shadowEnabled=!focusEnabled&&process.env.PAPER_SHADOW_ENABLED!=='0';
 const firstAlertRules={...DEFAULT_FIRST_ALERT_RULES,
  enabled:process.env.FIRST_ALERT_PAPER_ENABLED!=='0',
  stakeUsd:Number(process.env.FIRST_ALERT_PAPER_STAKE_USD??paperRules.stakeUsd),
@@ -138,7 +139,7 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
 const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
- enabled:false, // First Runner archived, no new positions.
+ enabled:!focusEnabled&&process.env.FIRST_RUNNER_ENABLED!=='0',
  stakeUsd:Number(process.env.FIRST_RUNNER_STAKE_USD??paperRules.stakeUsd),
  entrySlippageBps:paperRules.entrySlippageBps,
  exitSlippageBps:paperRules.exitSlippageBps,
@@ -153,8 +154,8 @@ if(!Number.isFinite(firstRunnerRules.stakeUsd)||firstRunnerRules.stakeUsd<=0||
 const earlyCapRules={...DEFAULT_EARLY_CAP_RULES,
  enabled:process.env.EARLY_CAP_ENABLED!=='0',
  stakeUsd:Number(process.env.EARLY_CAP_STAKE_USD??paperRules.stakeUsd),
- entryMinUsd:focusEntryMinUsd,
- entryMaxUsd:focusEntryMaxUsd,
+ entryMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.EARLY_CAP_ENTRY_MIN_USD??3000),
+ entryMaxUsd:focusEnabled?focusEntryMaxUsd:Number(process.env.EARLY_CAP_ENTRY_MAX_USD??4000),
  targetUsd:Number(process.env.EARLY_CAP_TARGET_USD??8000),
  hardStopPct:Number(process.env.EARLY_CAP_HARD_STOP_PCT??0.15),
  maxEntryWaitMs:Number(process.env.EARLY_CAP_ENTRY_TIMEOUT_MS??10000),
@@ -425,9 +426,14 @@ function saveEntries(){
  }catch(error){notice='Could not save entry watchlist: '+String(error?.message||error).slice(0,80)}
 }
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
-// Only active strategies consume monitoring and recovery resources.
-// Historic Primary/Shadow/FirstRunner files stay on disk, unchanged.
+// Focus mode protects only the three live experiments; archived mode remains
+// available for reproducible old-run audits and regression checks.
 const ledgers=()=>[
+ ...(!focusEnabled?[
+  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
+  {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:'shadowStatus'},
+  {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
+ ]:[]),
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
  {positions:earlyCapPositions,tag:'early_cap_trade',save:saveEarlyCapPositions,key:'earlyCapStatus'}
@@ -745,7 +751,10 @@ function create(event){
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstAlertStatus)&&
   candidate.runnerHoldStatus!=='OPEN'&&
-  !['PENDING_ENTRY','OPEN'].includes(candidate.earlyCapStatus));
+  !['PENDING_ENTRY','OPEN'].includes(candidate.earlyCapStatus)&&
+  (focusEnabled||(!['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus)&&
+   candidate.shadowStatus!=='OPEN'&&
+   !['PENDING_ENTRY','OPEN'].includes(candidate.firstRunnerStatus))));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
  if(!demo)enqueueMetadata(t);else t.metadata='demo';
  emit();
@@ -1159,13 +1168,13 @@ function sync(){
  if(health.status==='QUOTA_LIMITED'){
   // Do NOT wipe active OPEN paper positions on an estimated or confirmed quota stop.
   // Pause discovery and only retain/request active or pending strategy positions.
-  selection=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
+  selection=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions,{focused:focusEnabled});
  }else if(health.status==='STALE'){
   // Keep monitored positions subscribed, but periodically test one fresh launch
   // for resumed trade delivery. A complete freeze can otherwise deadlock forever
   // if the only retained subscriptions belong to inactive older tokens.
   const probe=chooseStaleRecoveryProbe([...items.values()],active,plan.mints,{
-   now,lastProbeAt:lastFeedProbeAt,intervalMs:feedProbeIntervalMs,slots:maxSubscriptions
+   now,lastProbeAt:lastFeedProbeAt,intervalMs:feedProbeIntervalMs,slots:maxSubscriptions,focused:focusEnabled
   });
   selection=probe.mints;
   if(probe.probeMint){
@@ -1174,7 +1183,7 @@ function sync(){
     previousTradeAt:health.lastTradeAt,intervalMs:feedProbeIntervalMs,
     note:'One rate-limited fresh-launch subscription to detect recovery of the trade feed'});
   }
-  const important=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
+  const important=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions,{focused:focusEnabled});
   for(const mint of important)if(!selection.includes(mint)&&selection.length<maxSubscriptions)
    selection.push(mint);
  }
@@ -1379,8 +1388,11 @@ if(!demo){
   items.set(mint,t);enqueueMetadata(t);restored++;
  }
  for(const [mint,p] of new Map([
+  ...(!focusEnabled?[...paperPositions].filter(([,p])=>p.status==='OPEN'):[]),
+  ...(!focusEnabled?[...shadowPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN'),
   ...[...runnerHoldPositions].filter(([,p])=>p.status==='OPEN'),
+  ...(!focusEnabled?[...firstRunnerPositions].filter(([,p])=>p.status==='OPEN'):[]),
   ...[...earlyCapPositions].filter(([,p])=>p.status==='OPEN')
  ])){
   if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
@@ -1491,11 +1503,11 @@ function state(){
   pinnedSelected:allPinned.filter(t=>desired.has(t.mint)).length,
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
-  unmonitoredOpenPaper:0,
-  unmonitoredOpenShadow:0,
+  unmonitoredOpenPaper:focusEnabled?0:uncoveredPaper.length,
+  unmonitoredOpenShadow:focusEnabled?0:uncoveredShadow.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
-  unmonitoredOpenFirstRunner:0,
+  unmonitoredOpenFirstRunner:focusEnabled?0:uncoveredFirstRunner.length,
   unmonitoredOpenEarlyCap:uncoveredEarlyCap.length,
   warning:[
    health.status==='STALE'||health.status==='QUOTA_LIMITED'?health.reason:null,
@@ -1611,7 +1623,7 @@ function state(){
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   firstRunner:summarizeFirstRunner(firstRunnerPositions,firstAlertPositions,firstRunnerRules.enabled),
   earlyCap:summarizeEarlyCap(earlyCapPositions,earlyCapRules.enabled),
-  focus:{enabled:true,entryMinUsd:focusEntryMinUsd,entryMaxUsd:focusEntryMaxUsd,
+  focus:{enabled:focusEnabled,entryMinUsd:focusEntryMinUsd,entryMaxUsd:focusEntryMaxUsd,
    earlyCap:{enabled:earlyCapRules.enabled,targetUsd:earlyCapRules.targetUsd,
     hardStopPct:earlyCapRules.hardStopPct,entryTimeoutMs:earlyCapRules.maxEntryWaitMs},
    firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
