@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DEFAULT_PAPER_RULES,stepPaper,paperSummary} from '../paper.mjs';
 // Existing single-tick trade-behavior tests opt out of the new timed-entry gate.
 const r={...DEFAULT_PAPER_RULES,minSignalConfirmMs:0,minQualifiedSamples:1,
- minSampleSpacingMs:0,minPreviousBuySol3s:0};
+ minSampleSpacingMs:0,minPreviousBuySol3s:0,exitRequiresNextTrade:false};
 const T=200000;
 const metrics={buySol3s:1.8,buySol5s:2.2,netSol3s:1.2,
  uniqueBuyers3s:5,buyWalletConcentration5s:.32,coverageConfirmed:true};
@@ -267,4 +267,57 @@ test('paper entry does not chase $10K+ before any entry fill',()=>{
  assert.equal(leap.position.status,'CANCELLED');
  assert.equal(leap.events[0].reason,'FDV_ABOVE_ENTRY_BAND');
  assert.equal(leap.position.openedAt,null);
+});
+
+test('live default queues exit intent and fills only on a later observed trade',()=>{
+ const rules={...r,exitRequiresNextTrade:true,exitExecutionDelayMs:500};
+ let p=stepPaper(null,tick(1,6500),rules).position;
+ p=stepPaper(p,tick(2,6600),rules).position;
+ const trigger=stepPaper(p,tick(3,9300,T+2000,{intelligence:{state:'EXIT_WARNING',metrics:{
+  ...metrics,buySol5s:.2,sellSol5s:1.6,sells5s:5}}}),rules);
+ assert.equal(trigger.position.status,'OPEN');
+ assert.equal(trigger.events[0].action,'EXIT_INTENT');
+ assert.equal(trigger.position.realizedProxyPnlUsd,0);
+ const tooEarly=stepPaper(trigger.position,tick(4,9000,T+2200),rules);
+ assert.equal(tooEarly.position.status,'OPEN');
+ assert.equal(tooEarly.events.length,0);
+ const filled=stepPaper(tooEarly.position,tick(5,8800,T+2600),rules);
+ assert.equal(filled.position.status,'CLOSED');
+ assert.equal(filled.events[0].action,'EXIT');
+ assert.equal(filled.position.exits[0].observedFdvUsd,8800);
+ assert.equal(filled.position.exits[0].triggerFdvUsd,9300);
+ assert.equal(filled.position.exits[0].waitMs,600);
+});
+test('closed position tracks later observed high and low without modifying realized P&L',()=>{
+ const rules={...r,exitRequiresNextTrade:true};
+ let p=stepPaper(null,tick(1,6500),rules).position;
+ p=stepPaper(p,tick(2,6600),rules).position;
+ p=stepPaper(p,tick(3,9500),rules).position;
+ p=stepPaper(p,tick(4,9200),rules).position;
+ assert.equal(p.status,'CLOSED');
+ const originalProfit=p.realizedProxyPnlUsd;
+ const low=stepPaper(p,tick(5,6800),rules);
+ const high=stepPaper(low.position,tick(6,42709),rules);
+ assert.equal(high.position.postExitTroughObservedFdvUsd,6800);
+ assert.equal(high.position.postExitPeakObservedFdvUsd,42709);
+ assert.equal(high.position.realizedProxyPnlUsd,originalProfit);
+ assert.ok(high.events.some(e=>e.action==='POST_EXIT_PEAK'));
+ assert.equal(high.position.exits.length,1);
+});
+test('one burst cannot qualify as post-exit recovery but spaced sustained samples can',()=>{
+ const rules={...r,exitRequiresNextTrade:true};
+ let p=stepPaper(null,tick(1,6500),rules).position;
+ p=stepPaper(p,tick(2,6600),rules).position;
+ p=stepPaper(p,tick(3,9000),rules).position;
+ p=stepPaper(p,tick(4,8800),rules).position;
+ const demand={...metrics,buySol3s:2,sellSol3s:.1,uniqueBuyers3s:5,
+  buyWalletConcentration5s:.25,coverageConfirmed:true};
+ const x=(seq,at)=>tick(seq,11000,at,{intelligence:{state:'POTENTIAL_RUNNER',metrics:demand}});
+ let a=stepPaper(p,x(5,T+8000),rules);
+ assert.equal(a.position.postExitMonitorStatus,'WATCHING');
+ let b=stepPaper(a.position,x(6,T+8100),rules);
+ assert.equal(b.position.postExitMonitorStatus,'WATCHING');
+ let c=stepPaper(b.position,x(7,T+11200),rules);
+ assert.equal(c.position.postExitMonitorStatus,'RECOVERY_CANDIDATE');
+ assert.ok(c.events.some(e=>e.action==='POST_EXIT_RECOVERY'));
 });
