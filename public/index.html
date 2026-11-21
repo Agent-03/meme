@@ -48,11 +48,11 @@
    </div>
   </div>
   <div id="notice" class="notice" hidden></div>
-  <section class="focus-engine" id="focusEngine" aria-label="Three active paper trading strategies and observations">
+  <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
    <div class="focus-head">
     <div>
      <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
-     <h2>First Alert. Selective entry. Controlled exits.</h2>
+     <h2>One feed. Three entry strategies. Separate paper account.</h2>
      <p>Every saved position is reachable below without trade tables or strategy tabs. Observed FDV ≠ executable price.</p>
     </div>
     <div class="focus-band">
@@ -61,6 +61,19 @@
      <small id="focusCoverage">Listening for confirmed early trade flow</small>
     </div>
    </div>
+   <section class="paper-account-strip" aria-label="Select 2.1 dedicated simulated paper account">
+    <div class="paper-account-heading">
+     <strong>SELECTIVE 2.1 · FUNDED PAPER ACCOUNT</strong>
+     <small>$1,000 simulated starting balance · $50 per accepted entry · never live orders</small>
+    </div>
+    <div class="paper-account-stats">
+     <div><small>AVAILABLE CASH</small><strong id="paperAccountCash">—</strong></div>
+     <div><small>OPEN COST</small><strong id="paperAccountExposure">—</strong></div>
+     <div><small>REALIZED PROXY P&L</small><strong id="paperAccountPnl">—</strong></div>
+     <div><small>EST. EQUITY</small><strong id="paperAccountEquity">—</strong></div>
+    </div>
+    <small id="paperAccountNote">Paper-only; unresolved positions do not release reserved funds.</small>
+   </section>
    <div class="focus-grid">
     <article class="focus-card" data-focus="firstAlert" aria-label="First Alert paper performance and trades">
      <div class="focus-card-top">
@@ -80,27 +93,9 @@
      <div class="focus-feed" id="focusFeedFirstAlert"><p class="focus-loading">Loading saved positions…</p></div>
      <button type="button" class="focus-more" data-more="firstAlert">Load older positions</button>
     </article>
-    <article class="focus-card" data-focus="runnerHold" aria-label="Runner Hold paper performance and trades">
+    <article class="focus-card" data-focus="selectiveFirstAlert" aria-label="Selective First Alert 2.0 paper performance and trades">
      <div class="focus-card-top">
-      <div><span class="focus-kicker">02 · EXIT EXPERIMENT</span><h3>Runner Hold</h3><p>Same First Alert entry; waits for flow, stop or trailing signals</p></div>
-      <span class="focus-live">ACTIVE</span>
-     </div>
-     <div class="focus-card-metrics">
-      <strong class="focus-pnl" data-metric="pnl">—</strong>
-      <span class="focus-proxy">REALIZED FDV PROXY · UNVERIFIED</span>
-      <div class="focus-stats">
-       <div><small>WINS / CLOSED</small><b data-metric="wins">—</b></div>
-       <div><small>OPEN / PENDING</small><b data-metric="open">—</b></div>
-       <div><small>WIN RATE</small><b data-metric="winrate">—</b></div>
-      </div>
-     </div>
-     <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="runnerHold">—</span></div>
-     <div class="focus-feed" id="focusFeedRunnerHold"><p class="focus-loading">Loading saved positions…</p></div>
-     <button type="button" class="focus-more" data-more="runnerHold">Load older positions</button>
-    </article>
-    <article class="focus-card" data-focus="selectiveFirstAlert" aria-label="Selective First Alert paper performance and trades">
-     <div class="focus-card-top">
-      <div><span class="focus-kicker">03 · SELECTIVE ENTRY</span><h3>Selective First Alert</h3><p>Requires fresh buying; rejects weak and extreme-spike signals</p></div>
+      <div><span class="focus-kicker">02 · FILTERED BASELINE</span><h3>Selective 2.0</h3><p>Original selective screening rules; unchanged benchmark</p></div>
       <span class="focus-live">ACTIVE</span>
      </div>
      <div class="focus-card-metrics">
@@ -115,6 +110,24 @@
      <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="selectiveFirstAlert">—</span></div>
      <div class="focus-feed" id="focusFeedSelectiveFirstAlert"><p class="focus-loading">Loading saved positions…</p></div>
      <button type="button" class="focus-more" data-more="selectiveFirstAlert">Load older positions</button>
+    </article>
+    <article class="focus-card" data-focus="selectiveV21" aria-label="Selective First Alert 2.1 funded paper performance and trades">
+     <div class="focus-card-top">
+      <div><span class="focus-kicker">03 · FUNDED 2.1</span><h3>Selective 2.1</h3><p>$50 funded entries · buy confirmation · pullback/reclaim</p></div>
+      <span class="focus-live">ACTIVE</span>
+     </div>
+     <div class="focus-card-metrics">
+      <strong class="focus-pnl" data-metric="pnl">—</strong>
+      <span class="focus-proxy">REALIZED FDV PROXY · UNVERIFIED</span>
+      <div class="focus-stats">
+       <div><small>WINS / CLOSED</small><b data-metric="wins">—</b></div>
+       <div><small>OPEN / PENDING</small><b data-metric="open">—</b></div>
+       <div><small>WIN RATE</small><b data-metric="winrate">—</b></div>
+      </div>
+     </div>
+     <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="selectiveV21">—</span></div>
+     <div class="focus-feed" id="focusFeedSelectiveV21"><p class="focus-loading">Loading saved positions…</p></div>
+     <button type="button" class="focus-more" data-more="selectiveV21">Load older positions</button>
     </article>
    </div>
    <div class="focus-foot">

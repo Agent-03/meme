@@ -12,7 +12,8 @@ const directory=resolve(option('--dir','.data'));
 const rows={
  primary:'paper-positions.json',shadow:'shadow-positions.json',
  firstAlert:'first-alert-positions.json',
- selectiveFirstAlert:'selective-first-alert-positions.json',runnerHold:'runner-hold-positions.json',
+ selectiveFirstAlert:'selective-first-alert-positions.json',
+ selectiveV21:'selective-v21-positions.json',runnerHold:'runner-hold-positions.json',
  firstRunner:'first-runner-positions.json',earlyCap:'early-cap-positions.json'
 };
 const maps={},warnings=[],problems=[];
@@ -34,7 +35,7 @@ for(const [key,name]of Object.entries(rows)){
  }catch(error){
   maps[key]=new Map();
   // A newly installed experiment has no ledger until its first signal.
-  if(key==='selectiveFirstAlert'&&error?.code==='ENOENT')continue;
+  if(['selectiveFirstAlert','selectiveV21'].includes(key)&&error?.code==='ENOENT')continue;
   warnings.push('Unavailable '+name+': '+String(error?.code||error?.message||error));
  }
 }

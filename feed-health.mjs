@@ -70,6 +70,7 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots,{focused=fals
  const important=t=>t&&(
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.selectiveFirstAlertStatus)||
+  ['PENDING_ENTRY','OPEN'].includes(t.selectiveV21Status)||
   t.runnerHoldStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
   (!focused&&(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
@@ -96,6 +97,7 @@ export function chooseStaleRecoveryProbe(tokens,activeMints,plannedMints,{
  const critical=t=>t&&(
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.selectiveFirstAlertStatus)||
+  ['PENDING_ENTRY','OPEN'].includes(t.selectiveV21Status)||
   t.runnerHoldStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
   (!focused&&['OPEN','PENDING_ENTRY'].includes(t.paperStatus)));

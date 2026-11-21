@@ -2,6 +2,84 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Selective First Alert 2.1 — funded paper experiment
+
+The dashboard compares the same new First Alert candidates in three completely
+separate ledgers: **Original First Alert**, **Selective First Alert 2.0**
+(*unchanged*), and **Selective First Alert 2.1** (*new*). Runner Hold remains
+a separate read-only exit comparator. The original and 2.0 logic and historical
+results were not altered.
+
+### Dedicated $1,000 paper account — $50 per entry
+
+- `PAPER_ACCOUNT_STARTING_USD=1000` and `PAPER_ACCOUNT_ENTRY_USD=50`.
+- The account belongs to 2.1 alone. It starts with **$1,000 virtual cash**,
+  deducts exactly **$50** only on an accepted simulated **OPEN**, and refunds
+  **only the observed later trade's proxy proceeds** after a recorded exit.
+- A paper `EXIT_INTENT` is not a fill or cash refund. Partial exits credit
+  only their fraction; `UNRESOLVED` remains reserved, even after restart.
+- Every displayed balance and completed P&L is deterministically recomputed
+  from the independently persisted `.data/selective-v21-positions.json`.
+  No double spend, fabricated fill, or mixing with other strategy accounts.
+- With no exits, at most **20 concurrent $50 entries** can be afforded.
+  Losses reduce purchasing power; wins can increase it. The virtual account
+  is **not a live exchange balance**, and estimated equity is marked unknown
+  when unsold positions lack usable prices.
+
+### Causal Selective First Alert 2.1 screening
+
+1. Keep the original FIRST ALERT event unchanged. Score the signal using
+   trade-feed completeness, 3s SOL buying and net flow, buy frequency, observed
+   wallet breadth/concentration, sell pressure and recent price spikes.
+   Score is an **explainable research ranking**, NOT a probability of success.
+2. Direct entry needs **two future observed BUY trades**, spaced at least
+   **350 ms**, with fresh stream, 3s SOL volume of at least **0.75 SOL**,
+   positive net flow and **quality ≥60/100**, below the chase/spike limits,
+   within 5s of the original alert. Never trade the alert observation.
+3. If the token spikes, sells or exceeds the chase limit, keep it in
+   `WATCHING` for up to 25s. A real **8%–35% pullback**, followed by a
+   **≥4% observed reclaim**, no more than 15% above the observed trough,
+   sustained buy pressure and two future time-separated BUY ticks may
+   qualify a **second-chance paper entry**. No simulated trough fill.
+4. Independent 2.1 exit experiments: observed 5% FDV loss trigger, sell
+   pressure, weak flow, trailing 10% after +15%, 45s max hold; first
+   profit objective +20% triggers a **50% partial exit intent**.
+   Every exit requires a **new distinct observed trade** for its FDV proxy.
+   A 5% stop trigger **does not cap actual or proxy loss**.
+5. Every accepted, screened, cancelled, second-chance, partial-exit and
+   closed result is available in dedicated ledgers, journal, replay,
+   `/api/state`, `/api/trades?strategy=selectiveV21`, CSV, and dashboard.
+   Rejected candidates keep subsequent observed peaks only while monitored;
+   lack of coverage is **unknown**, not zero runner probability.
+
+### Fixed observability
+
+- Original `.env` focus mode and 2.1 account settings override stale PowerShell
+  inherited environment variables when provided locally. A conflict name
+  (never a secret value) appears in `/api/state.config.overriddenShellSettings`.
+- Market pulse uses ledger `buys+sells` rather than nonexistent
+  `totals.count`. The observed $10K crossing requires two sequential
+  genuinely observed trade valuations. Any data gap invalidates a claim that
+  a whole market cycle was captured.
+
+### Local configuration
+
+```ini
+FOCUS_MODE=1
+FOCUS_ENTRY_MIN_USD=6000
+FOCUS_ENTRY_MAX_USD=10000
+FIRST_ALERT_PAPER_ENABLED=1
+SELECTIVE_FIRST_ALERT_ENABLED=1
+SELECTIVE_V21_ENABLED=1
+RUNNER_HOLD_ENABLED=1
+PAPER_ACCOUNT_STARTING_USD=1000
+PAPER_ACCOUNT_ENTRY_USD=50
+```
+
+These experiments are paper only. Keep your API key locally; no wallet or
+on-chain transaction route is present. `git pull` does not replace `.env`.
+No existing trading data is reset or backfilled by this update.
+
 ## Selective First Alert 2.0 — current research release
 
 **Original First Alert is preserved unchanged** as a baseline. A new

@@ -5,6 +5,7 @@ export const JOURNAL_STRATEGIES=Object.freeze([
  {key:'shadow',type:'shadow_trade'},
  {key:'firstAlert',type:'first_alert_trade'},
  {key:'selectiveFirstAlert',type:'selective_first_alert_trade'},
+ {key:'selectiveV21',type:'selective_v21_trade'},
  {key:'runnerHold',type:'runner_hold_trade'},
  {key:'firstRunner',type:'first_runner_trade'},
  {key:'earlyCap',type:'early_cap_trade'}

@@ -84,11 +84,11 @@ test('automation-first dashboard has no landing hero and preserves all three scr
 });
 
 
-test('three strategy cards show First Alert, Selective and Runner Hold without trade tables',()=>{
+test('three strategy cards show First Alert, Selective 2.0 and Selective 2.1 without tables',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- for(const id of ['focusEngine','focusFeedFirstAlert','focusFeedRunnerHold',
+ for(const id of ['focusEngine','focusFeedFirstAlert','focusFeedSelectiveV21',
   'focusFeedSelectiveFirstAlert','focusBand','focusCoverage','focusIntegrity'])
   assert.ok(html.includes('id="'+id+'"'),'Missing focused UI '+id);
  assert.equal((html.match(/class="focus-card"/g)||[]).length,3);
@@ -107,6 +107,9 @@ test('three strategy cards show First Alert, Selective and Runner Hold without t
  assert.ok(!js.includes("renderStrategy('momentum'"));
  assert.ok(!js.includes("renderStrategy('firstRunner'"));
  assert.ok(html.includes('data-focus="selectiveFirstAlert"'));
+ assert.ok(html.includes('data-focus="selectiveV21"'));
+ assert.ok(!html.includes('data-focus="runnerHold"'));
+ assert.ok(html.includes('id="paperAccountCash"'));
  assert.ok(!html.includes('data-focus="earlyCap"'));
  assert.ok(js.includes('SELECTIVE FIRST ALERT'));
  assert.ok(!html.includes('id="earlyCapStatus"'));

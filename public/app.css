@@ -532,3 +532,20 @@ footer{padding:13px 2px;opacity:.65}
  border-right:0;border-bottom:1px solid #2a3447;padding:15px}
 .focus-card:last-child{border-bottom:0}.focus-feed{max-height:430px}
 .focus-pnl{font-size:26px}.focus-foot{padding:13px}}
+
+/* Funded Selective 2.1 account: compact numbers, never a real-wallet claim. */
+.paper-account-strip{padding:13px 22px;border-top:1px solid #2a354a;
+ border-bottom:1px solid #2a354a;background:linear-gradient(110deg,#131d2c,#0e1523);
+ display:flex;flex-wrap:wrap;align-items:center;gap:12px 26px}
+.paper-account-heading{min-width:220px;display:flex;flex-direction:column;gap:3px}
+.paper-account-heading strong{font-size:11px;letter-spacing:.8px;color:#d5ebff}
+.paper-account-heading small,.paper-account-strip>small{font-size:9px;line-height:1.5;color:#9caec3}
+.paper-account-stats{display:grid;grid-template-columns:repeat(4,minmax(92px,1fr));flex:1;gap:14px}
+.paper-account-stats>div{display:flex;flex-direction:column;gap:3px}
+.paper-account-stats small{font-size:8px;font-weight:800;letter-spacing:.6px;color:#98a9c0}
+.paper-account-stats strong{font-size:20px;font-weight:850;color:#e1f3ff;font-variant-numeric:tabular-nums}
+.paper-account-strip>small{width:100%;font-style:normal}
+.focus-trade-status[data-status="WATCHING"]{color:#e7b3e5}
+@media(max-width:700px){.paper-account-strip{padding:14px}.paper-account-stats{
+ grid-template-columns:repeat(2,minmax(110px,1fr));gap:14px}
+ .paper-account-stats strong{font-size:18px}}
