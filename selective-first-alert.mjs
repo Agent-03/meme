@@ -14,6 +14,14 @@ export const DEFAULT_SELECTIVE_FIRST_ALERT_RULES=Object.freeze({
 const fresh=(x,r)=>x.isNewTrade===true&&Number.isSafeInteger(x.seq)&&
  x.tracking===true&&good(x.fdvUsd)&&finite(x.quoteAt)&&
  x.now>=x.quoteAt&&x.now-x.quoteAt<=r.quoteMaxAgeMs;
+// A watchlist signal can be promoted on a non-trade assessment tick.
+// Accept that SIGNAL only if an actual recently observed trade and confirmed
+// coverage support it. ENTRY and EXIT still require distinct new trades.
+const freshSignal=(x,r)=>Number.isSafeInteger(x.seq)&&x.tracking===true&&
+ good(x.fdvUsd)&&finite(x.quoteAt)&&x.now>=x.quoteAt&&
+ x.now-x.quoteAt<=r.quoteMaxAgeMs&&
+ (x.isNewTrade===true||finite(x.metrics?.lastTradeAgeMs)&&
+  x.metrics.lastTradeAgeMs>=0&&x.metrics.lastTradeAgeMs<=1500);
 const event=(p,action,at,extra={})=>({
  type:'selective_first_alert_trade',strategy:'SELECTIVE_FIRST_ALERT_V2',
  mint:p.mint,at,action,status:p.status,
@@ -38,7 +46,7 @@ const evidence=x=>({
 // research sample sometimes had concentrated buying. The fact is reported.
 export function selectiveEntryFailures(x,r=DEFAULT_SELECTIVE_FIRST_ALERT_RULES){
  const m=x.metrics||{},fail=[];
- if(!fresh(x,r))fail.push('NO_FRESH_CONFIRMED_TRADE');
+ if(!freshSignal(x,r))fail.push('NO_FRESH_CONFIRMED_TRADE');
  if(m.coverageConfirmed!==true||m.volumeComplete3s!==true)
   fail.push('INCOMPLETE_THREE_SECOND_COVERAGE');
  if(!finite(m.buySol3s)||m.buySol3s<r.minBuySol3s)
