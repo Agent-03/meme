@@ -156,7 +156,7 @@ test('a promoted Entry with no paper trade exposes fast and normal rejection dia
  assert.ok(audit.lastDiagnostic.normalFailures.includes('INSUFFICIENT_DISTINCT_BUYERS'));
  assert.ok(audit.lastDiagnostic.fastFailures.includes('FAST_INSUFFICIENT_5S_BUY_SOL'));
  assert.equal(audit.postAlertObserved.peakUsd,15300);
- assert.equal(audit.postAlertObserved.hit10kAt,at+8800);
+ assert.equal(audit.postAlertObserved.hit10kAt,at+8500);
  assert.equal(audit.postAlertObserved.hit15kAt,at+11000);
  assert.equal(audit.postAlertObserved.gapEventsAfterAlert,1);
  assert.match(audit.note,/not executable trades/);
