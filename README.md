@@ -18,6 +18,44 @@ npm.cmd start
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
 
+## Experimental fast-volume paper candidates + watchlist no-trade audit
+
+The original three-second **STANDARD** paper-entry confirmation remains available and unchanged for ordinary launches. A separate, experimental **FAST_VOLUME** lane now checks the uncommon high-volume launches that can move from $6K to $10K FDV in roughly a second. This is a paper-only hypothesis, not a validated profitable strategy.
+
+A FAST_VOLUME candidate must be in the existing paper-entry FDV band (default **$6K–$8.5K**), less than 25 seconds from local launch observation, have a confirmed fresh stream and SOL/USD quote, and satisfy **all** of the following: at least **3 SOL bought in the last 5 seconds**, five-second buying **at least 1.5× selling**, at least **2 distinct buying wallet addresses** in the last 3 and 5 seconds, at least 3 actual buy transactions in 5 seconds, **0.6 SOL bought in 3 seconds**, positive 3-second net buying, no wallet taking more than 85% of measured five-second buy SOL, less than 10% drawdown from the observed FDV peak, and no confirmed weakening/exit-risk state. These are observed wallet addresses and transaction data, not verified independent owners, proven low-bundle risk, or executable token quotes.
+
+The signal does **not** buy immediately. It opens a **PENDING_ENTRY** and needs at least **two separately observed eligible BUY ticks**, separated by at least 180ms, with **at least 650ms** elapsed from the signal, before simulating an entry **on the subsequent observed qualifying buy trade**. A sell transaction cannot advance confidence. Any failed check resets the consecutive qualification count. If FDV runs past $8.5K first, the paper entry cancels instead of chasing. The standard lane still needs about three seconds, three buyer wallets and the previously configured adjacent-window flow. The two lanes share the same $10K/$15K paper take-profits, fees/slippage assumptions, protective exit logic, and permanent Entry watchlist rules.
+
+**No Entry trade diagnostics:** Watchlist promotion remains independent of a paper buy. If a token is pinned with no paper position, the inspector now shows **NO PAPER TRADE**, both lane-specific failed checks, recent observed SOL volumes, wallet participation and when the checks were last made. Named checks are journaled as \`paper_entry_diagnostic\` records (changes and periodic snapshots only). \`npm.cmd run replay -- YOUR_TOKEN_MINT\` now includes \`noPaperEntryAudit\` with the last recorded failed checks plus observed FDV high/low **after** the Entry alert, and whether observed prices crossed $10K or $15K. These are **not hypothetical fills or guaranteed profits**: the stream may have incomplete coverage, no verified pool liquidity, high slippage or severe drawdowns.
+
+The default FAST_VOLUME values can be changed in \`.env\`:
+
+~~~env
+PAPER_FAST_VOLUME_ENABLED=1
+PAPER_FAST_CONFIRM_MS=650
+PAPER_FAST_MIN_BUY_SOL_5S=3.0
+PAPER_FAST_BUY_SELL_RATIO=1.50
+PAPER_FAST_MAX_WALLET_SHARE=0.85
+~~~
+
+To disable experimental fast-volume paper entries and keep the original conservative route, set \`PAPER_FAST_VOLUME_ENABLED=0\`. The new faster route needs independent historical forward testing; do not assume one historical missed runner justifies reducing risk checks.
+
+## Clean slate: reset the complete LOCAL paper account and trading history
+
+After stopping the live server with **Ctrl+C**, run these commands in the project folder on Windows PowerShell:
+
+~~~powershell
+git pull origin main
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\reset-trading-data.ps1 -ConfirmReset
+npm.cmd start
+~~~
+
+The reset script verifies MEME RADAR is stopped on the configured port, **backs up** the entire \`.data\` directory into a timestamped \`backups/meme-trading-backup-*.zip\`, then clears paper positions, Entries, dismissed Entries, rejected tokens, observation snapshots, replay files and the local journal under \`.data\`. It recreates a fresh \`.data\` directory. The backup is **outside** \`.data\` and \`backups/\` is Git-ignored. Source code, \`.env\`, API credentials, Git history and external audit exports remain untouched.
+
+The local \`.data/usage.json\` provider-message usage estimate is **preserved by default** because deleting it cannot reset PumpDev's actual usage or paid subscription allowance. There is an opt-in \`-ResetLocalUsageEstimate\` switch, but it is not recommended for normal paper-trading resets. If \`JOURNAL_DIR\` uses a custom path outside \`.data/journal\`, the script refuses to run rather than silently leave part of the trading history uncleared.
+
+The reset is destructive after a successful backup. It cannot affect remote wallets or on-chain transactions because this app never submits transactions.
+
 ## Automatic zero-execution paper trading — fast launch strategy
 
 The scanner can now **automatically simulate an entry on the first qualified early-volume signal**. It never interacts with a wallet, signs a blockchain transaction, or sends a buy/sell order. A launch event alone never opens a position: the engine requires a confirmed, current trade subscription; a fresh SOL/USD quote; a valid estimated FDV in the configured entry range; 3-second buying SOL volume of at least 0.6 SOL; at least three distinct buying wallets; positive net SOL buying; at least 1 SOL purchased in the last five seconds; and no excessive single-wallet buy concentration. These are unvalidated paper-research heuristics, not proof that buyers are independent or that a token is safe.
