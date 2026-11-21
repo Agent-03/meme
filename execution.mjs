@@ -27,6 +27,8 @@ export function captureExecutionEvidence(raw,trade,solUsd,receivedAt){
   quoteContextResolved:raw.quoteContextResolved===true,
   isCanonicalPool:raw.isCanonicalPool===true,
   canonicalPool:typeof raw.canonicalPool==='string'?raw.canonicalPool:null,
+  baseMint:typeof raw.baseMint==='string'?raw.baseMint:null,
+  observedMint:typeof raw.mint==='string'?raw.mint:null,
   poolQuoteReservesUi:positive(poolQuoteReservesUi)?poolQuoteReservesUi:null,
   poolBaseReservesUi:positive(poolBaseReservesUi)?poolBaseReservesUi:null,
   // These are intentionally not treated as confirmed AMM liquidity: curve
@@ -42,6 +44,9 @@ export function reserveAssessment(evidence){
   return {available:false,reason:'QUOTE_CONTEXT_UNRESOLVED'};
  if(evidence.isCanonicalPool!==true||!evidence.canonicalPool)
   return {available:false,reason:'CANONICAL_POOL_NOT_VERIFIED'};
+ if(evidence.baseMint&&evidence.observedMint&&
+  evidence.baseMint!==evidence.observedMint)
+  return {available:false,reason:'POOL_BASE_MINT_MISMATCH'};
  if(!positive(evidence.poolQuoteReservesUi)||!positive(evidence.poolBaseReservesUi))
   return {available:false,reason:'POOL_RESERVES_MISSING_OR_INVALID'};
  if(!positive(evidence.solUsd))return {available:false,reason:'USD_CONVERSION_UNAVAILABLE'};
