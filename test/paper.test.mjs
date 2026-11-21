@@ -292,7 +292,7 @@ test('closed position tracks later observed high and low without modifying reali
  const rules={...r,exitRequiresNextTrade:true};
  let p=stepPaper(null,tick(1,6500),rules).position;
  p=stepPaper(p,tick(2,6600),rules).position;
- p=stepPaper(p,tick(3,9500),rules).position;
+ p=stepPaper(p,tick(3,15000),rules).position;
  p=stepPaper(p,tick(4,9200),rules).position;
  assert.equal(p.status,'CLOSED');
  const originalProfit=p.realizedProxyPnlUsd;
@@ -308,7 +308,7 @@ test('one burst cannot qualify as post-exit recovery but spaced sustained sample
  const rules={...r,exitRequiresNextTrade:true};
  let p=stepPaper(null,tick(1,6500),rules).position;
  p=stepPaper(p,tick(2,6600),rules).position;
- p=stepPaper(p,tick(3,9000),rules).position;
+ p=stepPaper(p,tick(3,16000),rules).position;
  p=stepPaper(p,tick(4,8800),rules).position;
  const demand={...metrics,buySol3s:2,sellSol3s:.1,uniqueBuyers3s:5,
   buyWalletConcentration5s:.25,coverageConfirmed:true};
