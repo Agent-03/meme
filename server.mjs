@@ -15,6 +15,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSelectiveFirstAlert,DEFAULT_SELECTIVE_FIRST_ALERT_RULES} from './selective-first-alert.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -61,7 +62,7 @@ const discoveryReserve=Math.max(0,Math.min(100,Math.floor(Number(process.env.DIS
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 // Focus mode supersedes legacy 6K/9K watch-band values and 3K–4K sniper
 // settings, so old .env files cannot silently block 4K–5K entries.
-const focusEnabled=process.env.FOCUS_MODE!=='0';
+const focusEnabled=process.env.FOCUS_MODE==='1';
 const focusEntryMinUsd=Number(process.env.FOCUS_ENTRY_MIN_USD??4000);
 const focusEntryMaxUsd=Number(process.env.FOCUS_ENTRY_MAX_USD??5500);
 if(!Number.isFinite(focusEntryMinUsd)||!Number.isFinite(focusEntryMaxUsd)||
@@ -139,6 +140,37 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
+// Independent selective experiment; legacy First Alert remains untouched.
+const selectiveRules={...DEFAULT_SELECTIVE_FIRST_ALERT_RULES,
+ enabled:firstAlertRules.enabled&&process.env.SELECTIVE_FIRST_ALERT_ENABLED!=='0',
+ stakeUsd:Number(process.env.SELECTIVE_FIRST_ALERT_STAKE_USD??firstAlertRules.stakeUsd),
+ minBuySol3s:Number(process.env.SELECTIVE_FIRST_ALERT_MIN_BUY_SOL_3S??.75),
+ maxSpikePct3s:Number(process.env.SELECTIVE_FIRST_ALERT_MAX_SPIKE_PCT_3S??.80),
+ maxEntryChasePct:Number(process.env.SELECTIVE_FIRST_ALERT_MAX_CHASE_PCT??.12),
+ maxEntryWaitMs:Number(process.env.SELECTIVE_FIRST_ALERT_ENTRY_TIMEOUT_MS??5000),
+ hardStopPct:Number(process.env.SELECTIVE_FIRST_ALERT_HARD_STOP_PCT??.05),
+ profitArmPct:Number(process.env.SELECTIVE_FIRST_ALERT_PROFIT_ARM_PCT??.12),
+ trailingStopPct:Number(process.env.SELECTIVE_FIRST_ALERT_TRAIL_PCT??.08),
+ maxHoldMs:Number(process.env.SELECTIVE_FIRST_ALERT_MAX_HOLD_MS??45000),
+ softReviewMs:Number(process.env.SELECTIVE_FIRST_ALERT_SOFT_REVIEW_MS??8000),
+ softMinBuySol3s:Number(process.env.SELECTIVE_FIRST_ALERT_SOFT_MIN_BUY_3S??.25),
+ quoteMaxAgeMs:firstAlertRules.quoteMaxAgeMs,
+ entrySlippageBps:firstAlertRules.entrySlippageBps,
+ exitSlippageBps:firstAlertRules.exitSlippageBps,
+ feeBpsPerSide:firstAlertRules.feeBpsPerSide
+};
+if(!Object.entries(selectiveRules).every(([k,v])=>
+ k==='enabled'||Number.isFinite(v))||
+ selectiveRules.stakeUsd<=0||selectiveRules.minBuySol3s<=0||
+ selectiveRules.maxSpikePct3s<=0||selectiveRules.maxSpikePct3s>=5||
+ selectiveRules.maxEntryChasePct<=0||selectiveRules.maxEntryChasePct>=1||
+ selectiveRules.hardStopPct<=0||selectiveRules.hardStopPct>=1||
+ selectiveRules.profitArmPct<=0||selectiveRules.profitArmPct>=3||
+ selectiveRules.trailingStopPct<=0||selectiveRules.trailingStopPct>=1||
+ selectiveRules.maxEntryWaitMs<100||selectiveRules.maxEntryWaitMs>300000||
+ selectiveRules.maxHoldMs<1000||selectiveRules.maxHoldMs>3600000||
+ selectiveRules.softReviewMs<0||selectiveRules.softMinBuySol3s<0)
+ throw Error('Invalid SELECTIVE_FIRST_ALERT settings');
 const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
  enabled:!focusEnabled&&process.env.FIRST_RUNNER_ENABLED!=='0',
  stakeUsd:Number(process.env.FIRST_RUNNER_STAKE_USD??paperRules.stakeUsd),
@@ -153,7 +185,7 @@ if(!Number.isFinite(firstRunnerRules.stakeUsd)||firstRunnerRules.stakeUsd<=0||
  firstRunnerRules.maxEntryWaitMs<100||firstRunnerRules.maxEntryWaitMs>300000)
  throw Error('Invalid First Runner paper settings');
 const earlyCapRules={...DEFAULT_EARLY_CAP_RULES,
- enabled:process.env.EARLY_CAP_ENABLED!=='0',
+ enabled:false, // Retired: never re-enable from stale .env.
  stakeUsd:Number(process.env.EARLY_CAP_STAKE_USD??paperRules.stakeUsd),
  entryMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.EARLY_CAP_ENTRY_MIN_USD??3000),
  entryMaxUsd:focusEnabled?focusEntryMaxUsd:Number(process.env.EARLY_CAP_ENTRY_MAX_USD??4000),
@@ -274,6 +306,31 @@ function saveFirstAlertPositions(){
   writeFileSync(temp,JSON.stringify({version:1,positions:[...firstAlertPositions.values()]}));
   renameSync(temp,firstAlertPath);
  }catch(error){notice='First-alert position persistence error: '+String(error?.message||error).slice(0,120)}
+}
+// Independent selective ledger retains rejected candidate outcomes for audit.
+const selectivePath='.data/selective-first-alert-positions.json',selectivePositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(selectivePath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    selectivePositions.set(p.mint,p);
+}catch{}
+let selectiveSaveTimer=null;
+function queueSelectiveSave(){
+ if(demo||selectiveSaveTimer)return;
+ selectiveSaveTimer=setTimeout(()=>{selectiveSaveTimer=null;saveSelectivePositions()},300);
+ selectiveSaveTimer.unref?.();
+}
+function saveSelectivePositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tmp=selectivePath+'.tmp';
+  writeFileSync(tmp,JSON.stringify({version:1,positions:[...selectivePositions.values()]}));
+  renameSync(tmp,selectivePath);
+ }catch(error){notice='Selective paper persistence error: '+String(error?.message||error).slice(0,100)}
 }
 // Runner Hold never backfills previously observed First Alert entries.
 const runnerHoldPath='.data/runner-hold-positions.json',runnerHoldPositions=new Map();
@@ -431,7 +488,7 @@ function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.m
 function autoRetireCompletedEntry(mint,at=Date.now()){
  if(!pinnedEntries.has(mint)||dismissedEntries.has(mint))return false;
  const positions=[paperPositions,shadowPositions,firstAlertPositions,
-  runnerHoldPositions,firstRunnerPositions,earlyCapPositions].map(x=>x.get(mint));
+  selectivePositions,runnerHoldPositions,firstRunnerPositions,earlyCapPositions].map(x=>x.get(mint));
  if(!canAutoRemoveEntry(positions))return false;
  const token=items.get(mint),prior=token?.stage;
  pinnedEntries.delete(mint);dismissedEntries.add(mint);
@@ -457,6 +514,7 @@ const ledgers=()=>[
   {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
  ]:[]),
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
+ {positions:selectivePositions,tag:'selective_first_alert_trade',save:saveSelectivePositions,key:'selectiveFirstAlertStatus'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
  {positions:earlyCapPositions,tag:'early_cap_trade',save:saveEarlyCapPositions,key:'earlyCapStatus'}
 ];
@@ -565,7 +623,7 @@ function observeFeedState(now=Date.now()){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveRunnerHoldPositions();saveFirstRunnerPositions();saveEarlyCapPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveSelectivePositions();saveRunnerHoldPositions();saveFirstRunnerPositions();saveEarlyCapPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
