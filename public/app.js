@@ -365,7 +365,7 @@ function makeInspector(t){
  for(const [key,name,note]of [
   ['primary','PRIMARY PAPER','Confirmed momentum + target/stop rules'],
   ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
-  ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
+  ['firstAlert','FIRST ALERT','Dedicated $1,000 / $50 paper account; next observed-trade entry, any-sell exit'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
   ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
@@ -599,6 +599,11 @@ function focusTradeCard(r){
   detail.append(safe,e('p',null,'Signal: '+focusCap(r.signalFdvUsd)+
    ' · Entry: '+focusCap(r.entryFdvUsd)+
    ' · Stake: '+focusCap(r.stakeUsd)));
+  if(r.fundingMode==='FIRST_ALERT_FUNDED_V1'){
+   detail.append(e('p',null,'FIRST ALERT FUNDED ACCOUNT · $50 virtual stake · independent of 2.1'));
+  }else if(r.strategy==='firstAlert'){
+   detail.append(e('p',null,'LEGACY FIRST ALERT COMPARISON · not funded from current $1,000 account'));
+  }
   if(r.reason)detail.append(e('p',null,r.reason));
   if(r.entryEarlyEvidence){
    const evidence=r.entryEarlyEvidence.evidence||{};
@@ -691,6 +696,23 @@ async function refreshFocusFeed(key,{older=false}={}){
  }
 }
 function renderPaperAccount(){
+ const first=state.paperAccountFirstAlert||{};
+ const prefix='firstAlertAccount';
+ $(prefix+'Cash').textContent=usd(first.availableCashUsd);
+ $(prefix+'Exposure').textContent=usd(
+  (first.openCostBasisUsd||0)+(first.unresolvedCostBasisUsd||0));
+ $(prefix+'Pnl').textContent=focusSigned(first.realizedProxyPnlUsd);
+ $(prefix+'Equity').textContent=first.estimatedEquityUsd===null?
+  'UNVERIFIED':usd(first.estimatedEquityUsd);
+ $(prefix+'Note').textContent=
+  'FUNDED OPEN '+num(first.open??0,0)+
+  ' · CLOSED '+num(first.closed??0,0)+
+  ' · PENDING EXIT '+num(first.pendingExitIntents??0,0)+
+  ' · CAN FUND '+num(first.slotsAffordable??0,0)+' more $50 entries'+
+  ' · LEGACY UNFUNDED '+num(first.legacyUnfundedPositions??0,0)+
+  ' · POOL MODELED '+num(first.execution?.modeledClosed??0,0)+
+  '/'+num(first.closed??0,0)+' (hypothetical)'+
+  ' · never guaranteed fills';
  const account=state.paperAccountV21||{};
  $('paperAccountCash').textContent=usd(account.availableCashUsd);
  $('paperAccountExposure').textContent=usd((account.openCostBasisUsd||0)+(account.unresolvedCostBasisUsd||0));
@@ -721,7 +743,7 @@ function renderFocusPortfolio(){
   ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'First Alert + Selective 2.0 remain unchanged at $6K–$10K. 2.1 independently scouts $3K–$6K before the alert, then uses the older defensive fallback. No verified fills.';
+  'Two independent $1,000 accounts: new First Alert entries allocate $50, 2.1 scouts $3K–$6K. Earlier First Alert comparisons are excluded from the funded account. No verified fills.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);
