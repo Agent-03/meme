@@ -136,3 +136,23 @@ test('protected OPEN paper positions cannot be silently evicted by fresh discove
  assert.ok(plan.mints.includes('OPEN2'));
  assert.equal(plan.freshnessWaiting,1);
 });
+
+
+test('pending fast paper candidate retains discovery subscription slot above regular monitoring',()=>{
+ const pending=token({mint:'FAST-PENDING',paperStatus:'PENDING_ENTRY',
+  stage:'SAMPLING',startedTrackingAt:now-2000,launched:now-3000,tracking:true});
+ const regular=token({mint:'ROUTINE',stage:'SAMPLING',
+  launched:now-1000,startedTrackingAt:now-300,tracking:true});
+ const plan=chooseSubscriptionPlan([regular,pending],1,usdPerSol,DEFAULT_RULES,now,1);
+ assert.deepEqual(plan.mints,['FAST-PENDING']);
+ assert.equal(plan.reservedForFreshLaunches,1);
+});
+test('open pinned paper position is protected above a still-pending fast candidate',()=>{
+ const open=token({mint:'OPEN',stage:'ENTRY_WATCH',
+  entryPinnedAt:now-5000,paperStatus:'OPEN'});
+ const pending=token({mint:'FAST-PENDING',paperStatus:'PENDING_ENTRY',
+  launched:now-2000,startedTrackingAt:now-1000});
+ const plan=chooseSubscriptionPlan([open,pending],1,usdPerSol,DEFAULT_RULES,now,1);
+ assert.deepEqual(plan.mints,['OPEN']);
+ assert.equal(plan.freshnessWaiting,1);
+});
