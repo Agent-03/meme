@@ -39,6 +39,10 @@ test('demo server starts and its three-list UI retains cumulative trade counts',
   assert.equal(typeof before.capacity.discoveryReserveConfigured,'number');
   assert.equal(typeof before.rules.earlyMinUsd,'number');
   assert.equal(typeof before.rules.breakoutMaxUsd,'number');
+  assert.equal(before.intelligenceRules.fastEntryMinUsd,6000);
+  assert.equal(before.intelligenceRules.fastEntryMaxUsd,10000);
+  assert.equal(before.intelligenceRules.targetMinUsd,10000);
+  assert.equal(before.intelligenceRules.targetMaxUsd,11000);
   assert.equal(typeof before.tokens[0].coverage.confirmationTimeouts,'number');
   assert.ok(Object.hasOwn(before.tokens[0],'firstSignal'));
   assert.ok(Object.hasOwn(before.tokens[0],'subscriptionStatus'));
@@ -52,6 +56,10 @@ test('demo server starts and its three-list UI retains cumulative trade counts',
   assert.ok(item.market.totals.buys>=a.buys,'Lifetime buys cannot decrease');
   assert.ok(item.market.totals.sells>=a.sells,'Lifetime sells cannot decrease');
   assert.ok(item.market.totals.count>a.count,'New demo trades must increase cumulative count');
+  assert.ok(item.intelligence);
+  assert.equal(typeof item.intelligence.state,'string');
+  assert.equal(typeof item.intelligence.metrics.buySol3s==='number'||
+   item.intelligence.metrics.buySol3s===null,true);
   assert.ok(item.market.windows['5s'],'Independent rolling count is available');
  }finally{
   child.kill('SIGTERM');
