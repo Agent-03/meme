@@ -11,6 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {captureExecutionEvidence} from './execution.mjs';
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
@@ -592,7 +593,7 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
  }
 }
-function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
+function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!paperRules.enabled)return false;
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
@@ -607,7 +608,8 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
   mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd:quotedFdv,
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
   stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
-  lastTradeAt:lastTrade,intelligence:t.intelligence
+  lastTradeAt:lastTrade,intelligence:t.intelligence,
+  executionEvidence:isNewTrade?executionEvidence:null
  };
  if(!prior){
   updatePaperDiagnostic(t,current,now,capacityBlocked);
@@ -672,7 +674,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  }
  return false;
 }
-function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false){
+function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
  if(!prior&&!newAlert)return false;
@@ -681,7 +683,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  const current={
   mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
-  quoteAt:solUsdTime
+  quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null
  };
  const {position,events,changed}=advanceFirstAlertLedger(firstAlertPositions,current,
   prior?.ruleSnapshot||firstAlertRules,{newAlert,firstSignal:newAlert?t.firstSignal:null});
@@ -696,7 +698,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  }
  return changed||events.length>0;
 }
-function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
+function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
@@ -735,10 +737,10 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
   saveRejections();
  }
  updateSignal(t,now);
- const paperChange=updatePaper(t,now,isNewTrade,tradeSide,tradeCapSol);
+ const paperChange=updatePaper(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
  const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
   Number.isFinite(t.firstSignal.at);
- const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert);
+ const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
  return oldStage!==t.stage||paperChange||firstAlertChange;
 }
 function coverageGap(t,at,reason){
@@ -950,7 +952,8 @@ function handleMessage(raw){
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
     }
     t.paperSeq=(t.paperSeq??0)+1;
-    const changed=assess(t,now,true,trade.side,trade.capSol);
+    const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
+    const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
