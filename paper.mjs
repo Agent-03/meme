@@ -200,7 +200,7 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   entrySignalFdvUsd:p.signalFdvUsd??null,observedFdvUsd:good(fdv)?fdv:null,
   stakeUsd:p.stakeUsd??null,remainingFraction:p.remainingFraction??null,
   realizedProxyPnlUsd:p.realizedProxyPnlUsd??0,unrealizedProxyPnlUsd:unrealized,
-  exits:p.exits??[],reason:p.reason||null,
+  exits:p.exits??[],entryEvidence:p.entryEvidence??null,reason:p.reason||null,
   lastExitReason:p.lastExitReason??p.exits?.at(-1)?.reason??null,
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null,
   lastExitAt:p.lastExitAt??p.exits?.at(-1)?.at??null,
@@ -292,6 +292,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
     p.entryProxyFdvUsd=x.fdvUsd*(1+r.entrySlippageBps/10000);
     p.units=p.stakeUsd/(x.fdvUsd*(1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
     p.remainingFraction=1;p.lastObservedFdvUsd=x.fdvUsd;
+    p.entryEvidence={...(x.intelligence?.metrics||{}),observedAt:x.now,side:x.tradeSide};
     p.bestObservedFdvUsd=x.fdvUsd;
     p.reason='Paper opened after timed multi-observation confirmation; next live trade proxy';
     events.push(makeEvent('OPEN',p,x.now,{observedSequence:x.seq,
