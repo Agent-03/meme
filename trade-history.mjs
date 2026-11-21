@@ -41,6 +41,9 @@ export function tradeHistoryRow(key,p,token=null){
   mint:p.mint,name:token?.name??null,symbol:token?.symbol??null,
   status:p.status??'UNKNOWN',
   fundingMode:p.fundingMode??null,
+  sniperMode:p.sniperMode??null,
+  sniperEntryMinFdvUsd:p.sniperMode?number(p.ruleSnapshot?.sniperMinFdvUsd):null,
+  sniperEntryMaxFdvUsd:p.sniperMode?number(p.ruleSnapshot?.sniperMaxFdvUsd):null,
   isAccountFunded:key==='firstAlert'&&p.fundingMode==='FIRST_ALERT_FUNDED_V1',
   route:p.route??p.setupType??null,entryMode:p.mode??null,
   alertSource:p.alertSource??null,
@@ -152,7 +155,8 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
   'continuation_adjusted_score','continuation_screen_reasons',
   'alert_source','early_scout_fdv_usd','early_quality',
   'early_buy_sol_3s','early_net_sol_3s','early_screen_reasons',
-  'funding_mode','first_alert_account_funded'];
+  'funding_mode','first_alert_account_funded',
+  'sniper_mode','sniper_entry_min_fdv_usd','sniper_entry_max_fdv_usd'];
  const lines=[headers.map(csvSafe).join(',')];
  // Complete unpaginated export, not limited by dashboard page size.
  const all=listTradeHistory(maps,{query:{...q,page:1,limit:100},tokens});
@@ -182,7 +186,8 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
   r.entryEarlyEvidence?.evidence?.buySol3s??null,
   r.entryEarlyEvidence?.evidence?.netSol3s??null,
   (r.earlyScreen?.failures??[]).join('|'),
-  r.fundingMode,r.isAccountFunded
+  r.fundingMode,r.isAccountFunded,
+  r.sniperMode,r.sniperEntryMinFdvUsd,r.sniperEntryMaxFdvUsd
  ].map(csvSafe).join(',');
  for(const r of rows){
   lines.push(line(r,r.openedAt===null?'NO_ENTRY':'ENTRY',r.openedAt??r.signalAt,
