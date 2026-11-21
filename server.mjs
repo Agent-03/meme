@@ -429,8 +429,9 @@ function state(){
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
-   entryStatus:isPinned(t)?(decision.dropPct>=rules.rugDropPct?
-    'RISK ALERT':decision.qualified?'SIGNAL ACTIVE':t.tracking?'LONG-TERM MONITORING':'AWAITING STREAM'):null,
+   entryStatus:isPinned(t)?(!t.tracking?'AWAITING STREAM':
+    decision.dropPct>=rules.rugDropPct?'RISK ALERT':
+    decision.qualified?'SIGNAL ACTIVE':'LONG-TERM MONITORING'):null,
    subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):active.has(t.mint)?'requested':'inactive',
    decision:{...decision,flow:undefined},
    market:{...marketActivity(t.trades,now),totals:publicLedger(t.totals)},social:scoreEvidence(t.evidence,now)
