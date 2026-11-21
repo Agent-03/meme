@@ -49,12 +49,12 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
  const buy15=sol(w15.buySol),sell15=sol(w15.sellSol);
  const prevBuy3=sol(previous3.buySol);
  const previousRatio=buy3!==null&&prevBuy3!==null&&prevBuy3>0?buy3/prevBuy3:null;
+ const ageLaunch=now-(t.launched??now);
  const buyerConcentration=concentratedBuying(trades,now);
  const fastEntryFlow=w3.buys>=2&&w3.buyers>=2&&buy3!==null&&sell3!==null&&
   buy3>=0.35&&buy3>sell3&&(ageLaunch<=rules.firstBurstAgeMs||
   (prevBuy3!==null&&prevBuy3>=0.12));
  const early=earlyWalletSales(trades,t.launched??now,now);
- const ageLaunch=now-(t.launched??now);
  const fresh=t.tracking===true&&lastAge!==null&&lastAge<=rules.staleAfterMs;
  const volumeEveryWindow=buy3!==null&&buy3>=rules.runnerMinBuySol3s&&
   (ageLaunch<=rules.firstBurstAgeMs||
