@@ -13,7 +13,7 @@ import {stepPaper,paperSummary,DEFAULT_PAPER_RULES} from './paper.mjs';
 // Research only: no wallet, transactions or order-execution paths.
 try{
  for(const line of readFileSync('.env','utf8').split(/\r?\n/)){
-  const m=line.match(/^([A-Z_]+)=(.*)$/);
+  const m=line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
   if(m&&!process.env[m[1]])process.env[m[1]]=m[2].trim();
  }
 }catch{}
