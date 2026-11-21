@@ -330,8 +330,23 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
  if(!isTick||x.seq<=p.entrySequence||x.seq===p.lastExitSequence||
   x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
   x.now-x.quoteAt>r.quoteMaxAgeMs)return {position:p,events};
- p.lastObservedFdvUsd=x.fdvUsd;
- p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
+ if(p.pendingExit){
+   if(x.seq>p.pendingExit.triggerSequence&&x.now>p.pendingExit.triggerAt&&
+    x.now-p.pendingExit.triggerAt>=(r.exitExecutionDelayMs??0)){
+    const intent=p.pendingExit;
+    const executed=exitPosition(p,x,r,intent.fraction,intent.reason);
+    if(executed){
+     executed.exit.triggerAt=intent.triggerAt;
+     executed.exit.triggerFdvUsd=intent.triggerFdvUsd;
+     executed.exit.triggerSequence=intent.triggerSequence;
+     executed.exit.waitMs=x.now-intent.triggerAt;
+     p.lastExitSequence=x.seq;events.push(executed);
+    }
+   }
+   return {position:p,events};
+  }
+  p.lastObservedFdvUsd=x.fdvUsd;
+  p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
  if(x.fdvUsd>=p.entryFdvUsd*(1+r.armBreakEvenGainPct))p.advanced=true;
  const risk=x.intelligence?.state,metrics=x.intelligence?.metrics||{};
  const buy5=metrics.buySol5s,sell5=metrics.sellSol5s;
@@ -355,27 +370,35 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
    metrics.buySolPrevious3s>=0.3&&
    metrics.buySol3s<=metrics.buySolPrevious3s*0.4));
  let exit=null;
- // Hard protection and the agreed profit objectives take priority over a
+  const planExit=(fraction,reason)=>{
+   if(r.exitRequiresNextTrade===false)return exitPosition(p,x,r,fraction,reason);
+   const intent={reason,fraction:Math.min(p.remainingFraction,fraction),
+    triggerAt:x.now,triggerSequence:x.seq,triggerFdvUsd:x.fdvUsd};
+   p.pendingExit=intent;
+   return makeEvent('EXIT_INTENT',p,x.now,{reason,observedSequence:x.seq,
+    triggerFdvUsd:x.fdvUsd,execution:'PENDING_NEXT_OBSERVED_TRADE'});
+  };
+  // Hard protection and the agreed profit objectives take priority over a
  // momentary weakening badge. This allows normal pullbacks without allowing
  // the position to continue once it revisits the paper entry.
  if(immediateLoss||afterEntry)
-  exit=exitPosition(p,x,r,p.remainingFraction,immediateLoss?'BELOW_ENTRY':'RETURNED_TO_ENTRY');
+  exit=planExit(p.remainingFraction,immediateLoss?'BELOW_ENTRY':'RETURNED_TO_ENTRY');
  else if(x.fdvUsd>=r.finalTargetUsd)
-  exit=exitPosition(p,x,r,p.remainingFraction,'FINAL_TARGET');
+  exit=planExit(p.remainingFraction,'FINAL_TARGET');
  else if(x.fdvUsd>=r.firstTargetUsd&&p.remainingFraction>=0.999)
-  exit=exitPosition(p,x,r,r.firstTakeFraction,'FIRST_TARGET');
+  exit=planExit(r.firstTakeFraction,'FIRST_TARGET');
  else if(warningConfirmed)
-  exit=exitPosition(p,x,r,p.remainingFraction,'CONFIRMED_SELL_PRESSURE');
+  exit=planExit(p.remainingFraction,'CONFIRMED_SELL_PRESSURE');
  else if(p.remainingFraction<0.999&&
   drawdownFromTradePeak>=(r.postTakeProfitTrailPct??0.12))
-  exit=exitPosition(p,x,r,p.remainingFraction,'TRAILING_STOP_AFTER_PROFIT');
+  exit=planExit(p.remainingFraction,'TRAILING_STOP_AFTER_PROFIT');
  else if(p.remainingFraction<0.999&&fadingConfirmed)
-  exit=exitPosition(p,x,r,p.remainingFraction,'CONFIRMED_VOLUME_FADE_AFTER_PROFIT');
+  exit=planExit(p.remainingFraction,'CONFIRMED_VOLUME_FADE_AFTER_PROFIT');
  else if(absoluteTimeLimit)
-  exit=exitPosition(p,x,r,p.remainingFraction,'ABSOLUTE_MAX_HOLD_OBSERVED');
+  exit=planExit(p.remainingFraction,'ABSOLUTE_MAX_HOLD_OBSERVED');
  else if(heldTooLong&&!healthyFlow&&
   (sellDominant||drawdownFromTradePeak>=0.06))
-  exit=exitPosition(p,x,r,p.remainingFraction,'TIME_LIMIT_WITH_WEAKENING');
+  exit=planExit(p.remainingFraction,'TIME_LIMIT_WITH_WEAKENING');
 
  if(exit){p.lastExitSequence=x.seq;events.push(exit)}
  return {position:p,events};
