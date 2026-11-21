@@ -51,6 +51,17 @@ test('demo recording writes launches/trades to disk and serves actual observed r
   assert.ok(replay.signalHistory.events.length>=1,'Observed demo signal changes must be recorded for replay');
   assert.ok(replay.signalHistory.events.every(e=>typeof e.to==='string'));
   assert.ok(replay.coverage.slotMissingOnTrades>0,'Demo does not pretend on-chain slots exist');
+  const submitted=await fetch(base+'/api/evidence',{
+   method:'POST',headers:{'content-type':'application/json'},
+   body:JSON.stringify({mint,event:{id:'claimed-1',source:'x',
+    url:'https://x.com/example/status/1234567',
+    observedAt:new Date().toISOString(),verified:true,independent:true,engagement:10000}})
+  });
+  assert.equal(submitted.status,202);
+  assert.equal((await submitted.json()).verification,'USER_SUBMITTED_UNVERIFIED');
+  const afterEvidence=await(await fetch(base+'/api/state')).json();
+  assert.equal(afterEvidence.tokens.find(t=>t.mint===mint).social.count,0,
+   'Caller-submitted claims must not count as independently verified social proof');
   const health=await (await fetch(base+'/api/health')).json();
   assert.equal(health.journal.enabled,true);
   assert.equal(health.journal.dropped,0);
