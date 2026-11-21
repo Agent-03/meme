@@ -165,8 +165,13 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
    now-t.startedTrackingAt<Math.min(15000,rules.maxSampleMs)&&
    now-t.launched<=45000));
+ const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN').length;
+ // A new launch should not evict a live OPEN paper position whose stop/TP
+ // depends on receiving future trade observations. Report the capacity conflict
+ // instead of pretending both streams can be monitored at once.
+ const protectedPins=Math.max(pins.length?1:0,Math.min(openPaperCount,slots));
  const reserve=Math.min(Math.max(0,Math.floor(Number(discoveryReserve)||0)),fresh.length,
-  Math.max(0,slots-(pins.length?1:0)));
+  Math.max(0,slots-protectedPins));
  const pinnedSelected=pins.slice(0,Math.max(0,slots-reserve));
  const remaining=Math.max(0,slots-pinnedSelected.length);
  // Deliberately reserve first opportunities for newly launched, not continuously held older monitors.
