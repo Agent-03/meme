@@ -12,13 +12,13 @@ export const DEFAULT_SELECTIVE_V21_RULES=Object.freeze({
  minimumConfirmSpacingMs:350,minimumConfirmationBuys:2,
  // Fast continuation is independent of the 12% direct chase ceiling.
  // Trade only observed entries in a strict $8K-$11K FDV research window.
- continuationEnabled:true,continuationMinFdvUsd:8000,
+ continuationEnabled:false,continuationMinFdvUsd:8000,
  continuationMaxFdvUsd:11000,continuationWindowMs:25000,
  continuationMinBuySol3s:1.5,continuationMinNetBuySol3s:0.8,
  continuationMinBuys3s:4,continuationMinBuyers3s:3,
  continuationMaxSellBuyRatio:.35,continuationMaxWalletShare:.80,
  continuationMinAdjustedQuality:65,continuationConfirmSpacingMs:120,
- earlyEnabled:true,earlyMinFdvUsd:3000,earlyMaxFdvUsd:6000,
+ earlyEnabled:false,earlyMinFdvUsd:3000,earlyMaxFdvUsd:6000,
  earlySignalWindowMs:20000,earlyMaxWaitMs:12000,
  earlyMinBuySol3s:.75,earlyMinNetSol3s:.35,
  earlyMinBuys3s:3,earlyMinBuyers3s:2,
@@ -204,9 +204,32 @@ const confirmBuy=(p,x,r,mode)=>{
 };
 export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
  {newAlert=false,firstSignal=null,canFund=true,
-  baselineAlert=false,baselineSignal=null}={}){
+  baselineAlert=false,baselineSignal=null,
+  restoreOriginalBaseline=false}={}){
  const p=previous?structuredClone(previous):null,events=[];
  if(!r.enabled)return {position:p,events};
+ // This is an explicit downgrade of unfilled experimental signals only.
+ // OPEN positions must retain their original exit rules and reserved cash.
+ // Historical CLOSED/UNRESOLVED positions remain untouched.
+ if(restoreOriginalBaseline&&p&&
+  ['WATCHING','PENDING_ENTRY'].includes(p.status)){
+  if(p.alertSource==='EARLY_SCOUT'&&!baselineAlert){
+   p.status='CANCELLED';p.closedAt=x.now;
+   p.reason='ORIGINAL_2_1_RESTORE_CANCELLED_UNFILLED_EARLY_SCOUT';
+   p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
+   events.push(journalEvent(p,'CANCEL',x.now,{
+    reason:p.reason,observedSequence:x.seq,
+    note:'An unfilled experimental early candidate is retired; no cash allocated or paper exit.'}));
+   return {position:p,events};
+  }
+  if(r.earlyEnabled||r.continuationEnabled){
+   r={...r,earlyEnabled:false,continuationEnabled:false};
+   p.ruleSnapshot={...r};
+   p.rulesetVersion='2.1-original-restore-v1';
+   events.push(journalEvent(p,'RESTORE_ORIGINAL_ENTRY_RULES',x.now,{
+    note:'Unfilled baseline candidate now uses the original direct/pullback rules only. Any existing OPEN positions are unaffected.'}));
+  }
+ }
  if(!p){
   if(!newAlert||!firstSignal||x.entryDismissed||!Number.isSafeInteger(x.seq))return {position:null,events};
   const at=finite(firstSignal.at)?firstSignal.at:x.now;
@@ -235,7 +258,7 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
    earlyScreen:null,ruleSnapshot:{...r},
    rulesetVersion:firstSignal.setupType==='EARLY_FLOW_SCOUT'?
     '2.1-early-3k6k-v1':r.continuationEnabled?
-    '2.1-continuation-v1':'2.1-defense-v1',
+    '2.1-continuation-v1':'2.1-original-restored-v1',
    reason:'Watching fresh trades for stable buy confirmation or measured pullback/reclaim'};
   events.push(journalEvent(pos,'ALERT',x.now,{observedSequence:x.seq,
    quality:q,reason:pos.reason}));
@@ -335,20 +358,20 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   const direct=x.now<=p.alertAt+r.directWindowMs&&
    !p.sawRiskSignal&&x.fdvUsd<=p.alertFdvUsd*(1+r.maxChasePct)&&
    finite(x.spikePct3s)&&x.spikePct3s<r.maxSpikePct3s;
-  const early=assessV21EarlyScout(x,r);
+  const early=r.earlyEnabled?assessV21EarlyScout(x,r):null;
   const earlyInTime=p.alertSource==='EARLY_SCOUT'&&
    x.now<=p.alertAt+r.earlyMaxWaitMs;
   const earlyWithinChase=positive(p.earlyScoutFdvUsd)&&
    x.fdvUsd<=p.earlyScoutFdvUsd*(1+r.earlyMaxChasePct);
-  const earlyReady=earlyInTime&&earlyWithinChase&&early.eligible;
-  if(p.alertSource==='EARLY_SCOUT')p.earlyScreen=early;
+  const earlyReady=earlyInTime&&earlyWithinChase&&early?.eligible===true;
+  if(p.alertSource==='EARLY_SCOUT'&&early)p.earlyScreen=early;
   const continuationWindow=x.now<=p.alertAt+r.continuationWindowMs;
   const withinContinuationBand=x.fdvUsd>=r.continuationMinFdvUsd&&
    x.fdvUsd<=r.continuationMaxFdvUsd;
-  const continuation=assessV21Continuation(x,r);
+  const continuation=r.continuationEnabled?assessV21Continuation(x,r):null;
   // Audit actual 8K-11K observations, including the ones we skip.
   // Preserve a compact latest snapshot; only journal changing explanations.
-  if(continuationWindow&&withinContinuationBand){
+  if(r.continuationEnabled&&continuationWindow&&withinContinuationBand){
    p.continuationScreen=continuation;
    const signature=(continuation.eligible?'ELIGIBLE':continuation.failureReasons.join('|'));
    if(signature!==p.continuationScreenSignature){
@@ -361,7 +384,8 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
      evidence:continuation.evidence}));
    }
   }
-  const strongContinuation=continuationWindow&&continuation.eligible;
+  const strongContinuation=r.continuationEnabled&&continuationWindow&&
+   continuation?.eligible===true;
   // Recovery remains available, normal direct rules remain unchanged.
   // The continuation lane is allowed only inside the strict FDV ceiling.
   // When an actual pullback/reclaim is available, preserve its distinct
@@ -374,11 +398,11 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   const evaluated=entryFailuresV21(x,r);
   p.latestQuality=evaluated.quality;
   p.screeningReasons=p.alertSource==='EARLY_SCOUT'?
-   (earlyWithinChase?early.failures:['EARLY_CHASE_LIMIT_EXCEEDED']):
+   (earlyWithinChase?(early?.failures??['EARLY_DISABLED']):['EARLY_CHASE_LIMIT_EXCEEDED']):
    setup==='STRONG_CONTINUATION'?
    continuation.failureReasons:evaluated.failures;
   const entryFailures=setup==='EARLY_FLOW_CONFIRMATION'?
-   early.failures:setup==='STRONG_CONTINUATION'?
+   (early?.failures??['EARLY_DISABLED']):setup==='STRONG_CONTINUATION'?
    continuation.failureReasons:evaluated.failures;
   if(!setup||entryFailures.length){
    p.status='WATCHING';p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
