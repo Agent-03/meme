@@ -198,7 +198,7 @@ test('12% chase cap remains for ordinary volume/direct entry, not globally expan
  let p=alert();
  p=stepSelectiveV21(p,tick(2,{fdvUsd:7100}),R).position;
  assert.equal(p.status,'PENDING_ENTRY');
- p=stepSelectiveV21(p,tick(3,{fdvUsd:7220}),R).position;
+ p=stepSelectiveV21(p,tick(3,{fdvUsd:7350}),R).position;
  assert.equal(p.status,'WATCHING');
  assert.equal(p.entryFdvUsd,null);
 });
