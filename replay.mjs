@@ -61,6 +61,11 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const firstAlertOpen=firstAlertEvents.find(e=>e.action==='OPEN')||null;
  const firstAlertExits=firstAlertEvents.filter(e=>e.action==='EXIT'&&e.exit);
  const firstAlertLast=firstAlertEvents.at(-1)||null;
+ const selectiveEvents=unique.filter(e=>e.type==='selective_first_alert_trade'&&e.strategy==='SELECTIVE_FIRST_ALERT_V2');
+ const selectiveAlert=selectiveEvents.find(e=>e.action==='ALERT'||e.action==='FILTERED')||null;
+ const selectiveOpen=selectiveEvents.find(e=>e.action==='OPEN')||null;
+ const selectiveExits=selectiveEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const selectiveLast=selectiveEvents.at(-1)||null;
  const earlyCapEvents=unique.filter(e=>e.type==='early_cap_trade'&&e.strategy==='EARLY_CAP_SNIPER');
  const earlyCapSignal=earlyCapEvents.find(e=>e.action==='ALERT')||null;
  const earlyCapOpen=earlyCapEvents.find(e=>e.action==='OPEN')||null;
@@ -248,6 +253,27 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     entryFdvUsd:e.entryFdvUsd??null,alertFdvUsd:e.alertFdvUsd??null,
     realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
    caveat:'Independent first-alert counterfactual. Entry uses next observed trade after first watchlist alert; first sell or FDV below entry queues an exit for the next observed trade. All values are research-only, not executable quotes.'
+  },
+  selectiveFirstAlertSimulation:{
+   available:selectiveEvents.length>0,paperOnly:true,shadowOnly:true,
+   strategy:'SELECTIVE_FIRST_ALERT_V2',
+   status:selectiveLast?.status??'NO_RECORDED_SELECTIVE_ALERT',
+   signalAt:selectiveAlert?.at??null,
+   signalObservedFdvUsd:selectiveAlert?.alertFdvUsd??null,
+   openedAt:selectiveOpen?.at??null,
+   entryObservedFdvUsd:selectiveOpen?.entryFdvUsd??null,
+   entryObservedSequence:selectiveOpen?.observedSequence??null,
+   signalEvidence:selectiveAlert?.signalEvidence??null,
+   rejectedReasons:selectiveLast?.filterReasons??selectiveAlert?.filterReasons??[],
+   exits:selectiveExits.map(e=>({...e.exit})),
+   execution:recordedExecution(selectiveOpen,selectiveExits,selectiveLast),
+   realizedProxyPnlUsd:selectiveLast?.realizedProxyPnlUsd??null,
+   events:selectiveEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    reason:e.reason??e.exit?.reason??null,observedSequence:e.observedSequence??null,
+    filterReasons:e.filterReasons??[],signalEvidence:e.signalEvidence??null,
+    entryEvidence:e.entryEvidence??null,
+    entryFdvUsd:e.entryFdvUsd??null,realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
+   caveat:'Only captured observations and explicit filters; no backfill or demonstrated executable fills.'
   },
   earlyCapSimulation:{
    available:earlyCapEvents.length>0,paperOnly:true,shadowOnly:true,
