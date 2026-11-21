@@ -3,6 +3,7 @@ import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
+import {analyzeToken,chooseSubscriptions,DEFAULT_RULES} from './decision.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -14,13 +15,34 @@ try{
 const demo=process.argv.includes('--demo');
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
-const maxSubscriptions=Math.max(0,Math.min(25,Number(process.env.MAX_TRACKED_TOKENS||8)));
+const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
+const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
+const rules={...DEFAULT_RULES,
+ entryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
+ entryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
+ minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
+ minUniqueBuyers:Number(process.env.MIN_15S_UNIQUE_BUYERS||3),
+ rugDropPct:Number(process.env.SUSPECTED_COLLAPSE_DROP||0.4)};
+if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const quota=Math.max(0,Number(process.env.PUMPDEV_TRADE_MESSAGE_QUOTA||50000));
 const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
 const resetTimestamp=Date.parse(resetAt);
 const items=new Map(),listeners=new Set(),active=new Set();
+const rejectionFile='.data/rejections.json',persistedRejections=new Map();
+try{
+ const existing=JSON.parse(readFileSync(rejectionFile,'utf8'));
+ for(const x of Array.isArray(existing)?existing:[]){
+  if(typeof x?.mint==='string'&&typeof x.reason==='string')persistedRejections.set(x.mint,x);
+ }
+}catch{}
+function saveRejections(){
+ try{
+  mkdirSync('.data',{recursive:true});
+  writeFileSync(rejectionFile,JSON.stringify([...persistedRejections.values()].slice(-5000)));
+ }catch{}
+}
 let ws,connected=false,authed=false,retry=1000,launches=0,totalTrades=0,notice='';
 let solUsd=Number(process.env.SOL_USD_PRICE)||null,solUsdTime=solUsd?Date.now():null,solUsdSource=solUsd?'manual':'unavailable';
 let usage={cycleResetAt:resetAt,count:0,startedAt:new Date().toISOString()};
@@ -69,12 +91,16 @@ function emit(){
  },180).unref?.();
 }
 function normalizeMetadataToken(x){
- const capSol=normalizeMarketCap(x);
+ const capSol=normalizeMarketCap(x),creator=safe(x.traderPublicKey||x.creator||x.creatorPublicKey,50);
+ const previous=persistedRejections.get(x.mint);
  return {
   mint:x.mint,name:safe(x.name)||'Unnamed',symbol:safe(x.symbol)||'—',
   launched:Date.now(),description:'',image:null,links:{},
   metadata:'pending',metadataError:null,metadataSource:null,uri:safe(x.uri,600),
-  trades:[],evidence:[],capSol,capObserved:capSol===null?null:Date.now(),
+  trades:[],evidence:[],capSol,capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
+  creator,creatorInitialBuySol:Number.isFinite(x.solAmount)?x.solAmount:null,
+  stage:previous?'REJECTED':'QUEUED',decisionReason:previous?.reason||'Queued for initial trade sample',
+  startedTrackingAt:null,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
 }
@@ -112,14 +138,40 @@ function create(event){
 function send(method,keys){
  if(ws?.readyState===1)ws.send(JSON.stringify(keys?{method,keys}:{method}));
 }
+function assess(t,now=Date.now()){
+ const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
+ t.stage=result.stage;t.decisionReason=result.reason;t.decision=result;
+ if(t.stage==='REJECTED'&&oldStage!=='REJECTED'){
+  persistedRejections.set(t.mint,{mint:t.mint,reason:result.reason,at:now});
+  saveRejections();
+ }
+ return oldStage!==t.stage;
+}
 function sync(){
- if(!connected||demo||!authed){return}
- const want=new Set(available()>0?[...items.values()].filter(t=>Date.now()-t.launched<trackingMs).slice(-maxSubscriptions).map(t=>t.mint):[]);
- const remove=[...active].filter(m=>!want.has(m)),add=[...want].filter(m=>!active.has(m));
+ if(!connected||demo||!authed)return;
+ const now=Date.now();
+ for(const t of items.values())assess(t,now);
+ const chosen=(!enforceLocalQuota||available()>0)?
+  chooseSubscriptions([...items.values()],maxSubscriptions,solUsd,rules,now):[];
+ const want=new Set(chosen);
+ const remove=[...active].filter(m=>!want.has(m));
+ const add=[...want].filter(m=>!active.has(m));
+ // Remove rejected/expired tokens immediately before allocating replacement slots.
  if(remove.length)send('unsubscribeTokenTrade',remove);
  if(add.length)send('subscribeTokenTrade',add);
- remove.forEach(m=>active.delete(m));add.forEach(m=>active.add(m));
- for(const t of items.values())t.tracking=active.has(t.mint);
+ remove.forEach(m=>active.delete(m));
+ add.forEach(m=>active.add(m));
+ for(const t of items.values()){
+  const was=t.tracking;t.tracking=active.has(t.mint);
+  if(t.tracking&&!was){
+   if(t.startedTrackingAt===null)t.startedTrackingAt=now;
+   if(t.stage==='QUEUED')t.stage='SAMPLING';
+   t.decisionReason='Streaming early buys, sells and unique buyer wallets';
+  }
+  if(!t.tracking&&was&&t.stage!=='REJECTED'&&t.stage!=='EXPIRED'){
+   t.decisionReason='Paused: monitoring slot rotated to a higher-priority token';
+  }
+ }
  if(remove.length||add.length)emit();
 }
 function handleMessage(raw){
@@ -141,11 +193,16 @@ function handleMessage(raw){
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade){
     appendTrade(t.trades,trade,now);
-    if(trade.capSol!==null){t.capSol=trade.capSol;t.capObserved=now}
+    if(trade.capSol!==null){
+     t.capSol=trade.capSol;t.capObserved=now;
+     t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
+    }
+    const changed=assess(t,now);
+    if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
   }
-  if(available()<=0)sync();
+  if(enforceLocalQuota&&available()<=0)sync();
  }
 }
 function connect(){
@@ -194,7 +251,7 @@ else{
    const now=Date.now(),side=Math.random()>.43?'buy':'sell';
    const x={at:now,side,wallet:'DemoWallet'+Math.floor(Math.random()*30),sol:Math.random()*.4,
     capSol:Math.max(3,(t.capSol||28)+(Math.random()-.47)*1.2)};
-   appendTrade(t.trades,x,now);t.capSol=x.capSol;t.capObserved=now;
+   appendTrade(t.trades,x,now);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;assess(t,now);
   }
   emit();
  },270).unref?.();
@@ -202,6 +259,20 @@ else{
 setInterval(()=>{sync();emit()},1000).unref?.();
 function state(){
  const now=Date.now();
+ const tokens=[...items.values()].reverse().slice(0,160).map(t=>{
+  const decision=t.decision||analyzeToken(t,now,solUsd,rules);
+  return {
+   mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
+   description:t.description,image:t.image,links:t.links,
+   metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
+   cap:t.capSol,capSol:t.capSol,capUsd:t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
+   capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
+   creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
+   stage:t.stage,decisionReason:t.decisionReason,
+   decision:{...decision,flow:undefined},
+   market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
+  };
+ });
  return {
   mode:demo?'DEMO':'LIVE',connected:demo||connected,authed:demo||authed,notice,launches,
   subscriptions:demo?Math.min(5,items.size):active.size,trades:totalTrades,
@@ -212,14 +283,16 @@ function state(){
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},
-  tokens:[...items.values()].reverse().slice(0,120).map(t=>({
-   mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
-   description:t.description,image:t.image,links:t.links,
-   metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
-   cap:t.capSol,capSol:t.capSol,capUsd:t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
-   capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
-   market:marketActivity(t.trades,now),social:scoreEvidence(t.evidence,now)
-  }))
+  rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
+    minBuySol:rules.minBuySol,minUniqueBuyers:rules.minUniqueBuyers},
+  pipeline:{
+    launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
+    queued:tokens.filter(t=>t.stage==='QUEUED').length,
+    entries:tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking).length,
+    rejected:tokens.filter(t=>t.stage==='REJECTED').length
+  },
+  tokens
+
  };
 }
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
