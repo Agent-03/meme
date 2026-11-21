@@ -5,7 +5,8 @@ export const JOURNAL_STRATEGIES=Object.freeze([
  {key:'shadow',type:'shadow_trade'},
  {key:'firstAlert',type:'first_alert_trade'},
  {key:'runnerHold',type:'runner_hold_trade'},
- {key:'firstRunner',type:'first_runner_trade'}
+ {key:'firstRunner',type:'first_runner_trade'},
+ {key:'earlyCap',type:'early_cap_trade'}
 ]);
 const number=x=>typeof x==='number'&&Number.isFinite(x);
 export function auditReplayStrategies(events=[]){
