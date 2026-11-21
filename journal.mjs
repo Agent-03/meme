@@ -46,7 +46,10 @@ export function launchRecord(e,at=Date.now(),solUsd=null){
   signature:bounded(e.signature,128),quoteMint:bounded(e.quoteMint,80),
   uri:bounded(e.uri,600),initialSolBuy:finite(e.solAmount),
   initialTokenBuy:finite(e.tokenAmount),
-  capSol:finite(e.marketCapSol)??finite(e.marketCapQuote),
+  capSol:e.quoteContextResolved===false||
+   (e.quoteMint&&e.quoteMint!=='So11111111111111111111111111111111111111112')?
+   null:finite(e.marketCapSol)??finite(e.marketCapQuote),
+  capQuote:finite(e.marketCapQuote),
   solUsd:finite(solUsd),marketContext:marketContext(e),...extractChainOrder(e)
  };
 }
