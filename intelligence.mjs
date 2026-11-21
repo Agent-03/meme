@@ -105,7 +105,9 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
    'Pinned qualified setup in the fast $6K–$10K FDV entry-watch zone':
    'Entry stays pinned; current conditions do not establish a fresh entry';
  }else if(runner){
-  state='POTENTIAL_RUNNER';reason='Continuous SOL buying in adjacent 3-second windows with broad wallet participation';
+  state='POTENTIAL_RUNNER';reason=ageLaunch<=rules.firstBurstAgeMs&&prevBuy3===null?
+   'Fast launch burst with broad buying; multi-window continuity not yet established':
+   'Sustained SOL buying across short windows with broad wallet participation';
  }
  const metrics={
   asOf:now,fdvUsd:fdv,entryFdvUsd:entryFdv,buys3s:w3.buys,sells3s:w3.sells,
