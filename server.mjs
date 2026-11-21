@@ -7,6 +7,7 @@ import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs'
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
+import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -172,7 +173,7 @@ function normalizeMetadataToken(x){
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
-  checkpointDone:[],
+  checkpointDone:[],intelligence:null,
   subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
@@ -221,6 +222,10 @@ function saveSnapshot(){
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
    coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
+   intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
+    since:t.intelligence.since,lastChangeAt:t.intelligence.lastChangeAt,
+    firstRunnerAt:t.intelligence.firstRunnerAt,firstExitWarningAt:t.intelligence.firstExitWarningAt,
+    transitions:t.intelligence.transitions}:null,
    creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:t.entryPinnedAt,entryDismissed:!!t.entryDismissed,
@@ -264,6 +269,8 @@ function restoreSnapshot(){
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
+   t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
+    saved.intelligence:null;
    const oldStage=String(saved.stage||'');
    t.entryPinnedAt=pinnedEntries.get(t.mint)?.pinnedAt??null;
    t.entryDismissed=dismissedEntries.has(t.mint);
@@ -295,12 +302,29 @@ function create(event){
 function send(method,keys){
  if(ws?.readyState===1)ws.send(JSON.stringify(keys?{method,keys}:{method}));
 }
+function updateSignal(t,now=Date.now()){
+ const evaluation=evaluateIntelligence(t,now,solUsd,INTELLIGENCE_RULES);
+ const previous=t.intelligence?.state??null;
+ const next=transitionIntelligence(t.intelligence,evaluation,now,INTELLIGENCE_RULES);
+ t.intelligence=next;
+ if(next.changed){
+  record({type:'research_signal',mint:t.mint,at:now,
+   signal:next.state,reason:next.reason,priorState:previous,
+   evidence:evaluation.evidence,
+   capSol:t.capSol,solUsd,
+   coverage:{tracking:t.tracking,lastConfirmedAt:t.lastConfirmedAt,
+    gaps:t.coverageGaps,firstConfirmedAt:t.firstConfirmedAt},
+   researchOnly:true});
+ }
+ return next.changed;
+}
 function assess(t,now=Date.now()){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
   t.firstSignal={
    at:now,setupType:result.setupType,capUsd:result.capUsd,capSol:t.capSol,
+   firstRunnerAt:t.intelligence?.firstRunnerAt??null,
    baselineUsd:result.baselineUsd,
    buySol15s:result.flow['15s'].buySol,buyers15s:result.flow['15s'].buyers,
    buyShare15s:result.flow['15s'].buyShare,flowStrength:result.strength,
@@ -331,6 +355,7 @@ function assess(t,now=Date.now()){
   persistedRejections.set(t.mint,{mint:t.mint,reason:result.reason,at:now});
   saveRejections();
  }
+ updateSignal(t,now);
  return oldStage!==t.stage;
 }
 function coverageGap(t,at,reason){
@@ -451,6 +476,7 @@ function sync(){
    t.decisionReason=isPinned(t)?
     'Pinned entry has interrupted live coverage; awaiting capacity or reconnection':
     'Trade stream interrupted; awaiting fresh monitoring slot';
+  updateSignal(t,now);
  }
  if(remove.length||add.length)emit();
 }
@@ -622,6 +648,7 @@ function state(){
    capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
    creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
+   intelligence:t.intelligence?{...t.intelligence,changed:undefined,pendingState:undefined,pendingAt:undefined}:null,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
    firstSignal:t.firstSignal||null,
@@ -660,6 +687,10 @@ function state(){
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
    minUniqueBuyers:rules.minUniqueBuyers},
+  intelligenceRules:{fastEntryMinUsd:INTELLIGENCE_RULES.fastEntryMinUsd,
+   fastEntryMaxUsd:INTELLIGENCE_RULES.fastEntryMaxUsd,
+   targetMinUsd:INTELLIGENCE_RULES.targetMinUsd,targetMaxUsd:INTELLIGENCE_RULES.targetMaxUsd,
+   minBuySol3s:INTELLIGENCE_RULES.runnerMinBuySol3s},
   pipeline:{
     launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
     queued:tokens.filter(t=>t.stage==='QUEUED').length,
