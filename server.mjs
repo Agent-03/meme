@@ -779,11 +779,14 @@ function state(){
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
-  warning:uncoveredPaper.length?uncoveredPaper.length+
-   ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':
-   pinnedWaiting.length?
-   pinnedWaiting.length+' pinned Entries cannot receive uninterrupted monitoring at current subscription capacity. Increase MAX_TRACKED_TOKENS or dismiss Entries.':
-   null
+  warning:[
+   uncoveredPaper.length?uncoveredPaper.length+
+    ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':null,
+   pinnedWaiting.length?pinnedWaiting.length+
+    ' pinned Entries are awaiting provider capacity.':null,
+   plan.freshnessWaiting?plan.freshnessWaiting+
+    ' new launches cannot receive initial trade samples because subscription slots are occupied.':null
+  ].filter(Boolean).join(' · ')||null
  };
  const recent=[...items.values()].reverse();
  const visible=[...recent.filter(t=>isPinned(t)),...recent.filter(t=>!isPinned(t)).slice(0,160)];
