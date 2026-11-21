@@ -16,7 +16,7 @@ import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './sha
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
-import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
+import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
@@ -991,7 +991,25 @@ function updateEarlyCap(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCa
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
   intelligenceState:t.intelligence?.state??null,metrics:t.intelligence?.metrics??null,
   quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null};
- const {position,events,changed}=advanceEarlyCapLedger(earlyCapPositions,x,earlyCapRules);
+ // Record explicit evidence for why an in-band observed trade did not enter.
+ // This is diagnostic only, never an invented fill or weaker eligibility rule.
+ if(isNewTrade&&Number.isFinite(fdvUsd)&&fdvUsd>=focusEntryMinUsd&&
+   fdvUsd<=focusEntryMaxUsd&&!prior){
+  const failures=sniperEntryFailures(x,earlyCapRules);
+  t.earlyCapDiagnostic={at:now,fdvUsd,eligible:failures.length===0,
+   failures,observedSide:tradeSide,buySol3s:x.metrics?.buySol3s??null,
+   buyerWallets3s:x.metrics?.uniqueBuyers3s??null,
+   coverageConfirmed:x.metrics?.coverageConfirmed===true};
+  const signature=failures.join('|')||'EARLY_CAP_SIGNAL_ELIGIBLE';
+  if(t.lastEarlyCapFailureSignature!==signature){
+   t.lastEarlyCapFailureSignature=signature;
+   record({type:'early_cap_entry_diagnostic',mint:t.mint,at:now,
+    fdvUsd,failures,eligible:failures.length===0,
+    observedSequence:x.seq,observedSide:tradeSide,
+    note:'Observed early cap setup check only; no synthetic fills'});
+  }
+ }
+  const {position,events,changed}=advanceEarlyCapLedger(earlyCapPositions,x,earlyCapRules);
  if(!position)return false;
  if(changed){
   t.earlyCapStatus=position.status;
@@ -1516,6 +1534,7 @@ function state(){
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
    shadowStatus:t.shadowStatus,
+   earlyCapDiagnostic:t.earlyCapDiagnostic??null,
    paper:(()=>{
     const p=paperPositions.get(t.mint);
     const summary=paperSummary(p,t.capSol!==null&&solUsd!==null?
@@ -1593,6 +1612,9 @@ function state(){
   firstRunner:summarizeFirstRunner(firstRunnerPositions,firstAlertPositions,firstRunnerRules.enabled),
   earlyCap:summarizeEarlyCap(earlyCapPositions,earlyCapRules.enabled),
   focus:{enabled:true,entryMinUsd:focusEntryMinUsd,entryMaxUsd:focusEntryMaxUsd,
+   earlyCap:{enabled:earlyCapRules.enabled,targetUsd:earlyCapRules.targetUsd,
+    hardStopPct:earlyCapRules.hardStopPct,entryTimeoutMs:earlyCapRules.maxEntryWaitMs},
+   firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
    activeStrategies:['firstAlert','runnerHold','earlyCap'],
    inactiveStrategies:['primary','shadow','firstRunner'],
    inBandObserved:[...items.values()].filter(t=>t.tracking&&
