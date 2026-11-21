@@ -105,7 +105,7 @@ async function recoverMarketObservationTail(){
     event.at<checkpoint.savedAt)continue;
    if(!['launch','trade','subscription_requested','subscription_confirmed',
     'subscription_closed','subscription_timeout','coverage_gap',
-    'feed_health_transition'].includes(event.type))continue;
+    'feed_health_transition','market_observation_outcome'].includes(event.type))continue;
    if(++seen>100000){marketObservations.missingJournalTail=true;break}
    applyHistoricalMarketEvent(marketObservations,event);
   }
