@@ -127,7 +127,8 @@ test('three strategy cards show First Alert, Selective 2.0 and Selective 2.1 wit
 test('entry pipeline and inspector show selective screening evidence',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(html.includes('Observed eligible First Alert watch candidates'));
+ assert.ok(html.includes('Selective baseline watches · sniper independent'));
+ assert.ok(html.includes('id="focusSniper"'));
  assert.ok(js.includes('SELECTIVE ENTRY FILTER EVIDENCE'));
  assert.ok(js.includes('NO SELECTIVE SIGNAL YET'));
  assert.ok(js.includes('SELECTIVE '));
