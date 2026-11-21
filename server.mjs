@@ -1657,6 +1657,20 @@ function state(){
     ' new launches cannot receive initial trade samples because subscription slots are occupied.':null
   ].filter(Boolean).join(' · ')||null
  };
+ // Observation-only 3-minute opportunity cluster, never an entry gate.
+ // Recent cached mints and observed peaks are not a market-wide census.
+ const pulseTokens=[...items.values()].filter(t=>now-t.launched>=0&&now-t.launched<=180000);
+ const pulseCovered=pulseTokens.filter(t=>(t.totals?.count??0)>0);
+ const pulseRunners=Number.isFinite(solUsd)?pulseCovered.filter(t=>
+  Number.isFinite(t.initialCapSol)&&Number.isFinite(t.peakCapSol)&&
+  t.initialCapSol*solUsd<10000&&t.peakCapSol*solUsd>=10000).length:0;
+ const marketPulse={
+  windowMs:180000,observedLaunches:pulseTokens.length,
+  observedWithTrades:pulseCovered.length,indicativeTenKCrossers:pulseRunners,
+  status:health.status!=='HEALTHY'?'COVERAGE_UNRELIABLE':
+   pulseRunners>=3?'OBSERVED_RUNNER_CLUSTER':'NO_CONFIRMED_CLUSTER',
+  entryGate:false,conclusion:'Descriptive recent-cache counts only; gaps, quote shifts and missed tokens make market-cycle inference unreliable.'
+ };
  const recent=[...items.values()].reverse();
  // Always include provider-active/requested tokens even if >160 newer launches arrive.
  // The subscription lane must not drop a live monitor simply due to UI snapshot limits.
@@ -1753,7 +1767,7 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,
+  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},marketPulse,capacity:capacityInfo,
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
