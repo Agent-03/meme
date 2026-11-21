@@ -64,11 +64,19 @@ function makeCard(t,lane){
  const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
  row.append(top,metrics,status,reason,risk,bar);
  row.onclick=()=>{selected=t.mint;inspector=null;render()};
- return {root:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
+ let root=row;
+ if(lane==='entry'){
+  const wrapper=e('div','entry-card-wrap'),dismiss=e('button','entry-dismiss','Dismiss ×');
+  dismiss.type='button';dismiss.title='Dismiss from Entries and stop its live trade subscription';
+  dismiss.setAttribute('aria-label','Dismiss '+(t.name||t.symbol||'token')+' from Entries');
+  dismiss.onclick=event=>{event.stopPropagation();void dismissEntry(t.mint)};
+  wrapper.append(row,dismiss);root=wrapper;
+ }
+ return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
 }
 function updateCard(ref,t,lane){
- ref.root.classList.toggle('selected',selected===t.mint);
- ref.root.setAttribute('aria-pressed',String(selected===t.mint));
+ ref.select.classList.toggle('selected',selected===t.mint);
+ ref.select.setAttribute('aria-pressed',String(selected===t.mint));
  ref.name.textContent=t.name||'Unnamed token';
  ref.symbol.textContent='$'+(t.symbol||'—')+' · '+t.mint.slice(0,7)+'…';
  ref.ageLabel.textContent=age(t.launched);
@@ -84,7 +92,9 @@ function updateCard(ref,t,lane){
  );
  ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
  ref.other.textContent=t.tracking?(t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED'):t.subscriptionStatus==='requested'?'◌ REQUESTED':'○ IDLE';
- ref.reason.textContent=lane==='entry'?'In entry zone · '+(t.decisionReason||'Awaiting details'):(t.decisionReason||'Awaiting assessment');
+ ref.reason.textContent=lane==='entry'?
+  ((t.entryStatus||'PINNED')+' · '+(t.decisionReason||'Long-term monitoring until dismissed')):
+  (t.decisionReason||'Awaiting assessment');
  const directSales=creator.sells||0;
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
@@ -93,17 +103,45 @@ function updateCard(ref,t,lane){
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
  ref.root.title=(t.name||'Token')+' · '+(t.decisionReason||'')+' · '+(t.tracking?'Active subscription':'Not currently subscribed');
 }
+// Preserve row DOM nodes while the stream updates; clearing the container every
+// refresh interrupts the browser's wheel scrolling and scroll anchoring.
 function drawLane(kind,id,emptyId,tokens){
- const cache=laneCache[kind],fragment=document.createDocumentFragment();
- for(const t of tokens){
-  let ref=cache.get(t.mint);if(!ref){ref=makeCard(t,kind);cache.set(t.mint,ref)}
-  updateCard(ref,t,kind);fragment.append(ref.root);
+ const cache=laneCache[kind],scroll=$(id);
+ for(let i=0;i<tokens.length;i++){
+  const t=tokens[i];
+  let ref=cache.get(t.mint);
+  if(!ref){ref=makeCard(t,kind);cache.set(t.mint,ref)}
+  updateCard(ref,t,kind);
+  const currently=scroll.children[i]||null;
+  if(currently!==ref.root)scroll.insertBefore(ref.root,currently);
  }
- const scroll=$(id),position=scroll.scrollTop;
- scroll.replaceChildren(fragment);
- scroll.scrollTop=position;
+ while(scroll.children.length>tokens.length)scroll.lastElementChild.remove();
  $(emptyId).hidden=tokens.length>0;
- const still=new Set(tokens.map(t=>t.mint));for(const mint of cache.keys())if(!still.has(mint))cache.delete(mint);
+ const still=new Set(tokens.map(t=>t.mint));
+ for(const mint of cache.keys())if(!still.has(mint))cache.delete(mint);
+}
+async function dismissEntry(mint){
+ const token=state.tokens?.find(t=>t.mint===mint);
+ if(!token||!Number.isFinite(token.entryPinnedAt))return;
+ if(!window.confirm('Dismiss '+(token.name||token.symbol||'this token')+
+  ' from Entries and stop its long-term trade subscription?'))return;
+ try{
+  const response=await fetch('/api/entries/dismiss',{
+   method:'POST',headers:{'Content-Type':'application/json','X-Meme-Radar-Action':'dismiss-entry'},
+   body:JSON.stringify({mint})
+  });
+  if(!response.ok){
+   const body=await response.json().catch(()=>({}));
+   throw Error(body.error||('HTTP '+response.status));
+  }
+  token.entryPinnedAt=null;token.entryDismissed=true;
+  token.stage='EXPIRED';token.tracking=false;
+  token.decisionReason='Manually dismissed from Entries; live subscription stopped';
+  if(selected===mint)inspector=null;
+  render();await refresh();
+ }catch(error){
+  window.alert('Could not dismiss entry: '+String(error?.message||error));
+ }
 }
 function kv(parent,label,value,cls=''){
  const row=e('div','kv');row.append(e('span','',label),e('strong',cls,value));parent.append(row);return row.lastChild;
@@ -166,10 +204,14 @@ function makeInspector(t){
  }
  risks.append(e('div','detail-label','ENTRY WATCH RULES'));
  const entryText=e('div','reason-panel');risks.append(entryText);
+ const dismissButton=e('button','entry-dismiss-detail','Dismiss from Entries · stop subscription');
+ dismissButton.type='button';
+ dismissButton.onclick=()=>{void dismissEntry(t.mint)};
+ overview.append(dismissButton);
  const source=e('div','links');addLinks(source,{ 'pump.fun': 'https://pump.fun/coin/'+encodeURIComponent(t.mint)});risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -178,7 +220,10 @@ function updateInspector(t){
  o.mintEl.textContent='$'+(t.symbol||'—')+' · '+t.mint;
  o.description.textContent=t.description||'No description available.';
  if(o.lastImage!==(t.image||null)){o.lastImage=t.image||null;o.imageBox.replaceChildren(avatar(t,true))}
- o.decisionPanel.textContent=(STATUS[t.stage]||t.stage)+': '+(t.decisionReason||'Pending decision');
+ o.decisionPanel.textContent=(t.entryPinnedAt!==null?(t.entryStatus||'PINNED ENTRY'):STATUS[t.stage]||t.stage)+
+  ': '+(t.decisionReason||'Pending decision');
+ o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
+ o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.warnings.hidden=!d.warnings?.length;o.warnings.textContent=d.warnings?.join(' · ')||'';
  o.fdv.replaceChildren(document.createTextNode(t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):'—'),e('small','',t.capSol!==null&&t.capSol!==undefined?' · '+num(t.capSol,3)+' SOL FDV':' · FDV unavailable'));
  const ticks=t.market?.chart||[],sig=ticks.length?ticks.length+'-'+ticks.at(-1).at+'-'+ticks.at(-1).capSol:'none';
@@ -208,7 +253,14 @@ function updateInspector(t){
  o.facts.state.textContent=t.tracking?(t.subscriptionStatus==='observed'?'CONFIRMED · TRADES OBSERVED':'CONFIRMED · AWAITING TRADES'):t.subscriptionStatus==='requested'?'SUBSCRIPTION REQUESTED':'NO ACTIVE SUBSCRIPTION';
  o.facts.metadata.textContent=t.metadata||'Pending';
  const zone=usd(state.rules?.entryMinUsd??9000)+'–'+usd(state.rules?.entryMaxUsd??10000);
- o.entryText.textContent=d.qualified?
+ o.entryText.textContent=Number.isFinite(t.entryPinnedAt)?
+  ('Pinned '+new Date(t.entryPinnedAt).toLocaleString()+
+   '. This token remains in Entries and receives highest subscription priority until dismissed. '+
+   (t.entryStatus==='RISK ALERT'?'WARNING: elevated loss/selling risk detected. ':
+    !t.tracking?'Live trade coverage is interrupted; waiting to resubscribe. ':
+    d.qualified?'Current entry criteria remain active. ':'Entry criteria are no longer active. ')+
+   'No orders are placed.'):
+  d.qualified?
   'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
   d.inZone?'Valuation is in the zone; waiting for buying breadth, economic volume, and creator-sale absorption checks.':
   'Entry watch requires confirmed '+zone+' indicative USD FDV, sustained volume and distinct buyer wallets. Wallet ownership is not verified; creator selling alone does not reject a token.';
@@ -229,7 +281,7 @@ function render(){
  $('tracked').textContent=num(state.subscriptions??0,0);
  const tokens=state.tokens||[];
  const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
- const entries=tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking&&t.decision?.qualified);
+ const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
  $('entryCount').textContent=num(entries.length,0);$('rejectedCount').textContent=num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0);
  $('tradeMessages').textContent=num(state.trades??0,0);
@@ -240,8 +292,9 @@ function render(){
  $('notice').hidden=!state.notice;$('notice').textContent=state.notice||'';
  const match=t=>(t.name+' '+t.symbol+' '+t.mint).toLowerCase().includes(search);
  const launches=tokens.filter(match).slice(0,130);
- const live=active.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
- const entry=entries.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
+ const live=active.filter(match).sort((a,b)=>
+  Number.isFinite(b.entryPinnedAt)-Number.isFinite(a.entryPinnedAt)||b.launched-a.launched);
+ const entry=entries.filter(match).sort((a,b)=>b.entryPinnedAt-a.entryPinnedAt);
  $('launchCount').textContent=num(launches.length,0);$('subscriptionCount').textContent=num(live.length,0);$('entriesCount').textContent=num(entry.length,0);
  $('launchTabCount').textContent=num(launches.length,0);
  $('subscriptionTabCount').textContent=num(live.length,0);
