@@ -52,4 +52,11 @@ test('browser frontend parses as JavaScript',()=>{
  assert.ok(js.includes("img.src=urls[0]"));
  assert.ok(html.includes('id="windowButtons"'));
  assert.ok(html.includes('id="remaining"'));
+ assert.ok(html.includes('data-lane-tab="entry"'));
+ assert.ok(html.includes('data-lane="entry"'));
+ assert.ok(js.includes("t.market?.totals"));
+ assert.ok(js.includes("'TOTAL BUY / SELL'"));
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ assert.ok(css.includes('.lane-grid[data-active-lane="entry"]'));
+ assert.ok(js.includes("activeLane=button.dataset.laneTab"));
 });
