@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stepFirstAlert,DEFAULT_FIRST_ALERT_RULES} from '../first-alert.mjs';
+import {stepFirstAlert,DEFAULT_FIRST_ALERT_RULES,summarizeFirstAlert} from '../first-alert.mjs';
 import {firstAlertPaperAccount,FIRST_ALERT_FUNDED_MODE} from '../first-alert-account.mjs';
 const M='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const T=100000;
@@ -134,4 +134,21 @@ test('missing FDV, stale quote or unobserved trade cannot invent a sniper entry'
  p=stepFirstAlert(p,tick(4,5800,'buy',T+800,{
   isNewTrade:false}),rules).position;
  assert.equal(p.status,'PENDING_ENTRY');
+});
+
+test('sniper metrics report observed cap skips and receipt-time delays, not fake HFT fills',()=>{
+ let cancelled=candidate(6300);
+ cancelled=stepFirstAlert(cancelled,tick(2,11000),rules).position;
+ const filled=stepFirstAlert(candidate(4600),tick(2,4700),rules).position;
+ let closed=stepFirstAlert(filled,tick(3,4770,'sell'),rules).position;
+ closed=stepFirstAlert(closed,tick(4,4720),rules).position;
+ const summary=summarizeFirstAlert(new Map([
+  ['cancelled',cancelled],['closed',closed]]),new Map());
+ assert.equal(summary.sniper.signalCount,2);
+ assert.equal(summary.sniper.filled,1);
+ assert.equal(summary.sniper.cancelledCap,1);
+ assert.equal(summary.sniper.closed,1);
+ assert.ok(summary.sniper.maxObservedEntryFdvUsd<=6900);
+ assert.equal(summary.sniper.meanSignalToEntryMs,200);
+ assert.equal(summary.sniper.meanExitIntentToNextTradeMs,200);
 });
