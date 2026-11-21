@@ -896,6 +896,12 @@ function updateFirstRunner(t,now=Date.now(),isNewTrade=false,tradeSide=null,trad
  return changed||events.length>0;
 }
 function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
+ // Record the confirmed research Runner transition BEFORE the Entries screen
+ // can pin this same tick. Otherwise a simultaneous Entries promotion would
+ // suppress POTENTIAL_RUNNER and systematically bias early-entry research.
+ // No eligibility, trade, or First Alert rule is changed by this observation.
+ if(firstRunnerRules.enabled&&isNewTrade&&!isPinned(t)&&!t.entryDismissed&&
+  !firstRunnerPositions.has(t.mint))updateSignal(t,now);
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
