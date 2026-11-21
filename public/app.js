@@ -18,8 +18,8 @@ const SIGNAL_LABELS={POTENTIAL_RUNNER:'RUNNER',ENTRY_OPPORTUNITY:'ENTRY WATCH',
  PINNED_MONITORING:'PINNED',MOMENTUM_WEAKENING:'VOLUME DOWN',
  EXIT_WARNING:'EXIT RISK',EXIT_ZONE_WATCH:'EXIT ZONE',
  DATA_STALE:'STALE',DATA_GAP:'NO STREAM',NOT_MONITORED:'',SCANNING:''};
-const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY'};
-const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery'};
+const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY',FAST_PAPER_ENTRY:'FAST PAPER'};
+const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery',FAST_PAPER_ENTRY:'Fast Momentum Paper Entry'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
@@ -135,8 +135,9 @@ function makeCard(t,lane){
  const status=e('div','status-row'),tag=e('span','pill'),setupBadge=e('span','setup-label'),signalBadge=e('span','intelligence-badge'),other=e('span','status-secondary');status.append(tag,setupBadge,signalBadge,other);
  const reason=e('p','token-reason');
  const risk=e('div','risk-flag');
+ const paperLine=e('div','paper-card-line');
  const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
- row.append(top,metrics,status,reason,risk,bar);
+ row.append(top,metrics,status,reason,risk,paperLine,bar);
  row.onclick=()=>{selected=t.mint;inspector=null;render()};
  let root=row;
  if(lane==='entry'){
@@ -146,7 +147,7 @@ function makeCard(t,lane){
   dismiss.onclick=event=>{event.stopPropagation();void dismissEntry(t.mint)};
   wrapper.append(row,dismiss);root=wrapper;
  }
- return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,setupBadge,signalBadge,other,reason,risk,fill,lastImage:t.image||null};
+ return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,setupBadge,signalBadge,other,reason,risk,paperLine,fill,lastImage:t.image||null};
 }
 function updateCard(ref,t,lane){
  ref.select.classList.toggle('selected',selected===t.mint);
@@ -188,6 +189,20 @@ function updateCard(ref,t,lane){
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
+ const paper=t.paper;
+ ref.paperLine.hidden=!paper;
+ if(paper){
+  const pnl=paper.realizedProxyPnlUsd??0;
+  const label=paper.status==='PENDING_ENTRY'?'SIM ENTRY PENDING':
+   paper.status==='OPEN'?'SIM OPEN'+(paper.remainingFraction<.999?' · PARTIAL TP':''):
+   paper.status==='CLOSED'?'SIM CLOSED':
+   paper.status==='CANCELLED'?'SIM CANCELLED':'SIM UNRESOLVED';
+  ref.paperLine.textContent='PAPER ONLY · '+label+
+   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+
+   (paper.status==='OPEN'||paper.status==='CLOSED'?' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'');
+  ref.paperLine.dataset.status=paper.status;
+  ref.paperLine.dataset.positive=pnl>=0?'yes':'no';
+ }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
  ref.root.title=(t.name||'Token')+' · '+(t.intelligence?.reason||t.decisionReason||'')+' · '+(t.tracking?'Active subscription':'Not currently subscribed');
@@ -290,6 +305,14 @@ function makeInspector(t){
  const liveSignalMetrics=e('div','fast-signal-metrics');
  liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
  overview.append(liveSignalPanel);
+ overview.append(e('div','detail-label','AUTOMATED PAPER POSITION · NO LIVE ORDERS'));
+ const paperPanel=e('section','paper-detail-panel');
+ const paperHeading=e('strong','paper-detail-heading','NO SIMULATED POSITION');
+ const paperDescription=e('p','detail-muted','Waiting for first qualifying volume signal');
+ const paperDetails=e('div','paper-detail-stats');
+ const paperExits=e('div','paper-exits');
+ paperPanel.append(paperHeading,paperDescription,paperDetails,paperExits);
+ overview.append(paperPanel);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -333,7 +356,7 @@ function makeInspector(t){
  source.append(replayLink);risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -353,6 +376,25 @@ function updateInspector(t){
   '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
+ const paper=t.paper;
+ o.paperPanel.dataset.status=paper?.status||'NONE';
+ o.paperHeading.textContent=paper?'PAPER '+paper.status:'NO PAPER POSITION YET';
+ o.paperDescription.textContent=paper?.reason||
+  'The scanner waits for qualified live 3-second SOL buying, then uses the NEXT observed trade as its simulated entry proxy.';
+ if(paper){
+  o.paperDetails.textContent='SIGNAL '+(paper.entrySignalFdvUsd?usd(paper.entrySignalFdvUsd):'—')+
+   ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
+   ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
+   ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
+   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+
+   ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
+    usd(paper.realizedProxyPnlUsd??0)+
+   (paper.unrealizedProxyPnlUsd!=null?
+    ' · UNREALIZED PROXY '+(paper.unrealizedProxyPnlUsd>=0?'+':'')+usd(paper.unrealizedProxyPnlUsd):'');
+  o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>
+   e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
+    usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+usd(x.proxyPnlUsd))));
+ }else{o.paperDetails.textContent='Research-only simulator · $100 default paper stake · no live trade execution';o.paperExits.replaceChildren()}
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -446,6 +488,12 @@ function render(){
  const runnerCount=currentSignals.filter(x=>x==='POTENTIAL_RUNNER').length;
  const riskCount=currentSignals.filter(x=>x==='EXIT_WARNING'||x==='MOMENTUM_WEAKENING').length;
  $('fastSignals').textContent='RUNNERS '+runnerCount+' · RISK '+riskCount;
+ const paper=state.paper||{};
+ $('paperStatus').textContent=paper.enabled?'PAPER OPEN '+num(paper.open??0,0)+
+  ' · CLOSED '+num(paper.closed??0,0)+
+  ' · PROXY '+(Number(paper.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(paper.totalClosedRealizedProxyPnlUsd??0):
+   'PAPER DISABLED';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
