@@ -216,3 +216,18 @@ test('First Alert $4K–$6.9K Sniper has explicit cap, distinct Selective baseli
  assert.ok(!html.includes('<footer>'));
  assert.doesNotThrow(()=>new Function(js));
 });
+
+test('Phase C sentiment display loads causal timeline projection and clearly labels older samples',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ assert.ok(html.includes('src="/sentiment-timeline.js"'));
+ assert.ok(html.indexOf('src="/sentiment-timeline.js"')<html.indexOf('src="/app.js"'));
+ assert.ok(html.includes('id="sentimentTimelineContext"'));
+ assert.ok(js.includes('MemeSentimentTimeline.project('));
+ assert.ok(js.includes('view.segments'));
+ assert.ok(js.includes('PREVIOUS SESSION · HISTORICAL'));
+ assert.ok(js.includes('STALE · LAST OBSERVATION'));
+ assert.ok(css.includes('#sentimentTimeline{height:48px'));
+ assert.doesNotThrow(()=>new Function(js));
+});
