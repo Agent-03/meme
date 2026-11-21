@@ -12,6 +12,9 @@ import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperP
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
+import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
+ interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
+ coverageSummary} from './position-lifecycle.mjs';
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
@@ -276,6 +279,41 @@ function saveEntries(){
  }catch(error){notice='Could not save entry watchlist: '+String(error?.message||error).slice(0,80)}
 }
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
+const ledgers=()=>[
+ {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
+ {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
+ {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'}
+];
+function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
+ let altered=0;
+ for(const {positions,save,key} of ledgers()){
+  const old=positions.get(mint);
+  if(!positionRequiresCoverage(old))continue;
+  const {position,changed}=change(old,{at,reason});
+  if(!changed)continue;
+  positions.set(mint,position);save();altered++;
+  const token=items.get(mint);if(token&&key)token[key]=position.status;
+ }
+ return altered;
+}
+function interruptMonitoring(mint,reason,at=Date.now()){
+ return reconcileMonitoring(mint,interruptPositionCoverage,at,reason);
+}
+function resumeMonitoring(mint,at=Date.now()){
+ return reconcileMonitoring(mint,confirmPositionCoverage,at);
+}
+function dismissStrategyPositions(mint,at=Date.now()){
+ const changed=[];
+ for(const {positions,tag,save,key} of ledgers()){
+  const old=positions.get(mint);
+  const transition=transitionPositionOnDismiss(old,{at,strategy:tag});
+  if(!transition.changed)continue;
+  positions.set(mint,transition.position);
+  if(key&&items.has(mint))items.get(mint)[key]=transition.position.status;
+  save();record(transition.event);changed.push(tag);
+ }
+ return changed;
+}
 const rejectionFile='.data/rejections.json',persistedRejections=new Map();
 try{
  const existing=JSON.parse(readFileSync(rejectionFile,'utf8'));
@@ -401,15 +439,10 @@ function normalizeMetadataToken(x){
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
-  paperSeq:Math.max(
-   firstAlertPositions.get(x.mint)?.alertSequence||0,
-   firstAlertPositions.get(x.mint)?.entrySequence||0,
-   firstAlertPositions.get(x.mint)?.lastExitSequence||0,
-   firstAlertPositions.get(x.mint)?.pendingExit?.triggerSequence||0,
-   paperPositions.get(x.mint)?.entrySequence||0,
-   paperPositions.get(x.mint)?.signalSequence||0,
-   paperPositions.get(x.mint)?.lastExitSequence||0),
-  subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
+  paperSeq:positionSequenceFloor(
+   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),shadowPositions.get(x.mint)),
+  subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
+  lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
 }
@@ -459,7 +492,8 @@ function saveSnapshot(){
    capSol:t.capSol,initialCapSol:t.initialCapSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
-   coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
+   coverageGaps:t.coverageGaps,lastCoverageInterruptedAt:t.lastCoverageInterruptedAt,
+   lastCoverageReason:t.lastCoverageReason,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
    paperSeq:t.paperSeq,
    paperDiagnostic:t.paperDiagnostic,
    intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
@@ -505,19 +539,21 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
+   t.lastCoverageInterruptedAt=Number.isFinite(saved.lastCoverageInterruptedAt)?
+    saved.lastCoverageInterruptedAt:null;
+   t.lastCoverageReason=typeof saved.lastCoverageReason==='string'?
+    saved.lastCoverageReason:null;
    t.paperDiagnostic=saved.paperDiagnostic&&typeof saved.paperDiagnostic==='object'?
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
-    firstAlertPositions.get(t.mint)?.alertSequence||0,
-    firstAlertPositions.get(t.mint)?.entrySequence||0,
-    firstAlertPositions.get(t.mint)?.lastExitSequence||0,
-    paperPositions.get(t.mint)?.entrySequence||0,
-    paperPositions.get(t.mint)?.signalSequence||0,
-    paperPositions.get(t.mint)?.lastExitSequence||0);
+    positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
+     shadowPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
+   t.paperStatus=paperPositions.get(t.mint)?.status||null;
+   t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
@@ -746,7 +782,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 }
 function coverageGap(t,at,reason){
  if(!t)return;
- t.coverageGaps++;
+ t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
   lastTradeAt:t.totals.lastObservedAt,
   subscribedSince:t.lastConfirmedAt,coverageComplete:false});
@@ -756,6 +793,7 @@ function markConfirmed(t,mint,now,via){
  confirmed.add(mint);
  if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
+  resumeMonitoring(mint,now);
   if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
   t.lastConfirmedAt=now;t.retryAfter=0;
  }
@@ -871,6 +909,7 @@ function sync(){
   const was=t.tracking;
   t.tracking=confirmed.has(t.mint);
   if(t.tracking&&!was){
+   resumeMonitoring(t.mint,now);
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
    if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
    t.lastConfirmedAt=now;
