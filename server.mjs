@@ -283,58 +283,81 @@ function assess(t,now=Date.now()){
  }
  return oldStage!==t.stage;
 }
+function desiredPlan(now=Date.now()){
+ // A timed-out pinned subscription is not immediately hammered again.
+ const eligible=[...items.values()].filter(t=>!t.retryAfter||t.retryAfter<=now);
+ return chooseSubscriptionPlan(eligible,maxSubscriptions,solUsd,rules,now,discoveryReserve);
+}
 function sync(){
  if(!connected||demo||!authed)return;
  const now=Date.now();
  for(const mint of [...active]){
   if(confirmed.has(mint))continue;
-  const requested=requestedAt.get(mint);
-  if(requested&&now-requested>10000){
+  const started=requestedAt.get(mint);
+  if(started&&now-started>10000){
    active.delete(mint);requestedAt.delete(mint);
    const t=items.get(mint);
    if(t){
-    if(!isPinned(t))t.stage='EXPIRED';
-    t.decisionReason=isPinned(t)?
-     'Pinned entry subscription was not acknowledged; retrying with provider capacity available':
-     'Trade subscription not acknowledged by PumpDev within 10 seconds';
+    t.confirmationTimeouts++;
+    if(isPinned(t)){
+     t.retryAfter=now+Math.min(60000,10000*Math.pow(2,Math.min(3,t.confirmationTimeouts)));
+     t.decisionReason='Pinned entry awaiting provider retry after unconfirmed subscription';
+    }else{
+     t.stage='EXPIRED';
+     t.decisionReason='Initial subscription not confirmed within ten seconds; no verified trade coverage';
+    }
    }
-   notice='A token subscription was not confirmed; check provider subscription limits.';
+   notice='Subscription not confirmed; check PumpDev capacity or authentication.';
   }
  }
  for(const t of items.values())assess(t,now);
- const chosen=(!enforceLocalQuota||available()>0)?
-  chooseSubscriptions([...items.values()],maxSubscriptions,solUsd,rules,now):[];
- const want=new Set(chosen);
+ const plan=(!enforceLocalQuota||available()>0)?desiredPlan(now):{mints:[]};
+ const want=new Set(plan.mints);
  const remove=[...active].filter(m=>!want.has(m));
  const add=[...want].filter(m=>!active.has(m));
- // Remove rejected/expired tokens immediately before allocating replacement slots.
  if(remove.length)send('unsubscribeTokenTrade',remove);
  if(add.length)send('subscribeTokenTrade',add);
- remove.forEach(m=>{active.delete(m);confirmed.delete(m);requestedAt.delete(m)});
- add.forEach(m=>{active.add(m);requestedAt.set(m,now)});
-
+ for(const mint of remove){
+  const t=items.get(mint);
+  if(t?.tracking&&!t.entryDismissed)t.coverageGaps++;
+  active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
+ }
+ for(const mint of add){
+  active.add(mint);requestedAt.set(mint,now);
+  const t=items.get(mint);if(t)t.subscriptionAttempts++;
+ }
  for(const t of items.values()){
-  const was=t.tracking;t.tracking=confirmed.has(t.mint);
+  const was=t.tracking;
+  t.tracking=confirmed.has(t.mint);
   if(t.tracking&&!was){
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
+   if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
+   t.lastConfirmedAt=now;
    if(t.stage==='QUEUED')t.stage='SAMPLING';
    t.decisionReason=isPinned(t)?
-    'Long-term subscription confirmed; entry remains pinned until dismissal':
-    'Streaming early buys, sells and unique buyer wallets';
+    'Long-term entry subscription confirmed; pinned until dismissal':
+    'Subscribed: measuring early buys, sells and wallet participation';
   }
-  if(!t.tracking&&was&&t.stage!=='REJECTED'&&t.stage!=='EXPIRED'){
+  if(!t.tracking&&was&&!['REJECTED','EXPIRED'].includes(t.stage))
    t.decisionReason=isPinned(t)?
-    'Pinned entry stream disconnected; attempting to restore long-term subscription':
-    'Paused: monitoring slot rotated to a higher-priority token';
-  }
+    'Pinned entry has interrupted live coverage; awaiting capacity or reconnection':
+    'Trade stream interrupted; awaiting fresh monitoring slot';
  }
  if(remove.length||add.length)emit();
 }
 function handleMessage(raw){
  let e;try{e=JSON.parse(typeof raw.data==='string'?raw.data:String(raw.data))}catch{return}
  if(e.type==='subscribed'&&e.method==='subscribeTokenTrade'){
+  const now=Date.now();
   for(const mint of e.keys||[]){
-   if(active.has(mint))confirmed.add(mint);
+   if(active.has(mint)){
+    confirmed.add(mint);
+    const t=items.get(mint);
+    if(t){
+     if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
+     t.lastConfirmedAt=now;t.retryAfter=0;
+    }
+   }
   }
   sync();emit();return;
  }
@@ -357,8 +380,11 @@ function handleMessage(raw){
   const t=items.get(e.mint);
   if(t){
    if(active.has(e.mint)&&!confirmed.has(e.mint)){
+    const confirmedAt=Date.now();
     confirmed.add(e.mint);t.tracking=true;
-    if(t.startedTrackingAt===null)t.startedTrackingAt=Date.now();
+    if(t.startedTrackingAt===null)t.startedTrackingAt=confirmedAt;
+    if(t.firstConfirmedAt===null)t.firstConfirmedAt=confirmedAt;
+    t.lastConfirmedAt=confirmedAt;t.retryAfter=0;
    }
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade){
@@ -388,7 +414,11 @@ function connect(){
  ws.addEventListener('message',handleMessage);
  ws.addEventListener('error',()=>{notice='PumpDev WebSocket transport issue';emit()});
  ws.addEventListener('close',()=>{
-  connected=false;authed=false;active.clear();confirmed.clear();requestedAt.clear();for(const t of items.values())t.tracking=false;
+  connected=false;authed=false;active.clear();confirmed.clear();requestedAt.clear();
+  for(const t of items.values()){
+   if(t.tracking&&!t.entryDismissed)t.coverageGaps++;
+   t.tracking=false;
+  }
   setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
  });
 }
