@@ -196,11 +196,11 @@ test('per-token strategy comparison distinguishes FDV proxy from execution quali
  assert.ok(js.includes('quality.stressRealizedPnlUsd'));
 });
 
-test('Runner Hold remains independent in the five-strategy dashboard',()=>{
+test('Runner Hold remains independent in the six-strategy dashboard',()=>{
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  assert.match(js,/renderStrategy\('runnerHold',t\.runnerHold\)/);
- assert.match(js,/FIVE STRATEGIES/);
+ assert.match(js,/SIX STRATEGIES/);
  assert.match(html,/id="runnerHoldStatus"/);
  assert.match(js,/PAIRED/);
 });
@@ -214,7 +214,7 @@ test('First Runner is displayed as a fifth independent paper strategy',()=>{
  assert.match(js,/FIRST RUNNER SIGNAL/);
 });
 
-test('Update F dashboard shows complete five-strategy execution-quality scoreboard and warnings',()=>{
+test('Update F dashboard shows complete six-strategy execution-quality scoreboard and warnings',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
@@ -226,5 +226,5 @@ test('Update F dashboard shows complete five-strategy execution-quality scoreboa
  assert.ok(js.includes('NO VERIFIED EXECUTIONS'));
  assert.ok(js.includes('proxy'));
  assert.ok(css.includes('.strategy-lab-table'));
- assert.match(html,/Five-strategy comparison|Five-strategy paper experiment scoreboard/i);
+ assert.match(html,/Six-strategy comparison|Five-strategy comparison|Six-strategy paper experiment scoreboard/i);
 });
