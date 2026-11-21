@@ -318,3 +318,15 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
  if(exit){p.lastExitSequence=x.seq;events.push(exit)}
  return {position:p,events};
 }
+
+
+// Shared state-store adapter for the live server and tests.
+// Intermediate observations matter: a new high or consecutive qualifying
+// sample can change the next stop/fill even when the event list stays empty.
+export function advancePaperLedger(positions,x,r=DEFAULT_PAPER_RULES){
+ const prior=positions.get(x.mint)||null;
+ const {position,events}=stepPaper(prior,x,r);
+ const changed=!!position&&(!prior||JSON.stringify(prior)!==JSON.stringify(position));
+ if(changed)positions.set(x.mint,position);
+ return {position,events,changed};
+}
