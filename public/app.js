@@ -491,7 +491,7 @@ function updateInspector(t){
    return e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
     usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+
     usd(x.proxyPnlUsd)+trigger+
-   (x.coverageGapAfterTrigger?' · GAP BETWEEN TRIGGER AND OBSERVED FILL':'');
+   (x.coverageGapAfterTrigger?' · GAP BETWEEN TRIGGER AND OBSERVED FILL':''));
   }));
   const evidence=paper.entryEvidence;
   if(evidence)o.paperDetails.textContent+=' · ENTRY FLOW 3S '+num(evidence.buySol3s,2)+
