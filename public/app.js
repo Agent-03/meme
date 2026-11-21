@@ -190,7 +190,8 @@ function updateCard(ref,t,lane){
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const paper=t.paper;
- ref.paperLine.hidden=!paper;
+ const diagnostic=t.paperDiagnostic;
+ ref.paperLine.hidden=!paper&&!diagnostic;
  if(paper){
   const pnl=paper.realizedProxyPnlUsd??0;
   const label=paper.status==='PENDING_ENTRY'?'SIM ENTRY PENDING':
@@ -206,12 +207,19 @@ function updateCard(ref,t,lane){
   const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
    ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
    '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
-  ref.paperLine.textContent='PAPER ONLY · '+label+
+  ref.paperLine.textContent='PAPER ONLY · '+(paper.route==='FAST_VOLUME'?'FAST VOLUME · ':'')+label+
    (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+
    (paper.status==='OPEN'||paper.status==='CLOSED'?
     ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
   ref.paperLine.dataset.status=paper.status;
   ref.paperLine.dataset.positive=pnl>=0?'yes':'no';
+ }else if(diagnostic){
+  const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
+  const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
+  ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · STANDARD '+normal.replaceAll('_',' ')+
+   ' · FAST '+fast.replaceAll('_',' ');
+  ref.paperLine.dataset.status='NO_TRADE';
+  ref.paperLine.dataset.positive='unknown';
  }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
@@ -387,10 +395,15 @@ function updateInspector(t){
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
  const paper=t.paper;
- o.paperPanel.dataset.status=paper?.status||'NONE';
- o.paperHeading.textContent=paper?'PAPER '+paper.status:'NO PAPER POSITION YET';
+ const diag=t.paperDiagnostic;
+ o.paperPanel.dataset.status=paper?.status||(diag?'NO_TRADE':'NONE');
+ o.paperHeading.textContent=paper?'PAPER '+paper.status+
+  (paper.route==='FAST_VOLUME'?' · FAST VOLUME':' · STANDARD'):
+  diag?'WATCHLIST ONLY · NO PAPER TRADE':'NO PAPER POSITION YET';
  o.paperDescription.textContent=paper?.reason||
-  'The scanner waits for ~3 seconds of sustained, qualifying real trade flow before a next-trade paper entry proxy. No real orders.';
+  (diag?'Secondary engine checks: '+diag.status.replaceAll('_',' ')+
+   '. The watchlist promotion is independent of simulated entry qualification.':
+   'Normal route uses ~3s; stronger fast-volume candidates can qualify sooner if confirmed by subsequent real trades. No live orders.');
  if(paper){
   const confirmedTime=paper.signalAt&&paper.status==='PENDING_ENTRY'?
    ' · TIMED CONFIRM '+num(Math.min(paper.confirmationMs||3000,
@@ -415,6 +428,14 @@ function updateInspector(t){
   o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>
    e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
     usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+usd(x.proxyPnlUsd))));
+ }else if(diag){
+  o.paperDetails.textContent='FDV '+(diag.fdvUsd!=null?usd(diag.fdvUsd):'—')+
+   ' · LAST CHECK '+new Date(diag.at).toLocaleTimeString()+
+   ' · 5S BUY '+(diag.buySol5s??'—')+' SOL · 5S SELL '+(diag.sellSol5s??'—')+
+   ' SOL · STANDARD FAILED: '+(diag.normalFailures?.join(', ')||'none')+
+   ' · FAST FAILED: '+(diag.fastFailures?.join(', ')||'none')+
+   ' · Missing live coverage can prevent a paper entry.';
+  o.paperExits.replaceChildren();
  }else{o.paperDetails.textContent='Research-only simulator · $100 default paper stake · no live trade execution';o.paperExits.replaceChildren()}
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
