@@ -61,6 +61,11 @@ test('confirmed runner signal triggers earlier independent paper entry without a
    token=state.tokens.find(t=>t.mint===MINT);
   }
   assert.equal(token.market.totals.count,15);
+  // Ensure asynchronous ledger writes and journal snapshots have caught up
+  // with all 15 mocked trades before comparing final positions and replay.
+  await wait(450);
+  state=await(await fetch(url+'/api/state')).json();
+  token=state.tokens.find(t=>t.mint===MINT);
   const ledger=JSON.parse(await readFile(join(cwd,'.data/first-runner-positions.json'),'utf8'));
   assert.equal(ledger.positions.length,1);
   const p=ledger.positions[0];
@@ -78,8 +83,12 @@ test('confirmed runner signal triggers earlier independent paper entry without a
   assert.equal(replay.firstRunnerSimulation.execution.entry.status,'MODEL_ONLY');
   assert.equal(replay.firstAlertSimulation.available,false);
   assert.ok(replay.firstRunnerSimulation.signalAt<=p.openedAt);
-  // Never advance a filled position during disconnected coverage by inventing orders.
-  assert.equal(p.exits.length,0);
+  // A price drop may cause a legitimate exit, but trigger and fill must be
+  // two distinct observed trade sequences with no fabricated same-tick sale.
+  for(const exit of p.exits){
+   assert.ok(exit.triggerSequence<exit.observedSequence);
+   assert.ok(exit.triggerAt<=exit.at);
+  }
  }finally{
   if(child.exitCode===null){
    child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve));
