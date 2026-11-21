@@ -216,7 +216,12 @@ function updateCard(ref,t,lane){
  }else if(diagnostic){
   const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
   const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
-  ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · STANDARD '+normal.replaceAll('_',' ')+
+  const noChase=diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
+   diag.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
+    diag.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
+  ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · '+
+   (noChase?'ABOVE ENTRY BAND / NO CHASE · ':'')+
+   'STANDARD '+normal.replaceAll('_',' ')+
    ' · FAST '+fast.replaceAll('_',' ');
   ref.paperLine.dataset.status='NO_TRADE';
   ref.paperLine.dataset.positive='unknown';
@@ -402,7 +407,9 @@ function updateInspector(t){
   diag?'WATCHLIST ONLY · NO PAPER TRADE':'NO PAPER POSITION YET';
  o.paperDescription.textContent=paper?.reason||
   (diag?'Secondary engine checks: '+diag.status.replaceAll('_',' ')+
-   '. The watchlist promotion is independent of simulated entry qualification.':
+   '. '+(diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')?
+    'Observed FDV exceeded the configured paper-entry band before qualification. No automatic chase or re-entry. ':
+    '')+'The watchlist promotion is independent of simulated entry qualification.':
    'Normal route uses ~3s; stronger fast-volume candidates can qualify sooner if confirmed by subsequent real trades. No live orders.');
  if(paper){
   const confirmedTime=paper.signalAt&&paper.status==='PENDING_ENTRY'?
@@ -513,7 +520,8 @@ function render(){
   journal.dropped||journal.lastError?'REC DEGRADED':
   'REC '+num(journal.written??0,0)+' EVENTS':
   'REC OFF'+(state.mode==='DEMO'?' · DEMO':'');
- $('journalStatus').textContent=recLabel;
+ $('journalStatus').textContent=recLabel+
+  (state.tradeQuality?.duplicatesSkipped?' · DUPLICATES '+state.tradeQuality.duplicatesSkipped:'');
  $('journalStatus').classList.toggle('negative',!!(journal.dropped||journal.lastError));
  updateNumber($('launches'),num(state.launches??0,0));
  updateNumber($('tracked'),num(state.subscriptions??0,0));
