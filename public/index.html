@@ -80,7 +80,7 @@
      </div>
     </div>
     <div class="sentiment-secondary">
-     <div class="sentiment-secondary-header"><strong>OBSERVED MOMENTUM</strong><span>Recent qualifying samples</span></div>
+     <div class="sentiment-secondary-header"><strong>MARKET MOMENTUM</strong><span>Observed sample</span></div>
      <svg id="sentimentTimeline" viewBox="0 0 440 96" role="img" aria-label="Sentiment trend timeline; awaiting evidence" preserveAspectRatio="none">
       <line x1="0" x2="440" y1="50" y2="50" stroke="#334258" stroke-dasharray="4 5"/>
      </svg>
@@ -102,7 +102,7 @@
     <div>
      <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
      <h2>One live feed. Two independent $1,000 paper accounts.</h2>
-     <p>Every saved position is reachable below without trade tables or strategy tabs. Observed FDV ≠ executable price.</p>
+     <p>Compact research overview · observed FDV is not an executable price.</p>
     </div>
     <div class="focus-band">
      <span>ENTRY WATCH BAND</span>
@@ -196,8 +196,8 @@
     </article>
    </div>
    <div class="focus-foot">
-    <span id="focusIntegrity">Live trades must be observed; signals, stops and fills are not guaranteed.</span>
-    <a href="/api/trades?strategy=all&amp;format=csv" id="focusExport" download="meme-radar-all-trades.csv">Export all saved research trades · CSV ↓</a>
+    <span id="focusIntegrity">Paper-only · unverified execution</span>
+    <a href="/api/trades?strategy=all&amp;format=csv" id="focusExport" download="meme-radar-all-trades.csv">Export trades · CSV</a>
    </div>
   </section>
   <section class="terminal">
@@ -233,14 +233,19 @@
      <div class="lane-footer">EARLY ACCUMULATION · BREAKOUT · SELL ABSORPTION · PINNED</div>
     </section>
    </div>
-   <div class="inspector">
-    <div class="inspector-header"><div><span class="eyebrow">ASSET TELEMETRY</span><h3>Selected asset</h3></div><div class="inspector-note">LIVE OBSERVATIONS · NO EXECUTION</div></div>
-    <div id="detail" class="detail-content"><div class="detail-empty"><span>⌕</span><strong>Select a token</strong><p>Inspect why it is subscribed, rejected or placed in entry watch.</p></div></div>
-   </div>
-   <div class="terminal-footer"><span id="quotaNote">Local message count is an estimate; provider usage is authoritative</span><span>Creator selling is not an automatic disqualification · Linked-wallet ownership requires independent verification</span></div>
   </section>
  </main>
- <footer>MEME RADAR · FIRST ALERT RESEARCH · THREE PAPER EXPERIMENTS · NO LIVE ORDERS <span>NO WALLET · NO ORDERS · RESEARCH-ONLY SIGNALS</span></footer>
+ <!-- Asset inspection is on demand, NEVER an oversized section below the columns. -->
+ <div id="assetDrawer" class="asset-drawer" hidden>
+  <div id="assetDrawerBackdrop" class="asset-drawer-backdrop"></div>
+  <aside class="asset-drawer-panel" role="dialog" aria-modal="true" aria-labelledby="assetDrawerTitle" tabindex="-1">
+   <div class="asset-drawer-head">
+    <div><span class="eyebrow">TOKEN INSPECTOR · OBSERVATIONS ONLY</span><h3 id="assetDrawerTitle">Token details</h3></div>
+    <button type="button" id="assetDrawerClose" class="asset-drawer-close" aria-label="Close token details">Close ×</button>
+   </div>
+   <div id="detail" class="detail-content"><div class="detail-empty">Choose a token from the three columns</div></div>
+  </aside>
+ </div>
 </div>
 </body>
 </html>
