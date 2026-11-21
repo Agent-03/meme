@@ -370,7 +370,7 @@ function saveEntries(){
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
 const ledgers=()=>[
  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
- {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
+ {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:'shadowStatus'},
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
  {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
@@ -682,6 +682,7 @@ function create(event){
  record(launchRecord(event,t.launched,solUsd));
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
+  candidate.shadowStatus!=='OPEN'&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstRunnerStatus));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
@@ -1368,6 +1369,7 @@ function state(){
  const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
  const retries=allPinned.filter(t=>t.retryAfter>now);
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
+ const uncoveredShadow=[...items.values()].filter(t=>t.shadowStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
  const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstRunner=[...items.values()].filter(t=>t.firstRunnerStatus==='OPEN'&&!t.tracking);
@@ -1388,6 +1390,7 @@ function state(){
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
+  unmonitoredOpenShadow:uncoveredShadow.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   unmonitoredOpenFirstRunner:uncoveredFirstRunner.length,
@@ -1399,6 +1402,8 @@ function state(){
     ' OPEN Runner Hold positions lack live trade coverage; stops and exits cannot be observed.':null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
+   uncoveredShadow.length?uncoveredShadow.length+
+    ' OPEN Momentum Shadow positions lack live trade observation; its exits cannot be simulated.':null,
    uncoveredPaper.length?uncoveredPaper.length+
     ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':null,
    pinnedWaiting.length?pinnedWaiting.length+
