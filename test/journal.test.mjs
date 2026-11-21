@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,rm} from 'node:fs/promises';
+import {mkdtemp,readFile,rm,appendFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {EventJournal,extractChainOrder,tradeRecord,launchRecord} from '../journal.mjs';
@@ -52,4 +52,68 @@ test('journal explicitly reports unrecorded events on bounded queue overflow',as
   assert.equal(j.status().dropped,1);
   assert.equal((await j.close()).written,1);
  }finally{await rm(dir,{recursive:true,force:true})}
+});
+
+test('Windows EBUSY retries recover with zero unflushed events and clear degraded state',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-journal-lock-'));
+ try{
+  let attempts=0;
+  const j=new EventJournal({directory:dir,flushSize:25,flushMs:100000,
+   retryLimit:3,retryBaseMs:1,sleepFn:async()=>{},
+   appendFileFn:async(...args)=>{
+    if(++attempts<=2)throw Object.assign(Error('file temporarily locked'),{code:'EBUSY'});
+    return appendFile(...args);
+   }});
+  j.append({type:'trade',mint:MINT,at:2000});
+  const final=await j.close();
+  assert.equal(attempts,3);
+  assert.equal(final.writeFailures,2);
+  assert.equal(final.retryAttempts,2);
+  assert.equal(final.recoveredWrites,1);
+  assert.equal(final.queued,0);
+  assert.equal(final.complete,true);
+  const content=await readFile(join(dir,'1970-01-01.ndjson'),'utf8');
+  assert.equal(content.trim().split('\n').length,1);
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+test('failure on second UTC day requeues only unconfirmed suffix without repeating first day',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-journal-days-'));
+ try{
+  let locked=true;
+  const j=new EventJournal({directory:dir,flushSize:100,flushMs:100000,
+   retryLimit:0,appendFileFn:async(path,...rest)=>{
+    if(path.endsWith('2026-11-21.ndjson')&&locked)
+     throw Object.assign(Error('disk busy'),{code:'EBUSY'});
+    return appendFile(path,...rest);
+   }});
+  const start=Date.UTC(2026,10,20,23,59,59);
+  j.append({type:'launch',mint:MINT,at:start});
+  j.append({type:'trade',mint:MINT,at:start+2000});
+  assert.equal(await j.flush(),false);
+  assert.equal(j.status().complete,false);
+  assert.equal(j.status().written,1);
+  assert.equal(j.status().queued,1);
+  locked=false;
+  assert.equal(await j.flush(),true);
+  const done=await j.close();
+  assert.equal(done.complete,true);
+  assert.equal(done.written,2);
+  assert.equal((await readFile(join(dir,'2026-11-20.ndjson'),'utf8')).trim().split('\n').length,1);
+  assert.equal((await readFile(join(dir,'2026-11-21.ndjson'),'utf8')).trim().split('\n').length,1);
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+test('inflight events count against queue capacity during slow disk writes',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-journal-inflight-'));
+ let release;
+ const gate=new Promise(resolve=>release=resolve);
+ try{
+  const j=new EventJournal({directory:dir,flushSize:1,maximumQueue:1,flushMs:100000,
+   appendFileFn:async(...args)=>{await gate;return appendFile(...args)}});
+  assert.equal(j.append({type:'launch',mint:MINT,at:1000}),true);
+  assert.equal(j.append({type:'trade',mint:MINT,at:1001}),false);
+  release();
+  const result=await j.close();
+  assert.equal(result.dropped,1);
+  assert.equal(result.complete,false);
+ }finally{release();await rm(dir,{recursive:true,force:true})}
 });
