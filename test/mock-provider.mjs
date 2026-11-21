@@ -1,0 +1,50 @@
+// Test-only WebSocket source: never imported by production code.
+// Injected through node --import to exercise the real server event loop.
+const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
+class MockProviderSocket{
+ constructor(){
+  this.readyState=0;this.handlers=new Map();this.sent=[];
+  this.created=false;this.streaming=false;
+  setTimeout(()=>{this.readyState=1;this.emit('open')},15);
+ }
+ addEventListener(name,listener){
+  if(!this.handlers.has(name))this.handlers.set(name,[]);
+  this.handlers.get(name).push(listener);
+ }
+ emit(name,obj){for(const fn of this.handlers.get(name)||[])fn(obj)}
+ message(data){if(this.readyState===1)this.emit('message',{data:JSON.stringify(data)})}
+ send(raw){
+  let msg;try{msg=JSON.parse(raw)}catch{return}
+  this.sent.push(msg);
+  if(msg.method==='auth')setTimeout(()=>this.message({type:'auth',status:'ok'}),20);
+  if(msg.method==='subscribeNewToken'&&!this.created){
+   this.created=true;
+   setTimeout(()=>this.message({txType:'create',mint:MINT,name:'Test Momentum',
+    symbol:'TSTM',marketCapSol:62,solAmount:.2,
+    traderPublicKey:'Developer',signature:'LaunchSignature'}),35);
+  }
+  if(msg.method==='subscribeTokenTrade'&&msg.keys?.includes(MINT)&&!this.streaming){
+   this.streaming=true;
+   setTimeout(()=>{
+    this.message({type:'subscribed',method:'subscribeTokenTrade',keys:[MINT]});
+    this.startTrades();
+   },20);
+  }
+ }
+ startTrades(){
+  const caps=[62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5];
+  const wallets=['WalletA','WalletB','WalletC','WalletD','WalletA','WalletB',
+   'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB'];
+  caps.forEach((cap,i)=>{
+   setTimeout(()=>{
+    const e={mint:MINT,txType:'buy',traderPublicKey:wallets[i],
+      solAmount:1.15,tokenAmount:1000000-i*1000,
+      marketCapSol:cap,signature:'TestSignature'+i};
+    this.message(e);
+    if(i===1)this.message({...e}); // Provider retransmission must NOT count twice.
+   },i*240);
+  });
+ }
+ close(){if(this.readyState===3)return;this.readyState=3;this.emit('close')}
+}
+globalThis.WebSocket=MockProviderSocket;
