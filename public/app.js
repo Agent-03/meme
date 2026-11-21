@@ -189,64 +189,29 @@ function updateCard(ref,t,lane){
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
- const paper=t.paper;
- const diagnostic=t.paperDiagnostic;
- const firstAlert=t.firstAlert;
- ref.paperLine.hidden=!paper&&!diagnostic&&!firstAlert;
- if(paper){
-  const pnl=paper.realizedProxyPnlUsd??0;
-  const label=paper.status==='PENDING_ENTRY'?'SIM ENTRY PENDING':
-   paper.status==='OPEN'?'SIM OPEN'+(paper.remainingFraction<.999?' · PARTIAL TP':''):
-   paper.status==='CLOSED'?'SIM CLOSED':
-   paper.status==='CANCELLED'?'SIM CANCELLED':'SIM UNRESOLVED';
-  const exitInfo=paper.status==='CLOSED'?
-   ' · EXIT '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—')+
-   ' ('+(paper.lastExitReason||'UNKNOWN').replaceAll('_',' ')+')':'';
-  const markInfo=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
-   Number.isFinite(t.capUsd)?
-   ' · NOW '+usd(t.capUsd):'';
-  const exitWait=paper.pendingExit?' · EXIT PENDING '+paper.pendingExit.reason.replaceAll('_',' '):'';
-  const recovery=paper.status==='CLOSED'?' · POST EXIT PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
-   (paper.postExitMonitorStatus==='RECOVERY_CANDIDATE'?' · RECOVERY WATCH':''):'';
-  const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
-   ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
-   '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
-  ref.paperLine.textContent='PAPER ONLY · '+(paper.route==='FAST_VOLUME'?'FAST VOLUME · ':'')+label+
-   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+exitWait+recovery+
-   (paper.status==='OPEN'||paper.status==='CLOSED'?
-    ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
-  ref.paperLine.dataset.status=paper.status;
-  ref.paperLine.dataset.positive=pnl>=0?'yes':'no';
+ const activePositions=[
+  ['EARLY CAP',t.earlyCap],['FIRST ALERT',t.firstAlert],
+  ['RUNNER HOLD',t.runnerHold]
+ ].filter(([,p])=>p);
+ const diagnostic=t.earlyCapDiagnostic;
+ ref.paperLine.hidden=!activePositions.length&&!diagnostic;
+ if(activePositions.length){
+  const [label,p]=activePositions[0];
+  const pnl=p.realizedProxyPnlUsd;
+  ref.paperLine.textContent=label+' · '+p.status+
+   (Number.isFinite(p.entryFdvUsd)?' · ENTRY '+usd(p.entryFdvUsd):'')+
+   (p.status==='CLOSED'&&Number.isFinite(pnl)?
+    ' · PROXY '+(pnl>=0?'+':'')+usd(pnl):'')+
+   (p.pendingExit?' · EXIT INTENT AWAITING TRADE':'');
+  ref.paperLine.dataset.status=p.status;
+  ref.paperLine.dataset.positive=p.status==='CLOSED'?
+   (pnl>=0?'yes':'no'):'unknown';
  }else if(diagnostic){
-  const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
-  const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
-  const noChase=diagnostic.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
-   diagnostic.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
-    diagnostic.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
-  ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · '+
-   (noChase?'ABOVE ENTRY BAND / NO CHASE · ':'')+
-   'STANDARD '+normal.replaceAll('_',' ')+
-   ' · FAST '+fast.replaceAll('_',' ');
+  ref.paperLine.textContent='EARLY CAP CHECK @ '+usd(diagnostic.fdvUsd)+' · '+
+   (diagnostic.eligible?'FLOW QUALIFIED · NEXT TRADE REQUIRED':
+    (diagnostic.failures||[]).slice(0,2).join(' / ').replaceAll('_',' '));
   ref.paperLine.dataset.status='NO_TRADE';
   ref.paperLine.dataset.positive='unknown';
- }
- if(firstAlert){
-  const p=firstAlert,realized=p.realizedProxyPnlUsd??0;
-  const exit=p.exits?.at(-1);
-  const exitLabel=p.pendingExit?' · EXIT QUEUED '+p.pendingExit.reason.replaceAll('_',' '):
-   exit?' · EXIT '+usd(exit.observedFdvUsd)+' ('+exit.reason.replaceAll('_',' ')+')':'';
-  const alertLabel='FIRST ALERT SIM '+p.status+
-   ' · ALERT '+usd(p.alertFdvUsd)+
-   (p.entryFdvUsd?' · ENTRY '+usd(p.entryFdvUsd):'')+
-   (p.status==='CLOSED'?' · P&L '+(realized>=0?'+':'')+usd(realized):'')+
-   exitLabel;
-  ref.paperLine.textContent=alertLabel+(ref.paperLine.textContent?
-   ' | '+ref.paperLine.textContent:'');
-  if(!paper){
-   ref.paperLine.dataset.status=p.status;
-   ref.paperLine.dataset.positive=p.status==='CLOSED'?
-    (realized>=0?'yes':'no'):'unknown';
-  }
  }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
