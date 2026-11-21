@@ -35,6 +35,13 @@ test('demo server starts and its three-list UI retains cumulative trade counts',
   }
   const before=await (await fetch(root+'/api/state',{signal:AbortSignal.timeout(3000)})).json();
   assert.ok(before.tokens.length>=3,'Demo launches not populated');
+  assert.equal(typeof before.capacity.slots,'number');
+  assert.equal(typeof before.capacity.discoveryReserveConfigured,'number');
+  assert.equal(typeof before.rules.earlyMinUsd,'number');
+  assert.equal(typeof before.rules.breakoutMaxUsd,'number');
+  assert.equal(typeof before.tokens[0].coverage.confirmationTimeouts,'number');
+  assert.ok(Object.hasOwn(before.tokens[0],'firstSignal'));
+  assert.ok(Object.hasOwn(before.tokens[0],'subscriptionStatus'));
   const mint=before.tokens[0].mint;
   const a=before.tokens[0].market.totals;
   assert.equal(typeof a.buys,'number');assert.equal(typeof a.sells,'number');
