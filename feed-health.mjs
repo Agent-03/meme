@@ -8,7 +8,7 @@ export function explicitProviderQuotaNotice(e){
  if(!e||!['error','notice'].includes(e.type))return false;
  const raw=[e.message,e.code,e.status].filter(v=>typeof v==='string'||typeof v==='number').join(' ').toLowerCase();
  // Avoid labelling normal rate limiting or disconnected sockets as quota exhaustion.
- return /quota|message.?limit.{0,35}(reached|exceeded|exhausted)|credits? exhausted|monthly.{0,20}(limit|exhausted)|usage.{0,20}(exceeded|exhausted)/.test(raw);
+ return /quota.{0,50}(exhausted|reached|exceeded|limit)|message.?limit.{0,35}(reached|exceeded|exhausted)|credits? exhausted|monthly.{0,20}(limit|exhausted)|usage.{0,20}(exceeded|exhausted)|resource_exhausted/.test(raw);
 }
 export function assessTradeFeed({
  now=Date.now(),demo=false,connected=false,authed=false,confirmed=0,
