@@ -49,7 +49,9 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
    last:token?.paper,quality:state?.tradeQuality,stderr:stderr.slice(0,1000)
   }));
   assert.equal(token.paper.route,'FAST_VOLUME');
-  assert.equal(token.paper.lastExitReason,'RETURNED_TO_ENTRY');
+  // With a fast stream the next observed price can jump slightly below entry.
+  // Either return-to-entry or hard below-entry exit is a correct protective stop.
+  assert.ok(['RETURNED_TO_ENTRY','BELOW_ENTRY'].includes(token.paper.lastExitReason));
   assert.ok(token.paper.exits[0].observedFdvUsd<=token.paper.entryFdvUsd);
   assert.ok(state.tradeQuality.duplicatesSkipped>=1);
   // The delayed retransmission did not inflate unique trade count or volume.
@@ -61,12 +63,13 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   const saved=ledger.positions.find(p=>p.mint===MINT);
   assert.equal(saved.status,'CLOSED');
   assert.ok(saved.bestObservedFdvUsd>=75);
+  await new Promise(r=>setTimeout(r,350));
   const response=await fetch(url+'/api/replay?mint='+MINT);
   assert.equal(response.status,200);
   const replay=await response.json();
   assert.equal(replay.observations.trades,13);
   assert.equal(replay.paperSimulation.status,'CLOSED');
-  assert.equal(replay.paperSimulation.exits[0].reason,'RETURNED_TO_ENTRY');
+  assert.equal(replay.paperSimulation.exits[0].reason,token.paper.lastExitReason);
  }finally{
   if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))}
   await rm(cwd,{recursive:true,force:true});
