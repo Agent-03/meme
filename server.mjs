@@ -8,7 +8,7 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
-import {stepPaper,paperSummary,paperEntryAssessment,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {advancePaperLedger,paperSummary,paperEntryAssessment,DEFAULT_PAPER_RULES} from './paper.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -474,12 +474,10 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
   updatePaperDiagnostic(t,current,now,capacityBlocked);
   if(!isNewTrade||capacityBlocked)return false;
  }
- const {position,events}=stepPaper(prior,current,{...paperRules,...(prior?.ruleSnapshot||{})});
+ const {position,events,changed}=advancePaperLedger(paperPositions,current,
+  {...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
- const changedState=!prior||JSON.stringify(prior)!==JSON.stringify(position);
- // Persist every paper-state evolution, including trailing peaks and qualifying samples.
- if(changedState){
-  paperPositions.set(t.mint,position);
+ if(changed){
   t.paperStatus=position.status;
   if(!events.length)queuePaperSave();
  }
