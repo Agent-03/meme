@@ -1,0 +1,333 @@
+// Selective First Alert 2.1 — INDEPENDENT, observation-driven, paper only.
+// Keeps First Alert and Selective 2.0 untouched. No wallet, execution or
+// fill quote. A next DISTINCT observed trade is required for each exit proxy.
+import {assessEntryExecution,assessExitExecution,summarizeExecution,summarizeExecutionCohort} from './execution.mjs';
+const finite=x=>typeof x==='number'&&Number.isFinite(x);
+const positive=x=>finite(x)&&x>0;
+const round=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
+export const DEFAULT_SELECTIVE_V21_RULES=Object.freeze({
+ enabled:true,stakeUsd:50,minBuySol3s:.75,minNetBuySol3s:.20,
+ maxSpikePct3s:.80,maxChasePct:.12,minimumQualityScore:60,
+ directWindowMs:5000,recoveryWindowMs:25000,
+ minimumConfirmSpacingMs:350,minimumConfirmationBuys:2,
+ minPullbackPct:.08,maxPullbackPct:.35,minReclaimPct:.04,
+ maxReclaimBouncePct:.15,hardStopPct:.05,
+ trailArmGainPct:.15,trailingStopPct:.10,
+ firstProfitPct:.20,firstProfitFraction:.50,
+ significantSellSol:.40,sellFlowDominance:1.5,
+ weakReviewMs:8000,weakMinBuySol3s:.25,maxHoldMs:45000,
+ quoteMaxAgeMs:90000,entrySlippageBps:100,exitSlippageBps:100,feeBpsPerSide:30
+});
+const freshTrade=(x,r)=>x.isNewTrade===true&&Number.isSafeInteger(x.seq)&&
+ x.tracking===true&&x.feedHealthy===true&&positive(x.fdvUsd)&&finite(x.quoteAt)&&
+ x.now>=x.quoteAt&&x.now-x.quoteAt<=r.quoteMaxAgeMs;
+const journalEvent=(p,action,at,other={})=>({
+ type:'selective_v21_trade',strategy:'SELECTIVE_FIRST_ALERT_V21',
+ mint:p.mint,at,action,status:p.status,alertAt:p.alertAt,
+ alertSequence:p.alertSequence,alertFdvUsd:p.alertFdvUsd,
+ entryFdvUsd:p.entryFdvUsd,realizedProxyPnlUsd:p.realizedProxyPnlUsd,
+ paperOnly:true,shadowOnly:true,...other
+});
+export function scoreV21Runner(x){
+ const m=x.metrics||{},breakdown={};
+ const coverage=x.tracking===true&&x.feedHealthy===true&&
+  m.coverageConfirmed===true&&m.volumeComplete3s===true&&
+  finite(m.lastTradeAgeMs)&&m.lastTradeAgeMs<=1500;
+ breakdown.coverage=coverage?10:0;
+ const buy=finite(m.buySol3s)?m.buySol3s:null;
+ breakdown.buyPressure=buy===null?0:buy>=3?30:buy>=1.5?25:buy>=.75?19:buy>=.35?10:0;
+ const net=finite(m.netSol3s)?m.netSol3s:null;
+ breakdown.netBuying=net===null?0:net>=1.5?22:net>=.6?18:net>=.2?14:net>0?7:0;
+ const buys=m.buys3s??0,sells=m.sells3s??0;
+ breakdown.buyFrequency=buys>=5?12:buys>=3?8:buys>=2?5:0;
+ breakdown.walletBreadth=m.uniqueBuyers3s>=5?8:m.uniqueBuyers3s>=2?5:
+  m.uniqueBuyers3s===1?2:0;
+ const seller=finite(m.sellSol3s)?m.sellSol3s:null;
+ breakdown.sellPressure=seller!==null&&buy!==null&&seller>buy*1.5?-20:
+  seller!==null&&buy!==null&&seller>=buy*.8?-12:0;
+ breakdown.concentration=finite(m.buyWalletConcentration5s)&&
+  m.buyWalletConcentration5s>.90?-8:0;
+ breakdown.spike=finite(x.spikePct3s)&&x.spikePct3s>=.8?-20:0;
+ breakdown.priceHistory=finite(x.spikePct3s)?8:0;
+ const score=Math.max(0,Math.min(100,Object.values(breakdown).reduce((a,b)=>a+b,0)));
+ return {score,breakdown,
+  evidence:{buySol3s:buy,netSol3s:net,sellSol3s:seller,buys3s:buys,
+   sells3s:sells,uniqueBuyers3s:m.uniqueBuyers3s??null,
+   buyWalletConcentration5s:m.buyWalletConcentration5s??null,
+   spikePct3s:finite(x.spikePct3s)?x.spikePct3s:null,
+   coverageConfirmed:coverage,observedSequence:x.seq,at:x.now},
+  note:'Experimental explainable scoring, not a probability of winning. No threshold was validated out-of-sample.'};
+}
+export function entryFailuresV21(x,r=DEFAULT_SELECTIVE_V21_RULES){
+ const m=x.metrics||{},fail=[];
+ if(!freshTrade(x,r)||m.coverageConfirmed!==true||
+  m.volumeComplete3s!==true||!finite(m.lastTradeAgeMs)||
+  m.lastTradeAgeMs>1500)fail.push('UNVERIFIED_FRESH_TRADE_COVERAGE');
+ if(!finite(m.buySol3s)||m.buySol3s<r.minBuySol3s)fail.push('WEAK_THREE_SECOND_BUYING');
+ if(!finite(m.netSol3s)||m.netSol3s<r.minNetBuySol3s)fail.push('SELL_SIDE_FLOW_BREAKDOWN');
+ if(finite(m.sellSol3s)&&finite(m.buySol3s)&&
+  m.sellSol3s>m.buySol3s*r.sellFlowDominance)fail.push('HEAVY_SELL_DOMINANCE');
+ if(!finite(x.spikePct3s))fail.push('INSUFFICIENT_SPIKE_HISTORY');
+ const quality=scoreV21Runner(x);
+ if(quality.score<r.minimumQualityScore)fail.push('RUNNER_QUALITY_BELOW_THRESHOLD');
+ return {failures:fail,quality};
+}
+const updatedPeak=(p,x)=>{
+ p.lastObservedFdvUsd=x.fdvUsd;
+ p.peakAfterAlertUsd=Math.max(p.peakAfterAlertUsd??0,x.fdvUsd);
+ if(x.seq>p.alertSequence){
+  if(x.fdvUsd>=10000&&p.alertFdvUsd<10000)p.observedTenK=true;
+  if(x.fdvUsd>=15000&&p.alertFdvUsd<15000)p.observedFifteenK=true;
+  p.outcomeObservationCount=(p.outcomeObservationCount??0)+1;
+ }
+};
+// Two buys after a signal, spaced in TIME and SEQUENCE. A sell resets the
+// consecutive confirmation; no same-alert or retroactive fill is possible.
+const confirmBuy=(p,x,r,mode)=>{
+ if(x.tradeSide!=='buy'){p.confirmBuys=0;p.firstConfirmAt=null;p.confirmMode=null;return false}
+ if(p.confirmMode!==mode){
+  p.confirmMode=mode;p.confirmBuys=1;p.firstConfirmAt=x.now;p.firstConfirmSequence=x.seq;
+  return false;
+ }
+ if(x.seq<=p.firstConfirmSequence||x.now-p.firstConfirmAt<r.minimumConfirmSpacingMs)
+  return false;
+ p.confirmBuys++;
+ return p.confirmBuys>=r.minimumConfirmationBuys;
+};
+export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
+ {newAlert=false,firstSignal=null,canFund=true}={}){
+ const p=previous?structuredClone(previous):null,events=[];
+ if(!r.enabled)return {position:p,events};
+ if(!p){
+  if(!newAlert||!firstSignal||x.entryDismissed||!Number.isSafeInteger(x.seq))return {position:null,events};
+  const at=finite(firstSignal.at)?firstSignal.at:x.now;
+  const q=scoreV21Runner(x);
+  const pos={mint:x.mint,strategy:'SELECTIVE_FIRST_ALERT_V21',status:'WATCHING',
+   alertAt:at,alertSequence:x.seq,
+   alertFdvUsd:positive(firstSignal.capUsd)?firstSignal.capUsd:x.fdvUsd,
+   setupType:firstSignal.setupType||'UNKNOWN',openedAt:null,closedAt:null,
+   entryFdvUsd:null,entrySequence:null,entryTradeSide:null,
+   stakeUsd:r.stakeUsd,units:0,remainingFraction:0,exits:[],pendingExit:null,
+   realizedProxyPnlUsd:0,peakObservedFdvUsd:null,lastObservedFdvUsd:null,
+   peakAfterAlertUsd:positive(x.fdvUsd)?x.fdvUsd:null,
+   observedTenK:false,observedFifteenK:false,outcomeObservationCount:0,
+   highWaterFdvUsd:positive(x.fdvUsd)?x.fdvUsd:null,
+   pullbackLowFdvUsd:null,pullbackSequence:null,
+   sawRiskSignal:false,confirmedPullback:false,
+   confirmBuys:0,firstConfirmAt:null,confirmMode:null,
+   qualityAtAlert:q,latestQuality:q,entryQuality:null,mode:null,
+   screeningReasons:[],ruleSnapshot:{...r},
+   reason:'Watching fresh trades for stable buy confirmation or measured pullback/reclaim'};
+  events.push(journalEvent(pos,'ALERT',x.now,{observedSequence:x.seq,
+   quality:q,reason:pos.reason}));
+  return {position:pos,events};
+ }
+ // Continue outcome observations on previously excluded trades if token remains
+ // covered by the baseline subscriptions. Lack of later observations is unknown.
+ if(p.status==='CANCELLED'||p.status==='CLOSED'||p.status==='UNRESOLVED'){
+  if(freshTrade(x,r)&&x.seq>(p.lastOutcomeSequence??p.entrySequence??p.alertSequence)){
+   p.lastOutcomeSequence=x.seq;updatedPeak(p,x);
+  }
+  return {position:p,events};
+ }
+ if(x.entryDismissed){
+  p.closedAt=x.now;p.status=p.status==='OPEN'?'UNRESOLVED':'CANCELLED';
+  p.reason='MANUAL_DISMISS_MONITORING_ENDED';
+  if(p.pendingExit)p.pendingExit.coverageGapAfterTrigger=true;
+  events.push(journalEvent(p,p.status==='UNRESOLVED'?'UNRESOLVED':'CANCEL',
+   x.now,{reason:p.reason}));
+  return {position:p,events};
+ }
+ if(p.status==='WATCHING'||p.status==='PENDING_ENTRY'){
+  if(x.now>p.alertAt+r.recoveryWindowMs){
+   p.status='CANCELLED';p.closedAt=x.now;
+   p.reason='NO_CONFIRMED_ENTRY_WITHIN_RECOVERY_WINDOW';
+   events.push(journalEvent(p,'CANCEL',x.now,{reason:p.reason,
+    screeningReasons:p.screeningReasons}));
+   return {position:p,events};
+  }
+  if(!freshTrade(x,r)||x.seq<=p.alertSequence||
+   x.seq<=(p.lastObservationSequence??p.alertSequence))return {position:p,events};
+  p.lastObservationSequence=x.seq;updatedPeak(p,x);
+  const previousHigh=p.highWaterFdvUsd??x.fdvUsd;
+  p.highWaterFdvUsd=Math.max(previousHigh,x.fdvUsd);
+  const decline=(p.highWaterFdvUsd-x.fdvUsd)/p.highWaterFdvUsd;
+  const underWater=decline>=r.minPullbackPct&&decline<=r.maxPullbackPct;
+  if(x.fdvUsd>p.alertFdvUsd*(1+r.maxChasePct)||
+   (finite(x.spikePct3s)&&x.spikePct3s>=r.maxSpikePct3s)||
+   x.tradeSide==='sell'){
+   p.sawRiskSignal=true;
+  }
+  // Track trough only after a meaningful decline; no invented low or
+  // same-tick reclaim. A >35% collapse aborts the recovery attempt.
+  if(decline>r.maxPullbackPct){
+   p.status='CANCELLED';p.closedAt=x.now;p.reason='EXCESSIVE_OBSERVED_COLLAPSE';
+   events.push(journalEvent(p,'CANCEL',x.now,{reason:p.reason,observedSequence:x.seq}));
+   return {position:p,events};
+  }
+  if(p.sawRiskSignal&&underWater&&
+   (!positive(p.pullbackLowFdvUsd)||x.fdvUsd<=p.pullbackLowFdvUsd)){
+   p.pullbackLowFdvUsd=x.fdvUsd;p.pullbackSequence=x.seq;
+   p.confirmedPullback=true;p.confirmBuys=0;p.confirmMode=null;
+   p.firstConfirmAt=null;
+   events.push(journalEvent(p,'PULLBACK_OBSERVED',x.now,{
+    observedSequence:x.seq,peak:p.highWaterFdvUsd,trough:x.fdvUsd,
+    drawdownPct:round(decline),note:'No entry or fill at the observed trough'}));
+  }
+  const recovery=p.confirmedPullback&&positive(p.pullbackLowFdvUsd)&&
+   x.seq>p.pullbackSequence&&x.fdvUsd>=p.pullbackLowFdvUsd*(1+r.minReclaimPct)&&
+   x.fdvUsd<=p.pullbackLowFdvUsd*(1+r.maxReclaimBouncePct);
+  const direct=x.now<=p.alertAt+r.directWindowMs&&
+   !p.sawRiskSignal&&x.fdvUsd<=p.alertFdvUsd*(1+r.maxChasePct)&&
+   finite(x.spikePct3s)&&x.spikePct3s<r.maxSpikePct3s;
+  const setup=recovery?'PULLBACK_RECLAIM':direct?'DIRECT_CONFIRMATION':null;
+  const evaluated=entryFailuresV21(x,r);
+  p.latestQuality=evaluated.quality;
+  p.screeningReasons=evaluated.failures;
+  if(!setup||evaluated.failures.length){
+   p.status='WATCHING';p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
+   p.reason=!setup?'WAITING_FOR_DIRECT_OR_OBSERVED_RECLAIM':
+    'SCREENED: '+evaluated.failures.join(', ');
+   return {position:p,events};
+  }
+  p.status='PENDING_ENTRY';
+  if(!confirmBuy(p,x,r,setup)){
+   p.reason=setup+' — waiting for second time-separated observed buy';
+   return {position:p,events};
+  }
+  // Re-check available CASH precisely when the entry would be recorded.
+  if(!canFund){
+   p.status='CANCELLED';p.closedAt=x.now;p.reason='INSUFFICIENT_PAPER_ACCOUNT_CASH';
+   events.push(journalEvent(p,'CANCEL',x.now,{reason:p.reason,observedSequence:x.seq}));
+   return {position:p,events};
+  }
+  p.status='OPEN';p.openedAt=x.now;p.entrySequence=x.seq;
+  p.entryFdvUsd=x.fdvUsd;p.entryTradeSide='buy';p.mode=setup;
+  p.entryQuality=evaluated.quality;p.entryLagMs=x.now-p.alertAt;
+  p.entryExecution=assessEntryExecution({
+   stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,evidence:x.executionEvidence,
+   entrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide});
+  p.units=p.stakeUsd/(x.fdvUsd*(1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
+  p.remainingFraction=1;p.peakObservedFdvUsd=x.fdvUsd;
+  p.lastObservedFdvUsd=x.fdvUsd;p.reason='Observed '+setup+' at second confirmed BUY';
+  events.push(journalEvent(p,'OPEN',x.now,{observedSequence:x.seq,
+   entryMode:setup,entryQuality:p.entryQuality,entryExecution:p.entryExecution,
+   stakeUsd:p.stakeUsd,note:'Cash allocation: $50 of separate $1,000 virtual account; no wallet order'}));
+  return {position:p,events};
+ }
+ if(p.status==='OPEN'){
+  if(!freshTrade(x,r)||x.seq<=p.entrySequence||
+   x.seq<=(p.lastObservationSequence??p.entrySequence))return {position:p,events};
+  p.lastObservationSequence=x.seq;updatedPeak(p,x);
+  p.peakObservedFdvUsd=Math.max(p.peakObservedFdvUsd??p.entryFdvUsd,x.fdvUsd);
+  if(p.pendingExit&&x.seq>p.pendingExit.triggerSequence&&x.now>=p.pendingExit.triggerAt){
+   const intent=p.pendingExit;
+   const fraction=intent.fraction;
+   const proceeds=p.units*fraction*x.fdvUsd*
+    (1-(r.exitSlippageBps+r.feeBpsPerSide)/10000);
+   const cost=p.stakeUsd*fraction;
+   const exit={at:x.now,reason:intent.reason,fraction,observedFdvUsd:x.fdvUsd,
+    proxyFdvUsd:x.fdvUsd*(1-r.exitSlippageBps/10000),
+    proceedsUsd:round(proceeds),costBasisUsd:round(cost),
+    proxyPnlUsd:round(proceeds-cost),observedSequence:x.seq,
+    triggerAt:intent.triggerAt,triggerSequence:intent.triggerSequence,
+    triggerFdvUsd:intent.triggerFdvUsd,triggerTradeSide:intent.triggerTradeSide,
+    coverageGapAfterTrigger:!!intent.coverageGapAfterTrigger,
+    execution:assessExitExecution({entryExecution:p.entryExecution,
+     stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,fraction,evidence:x.executionEvidence,
+     exitSlippageBps:r.exitSlippageBps,feeBpsPerSide:r.feeBpsPerSide}),
+    waitMs:x.now-intent.triggerAt};
+   p.exits.push(exit);
+   p.remainingFraction=round(Math.max(0,p.remainingFraction-fraction));
+   p.realizedProxyPnlUsd=round((p.realizedProxyPnlUsd||0)+exit.proxyPnlUsd);
+   p.lastExitReason=intent.reason;p.lastExitSequence=x.seq;
+   p.lastExitObservedFdvUsd=x.fdvUsd;p.pendingExit=null;
+   if(p.remainingFraction<.000001){
+    p.status='CLOSED';p.closedAt=x.now;p.remainingFraction=0;
+    p.reason='Closed on a later distinct trade after '+intent.reason;
+   }else p.reason='Partial observed paper exit; remaining risk still monitored';
+   events.push(journalEvent(p,'EXIT',x.now,{exit,reason:intent.reason,
+    observedSequence:x.seq,remainingFraction:p.remainingFraction}));
+   return {position:p,events};
+  }
+  if(p.pendingExit)return {position:p,events};
+  const held=x.now-p.openedAt,m=x.metrics||{};
+  const sell=x.tradeSide==='sell',
+   severeSell=sell&&finite(x.tradeSol)&&x.tradeSol>=r.significantSellSol;
+  const dominantSell=sell&&finite(m.sellSol3s)&&finite(m.buySol3s)&&
+   m.sellSol3s>=.5&&m.sellSol3s>=m.buySol3s*r.sellFlowDominance;
+  let reason=null,fraction=p.remainingFraction;
+  if(x.fdvUsd<=p.entryFdvUsd*(1-r.hardStopPct))reason='HARD_STOP_TRIGGER';
+  else if(p.peakObservedFdvUsd>=p.entryFdvUsd*(1+r.trailArmGainPct)&&
+   x.fdvUsd<=p.peakObservedFdvUsd*(1-r.trailingStopPct))reason='PROFIT_TRAIL';
+  else if(severeSell||dominantSell)reason='SELL_PRESSURE_BREAKDOWN';
+  else if(held>=r.maxHoldMs)reason='MAX_HOLD_REVIEW';
+  else if(held>=r.weakReviewMs&&finite(m.buySol3s)&&
+   m.buySol3s<r.weakMinBuySol3s)reason='WEAK_BUY_FLOW';
+  else if(p.remainingFraction>.5&&x.fdvUsd>=p.entryFdvUsd*(1+r.firstProfitPct)){
+   reason='FIRST_PROFIT_PARTIAL';fraction=round(p.remainingFraction*r.firstProfitFraction);
+  }
+  if(reason){
+   p.pendingExit={reason,fraction,triggerAt:x.now,triggerSequence:x.seq,
+    triggerFdvUsd:x.fdvUsd,triggerTradeSide:x.tradeSide??null};
+   p.reason='Queued '+reason+' on observed trade; later trade required for proxy fill';
+   events.push(journalEvent(p,'EXIT_INTENT',x.now,{reason,fraction,
+    observedSequence:x.seq,triggerFdvUsd:x.fdvUsd,
+    note:'Intent is not a sale; a 5% trigger cannot bound actual or proxy loss'}));
+  }
+  return {position:p,events};
+ }
+ return {position:p,events};
+}
+export function advanceSelectiveV21Ledger(map,x,r=DEFAULT_SELECTIVE_V21_RULES,options={}){
+ const old=map.get(x.mint)||null;
+ const {position,events}=stepSelectiveV21(old,x,old?.ruleSnapshot||r,options);
+ const changed=!!position&&(!old||JSON.stringify(old)!==JSON.stringify(position));
+ if(changed)map.set(x.mint,position);
+ return {position,events,changed};
+}
+export function selectiveV21Summary(p){
+ if(!p)return null;
+ const r=p.ruleSnapshot||DEFAULT_SELECTIVE_V21_RULES;
+ const unrealizedProxyPnlUsd=p.status==='OPEN'&&positive(p.units)&&positive(p.lastObservedFdvUsd)?
+  round(p.units*p.remainingFraction*p.lastObservedFdvUsd*
+   (1-(r.exitSlippageBps+r.feeBpsPerSide)/10000)-
+   p.stakeUsd*p.remainingFraction):null;
+ return {strategy:'SELECTIVE_FIRST_ALERT_V21',paperOnly:true,shadowOnly:true,
+  realOrders:false,status:p.status,alertAt:p.alertAt,alertFdvUsd:p.alertFdvUsd,
+  openedAt:p.openedAt,closedAt:p.closedAt,entrySequence:p.entrySequence,
+  entryFdvUsd:p.entryFdvUsd,entryLagMs:p.entryLagMs??null,mode:p.mode,
+  entryTradeSide:p.entryTradeSide,qualityAtAlert:p.qualityAtAlert,
+  latestQuality:p.latestQuality,entryQuality:p.entryQuality,
+  screeningReasons:p.screeningReasons,reason:p.reason,stakeUsd:p.stakeUsd,
+  remainingFraction:p.remainingFraction,pendingExit:p.pendingExit,exits:p.exits,
+  realizedProxyPnlUsd:p.realizedProxyPnlUsd,unrealizedProxyPnlUsd,
+  peakAfterAlertUsd:p.peakAfterAlertUsd,observedTenK:p.observedTenK,
+  observedFifteenK:p.observedFifteenK,
+  postAlertOutcomeObservations:p.outcomeObservationCount,
+  peakObservedFdvUsd:p.peakObservedFdvUsd,lastObservedFdvUsd:p.lastObservedFdvUsd,
+  lastExitReason:p.lastExitReason??null,execution:summarizeExecution(p),
+  note:'Paper-only independently funded Selective 2.1 experiment, not executable prices'};
+}
+export function summarizeSelectiveV21(ledger,firstAlerts,enabled=true){
+ const all=[...ledger.values()],closed=all.filter(p=>p.status==='CLOSED');
+ const rejected=all.filter(p=>p.status==='CANCELLED');
+ const reasons={};for(const p of rejected)reasons[p.reason]=(reasons[p.reason]||0)+1;
+ const matched=closed.filter(p=>firstAlerts.get(p.mint)?.status==='CLOSED');
+ const sum=rows=>round(rows.reduce((a,p)=>a+(p.realizedProxyPnlUsd||0),0));
+ return {enabled,paperOnly:true,strategy:'SELECTIVE_FIRST_ALERT_V21',
+  total:all.length,watching:all.filter(p=>p.status==='WATCHING').length,
+  pending:all.filter(p=>p.status==='PENDING_ENTRY').length,
+  open:all.filter(p=>p.status==='OPEN').length,closed:closed.length,
+  cancelled:rejected.length,unresolved:all.filter(p=>p.status==='UNRESOLVED').length,
+  winners:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
+  closedDirect:closed.filter(p=>p.mode==='DIRECT_CONFIRMATION').length,
+  closedRecovery:closed.filter(p=>p.mode==='PULLBACK_RECLAIM').length,
+  rejectedWithTenKObservation:rejected.filter(p=>p.observedTenK).length,
+  runnerTenKObserved:all.filter(p=>p.observedTenK).length,
+  filterReasons:reasons,totalClosedRealizedProxyPnlUsd:sum(closed),
+  pairedWithFirstAlert:matched.length,pairedV21PnlUsd:sum(matched),
+  pairedFirstAlertPnlUsd:sum(matched.map(p=>firstAlerts.get(p.mint))),
+  executionQuality:summarizeExecutionCohort(all),
+  note:'Entries differ from baselines. Comparing only closed matched tokens introduces selection bias; need fresh out-of-sample sessions and unknown-outcome counts.'};
+}
