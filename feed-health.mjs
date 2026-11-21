@@ -1,7 +1,6 @@
 // Diagnostic-only trade-feed watchdog; observed data, not a provider quota API.
 // A connected WebSocket / successful subscription ACK is NOT proof of trade flow.
 const age=(now,t)=>Number.isFinite(t)?Math.max(0,now-t):null;
-const n=(x,defaultValue)=>Number.isFinite(x)?x:defaultValue;
 export const DEFAULT_FEED_RULES=Object.freeze({
  staleMs:45000,minimumLaunches:3
 });
@@ -42,17 +41,22 @@ export function assessTradeFeed({
  if(confirmed<=0)return {...base,status:'AWAITING_COVERAGE',source:'subscriptions',
   reason:'No confirmed trade subscriptions; live trade delivery cannot be assessed',
   newEntriesPaused:true};
- const anchor=Number.isFinite(lastTradeAt)?lastTradeAt:firstConfirmedAt;
- const evidence=Number.isFinite(anchor)&&age(now,anchor)>staleMs&&
+ // A reconnect restarts the trade-coverage observation window. A trade from
+ // the previous socket session must not bypass its new grace period.
+ const anchor=Math.max(Number.isFinite(lastTradeAt)?lastTradeAt:0,
+  Number.isFinite(firstConfirmedAt)?firstConfirmedAt:0);
+ const newSessionHasTrade=Number.isFinite(lastTradeAt)&&
+  (!Number.isFinite(firstConfirmedAt)||lastTradeAt>=firstConfirmedAt);
+ const evidence=anchor>0&&age(now,anchor)>staleMs&&
   launchesSinceTrade>=minimumLaunches&&Number.isFinite(lastLaunchAt)&&
   lastLaunchAt>anchor;
  if(evidence)return {...base,status:'STALE',source:'observed_launches_without_trades',
   reason:'New launches continue but no trade messages arrived despite confirmed subscriptions; quota exhaustion or provider feed loss is possible, not proven',
   newEntriesPaused:true};
- if(tradeAgeMs!==null&&tradeAgeMs<=staleMs)
+ if(newSessionHasTrade&&tradeAgeMs!==null&&tradeAgeMs<=staleMs)
   return {...base,status:'HEALTHY',source:'received_trades',
    reason:'Recent trade messages received while trade subscriptions are confirmed'};
- if(tradeAgeMs!==null)return {...base,status:'QUIET',source:'no_recent_trades',
+ if(newSessionHasTrade&&tradeAgeMs!==null)return {...base,status:'QUIET',source:'no_recent_trades',
   reason:'No recent trade messages; too little independent evidence to diagnose an outage or quota exhaustion',
   newEntriesPaused:true};
  return {...base,status:'AWAITING_TRADES',source:'never_received_trades',
