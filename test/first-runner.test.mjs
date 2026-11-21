@@ -149,6 +149,18 @@ test('early pending and OPEN positions are explicitly prioritized over ordinary 
  const plan=chooseSubscriptionPlan([ordinary,signalToken],1,100,DEFAULT_RULES,now,0);
  assert.ok(plan.mints.includes('early'));
 });
+test('First Runner protected subscriptions do not consume discovery slots twice',()=>{
+ const now=time+30000;
+ const runner={mint:'runner',launched:now-5000,stage:'MONITORING',
+  entryPinnedAt:null,firstRunnerStatus:'OPEN',tracking:true,capSol:70};
+ const fresh={mint:'fresh',launched:now-50,stage:'QUEUED',
+  entryPinnedAt:null,capSol:60,tracking:false};
+ const plan=chooseSubscriptionPlan([runner,fresh],2,100,DEFAULT_RULES,now,1);
+ assert.equal(new Set(plan.mints).size,plan.mints.length);
+ assert.deepEqual(new Set(plan.mints),new Set(['runner','fresh']));
+ assert.equal(plan.pinnedActive,1);
+ assert.equal(plan.discoveryActive,1);
+});
 test('replay exposes recorded First Runner trade independently of watchlist alert',()=>{
  const events=[
   {type:'research_signal',mint,at:time+100,signal:'POTENTIAL_RUNNER'},
