@@ -513,7 +513,7 @@ function updateInspector(t){
  const zone=usd(state.rules?.entryMinUsd??9000)+'–'+usd(state.rules?.entryMaxUsd??10000);
  o.entryText.textContent=Number.isFinite(t.entryPinnedAt)?
   ('Pinned '+new Date(t.entryPinnedAt).toLocaleString()+
-   '. This token remains in Entries and receives highest subscription priority until dismissed. '+
+   '. This token stays in Entries until its paper trades finish or you dismiss it. Open positions keep their trade-stream priority. '+
    (liveState==='EXIT_WARNING'?'WARNING: heavy sell-side risk observed; consider liquidity and exposure. ':
     liveState==='MOMENTUM_WEAKENING'?'WARNING: 3-second volume has weakened. ':
     liveState==='EXIT_ZONE_WATCH'?'Observed preferred $10K–$11K exit-watch valuation zone; execution is unverified. ':
