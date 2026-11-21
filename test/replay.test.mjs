@@ -161,3 +161,27 @@ test('a promoted Entry with no paper trade exposes fast and normal rejection dia
  assert.equal(audit.postAlertObserved.gapEventsAfterAlert,1);
  assert.match(audit.note,/not executable trades/);
 });
+
+test('post-exit monitoring events do not rewrite the actual trade close timestamp',()=>{
+ seq=0;
+ const history=[
+  evt('paper_trade',1000,{action:'SIGNAL',status:'PENDING_ENTRY',paperOnly:true}),
+  evt('paper_trade',2000,{action:'OPEN',status:'OPEN',paperOnly:true,
+   entryFdvUsd:6500,remainingFraction:1}),
+  evt('paper_trade',3000,{action:'EXIT_INTENT',status:'OPEN',paperOnly:true,
+   reason:'CONFIRMED_SELL_PRESSURE'}),
+  evt('paper_trade',4000,{action:'EXIT',status:'CLOSED',paperOnly:true,
+   realizedProxyPnlUsd:25,remainingFraction:0,
+   exit:{at:at+4000,reason:'CONFIRMED_SELL_PRESSURE',fraction:1,
+    observedFdvUsd:8300,proxyPnlUsd:25}}),
+  evt('paper_trade',5000,{action:'POST_EXIT_PEAK',status:'CLOSED',paperOnly:true,
+   realizedProxyPnlUsd:25,observedFdvUsd:13000}),
+  evt('paper_trade',8000,{action:'POST_EXIT_RECOVERY',status:'CLOSED',paperOnly:true,
+   realizedProxyPnlUsd:25,observedFdvUsd:15000})
+ ];
+ const result=replayRecords(history,{mint:MINT,asOf:at+10000});
+ assert.equal(result.paperSimulation.closedAt,at+4000);
+ assert.equal(result.paperSimulation.status,'CLOSED');
+ assert.equal(result.paperSimulation.realizedProxyPnlUsd,25);
+ assert.equal(result.paperSimulation.exits.length,1);
+});
