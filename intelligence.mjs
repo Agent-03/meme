@@ -117,7 +117,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   buySol15s:buy15,sellSol15s:sell15,drawdownFromObservedPeakPct:drawdown,
   earlyBuyerSales:early,observedEarlyBuyerSales:early,lastTradeAgeMs:lastAge,coverageConfirmed:fresh,
   targetZoneUsd:[rules.targetMinUsd,rules.targetMaxUsd],
-  researchOnly:true,note:'SOL volume and distinct addresses are observed, not verified independent ownership; FDV is not an executable sale price.'
+  researchOnly:true,note:'No confirmed insider relationships. SOL volume and distinct wallet addresses are observed, not verified independent ownership; FDV is not an executable sale price.'
  };
  return {state,reason,metrics,runner,at:now,
   evidence:{buySol3s:buy3,previous3sBuySol:prevBuy3,
