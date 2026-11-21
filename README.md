@@ -2,6 +2,62 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Current default: three focused early-entry experiments
+
+**Only First Alert, Runner Hold, and Early Cap Sniper are active** when
+`FOCUS_MODE=1` (default). Primary Paper, Momentum Shadow, and First Runner
+are retired from new live simulations; **their historical ledgers and journal
+remain on disk unchanged** and remain available in read-only API exports
+and local backups. Older experiment tests may explicitly set
+`FOCUS_MODE=0`; this is not the recommended live configuration.
+
+The live research screen and Early Cap both use the same early
+**$4,000–$5,500 indicative USD FDV** focus band (not guaranteed executable
+market cap or quoted trade price). Configure:
+
+```ini
+FOCUS_MODE=1
+FOCUS_ENTRY_MIN_USD=4000
+FOCUS_ENTRY_MAX_USD=5500
+```
+
+These are built-in defaults; existing `.env` lines such as
+`EARLY_ENTRY_MIN_USD=6000`, `ENTRY_WATCH_MIN_USD=9000` or
+`EARLY_CAP_ENTRY_MAX_USD=4000` **do not override this focused band**.
+The desired $4K–$5K area is therefore eligible for *consideration*,
+but never an unconditional simulated purchase.
+
+- **First Alert** starts when a watchlist setup qualifies *inside the
+  focused FDV range* with genuine observed buys and distinct wallets. It
+  then requires the next observed trade for its proxy entry.
+- **Runner Hold** copies the same First Alert entry and uses its own
+  exit triggers; it does not independently create earlier entries.
+- **Early Cap Sniper** checks 3-second/5-second trade-volume completeness,
+  at least three recent buys by three distinct observed wallets, >=0.35
+  SOL buys in 3s, >=0.65 SOL in 5s, >=0.2 SOL net buys in 3s, and wallet
+  concentration <=80%. The next different observed trade **must remain
+  inside the $4K–$5.5K band within 10 seconds** or it cancels instead of
+  chasing. The $8K exit/15% stop/120-second hold remain triggers that
+  require a further observed trade to obtain a paper exit valuation.
+
+The dashboard **no longer shows the six-strategy scoreboard table or
+tabbed full-history table**. Instead it displays three large performance
+cards with independently scrollable recent saved positions, expandable
+trade/exit details, a **Load older positions** button on each, and a
+read-only CSV research export. Selecting a live token also shows the
+last in-band Early Cap eligibility failure (e.g., incomplete observed
+coverage, insufficient wallet breadth or buy pressure) rather than
+silently dropping it. The effective band and active strategies are
+reported at `GET /api/state` under `focus`.
+
+**No historical backfill, data deletion, wallet trades, or guaranteed
+execution.** Previous-run profit figures remain FDV-based proxy results.
+Existing ledgers from before this release can display old position
+outcomes in a focused strategy card; for comparisons distinguish pre-
+release and post-release trades, or preserve a ZIP archive before
+starting a new research run.
+
+
 ## Trade-feed watchdog and quota-aware monitoring
 
 A connected PumpDev WebSocket, successful authentication, or subscription
@@ -43,18 +99,14 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
-## Complete six-strategy trade history (read-only)
+## Archived legacy six-strategy trade-history API (read-only)
 
-The dashboard's **Trade history** panel, directly below the six-strategy
-scoreboard, now lists **all saved paper positions across all six strategies**,
-not just the ~160 latest token cards. Select **All Strategies** or a specific
-strategy, filter by **OPEN, PENDING ENTRY, CLOSED, CANCELLED, UNRESOLVED**,
-search by mint or currently known token symbol/name, and page through
-**25/50/100** positions per page. Click a position to see the signal, entry
-observation, every simulated partial/full exit leg, pending exit intent,
-recorded timestamps, reported execution quality and token/replay links.
-The table refreshes its data automatically while visible. An unfilled
-intent or cancelled entry is never represented as an executed purchase/sale.
+The dashboard now shows three focused scrollable trade activity streams
+instead of the old tabbed table, but the **read-only six-ledger API** is
+retained for audit compatibility. All six persisted position histories
+can still be searched by mint and filtered by strategy/status. The
+JSON API supports 25/50/100 items per page and CSV exports all matching
+positions and observed exit legs without a page limit.
 
 The new JSON API is:
 
@@ -81,7 +133,7 @@ fills. All prices and P&L remain observed-FDV proxies.
 
 ## Early Cap Sniper — experimental sixth paper strategy
 
-An independent sixth paper-only experiment uses **$3K–$4K indicative USD FDV**
+The original sixth experiment used **$3K–$4K indicative USD FDV**
 for a qualified entry signal, a **$8K FDV full-exit trigger**, and a **15%
 FDV-loss hard-stop trigger**. It requires a recent buy observation with
 confirmed 3s/5s coverage, at least three 3s buys by three observed buyer
@@ -93,7 +145,7 @@ incomplete. These thresholds are experimental, not validated profitable
 trading signals.
 
 After a qualified signal, the strategy must wait for a **distinct next
-observed trade** within 10 seconds and *still* inside the $3K–$4K FDV band;
+observed trade** within 10 seconds and *still* inside its configured FDV band;
 otherwise, it cancels. A later buy or sell may become the paper entry
 observation; a sell immediately queues an exit. When a later observation
 crosses $8K or the hard-stop threshold, the engine records an EXIT_INTENT.
@@ -106,12 +158,12 @@ as research outcomes, never assumed executable.
 This strategy does NOT modify Primary Paper, Momentum Shadow, First Alert,
 Runner Hold or First Runner. The independent ledger is
 `.data/early-cap-positions.json`, events are `early_cap_trade`, and
-replay returns `earlyCapSimulation`. All six strategies appear separately
-in the live comparison table; a single paper position is never counted as
-a real order. Entry/exit execution quality uses the existing conservative
+replay returns `earlyCapSimulation`. The three active strategies appear in live performance cards; all six
+ledgers remain available for historical API audits. A paper position is
+never counted as a real order. Entry/exit execution quality uses the existing conservative
 reserve-evidence model.
 
-Optional .env parameters (the defaults above apply when absent):
+Legacy standalone .env parameters for archived mode (focus mode overrides entry bands):
 `EARLY_CAP_ENABLED=1`, `EARLY_CAP_STAKE_USD=100`,
 `EARLY_CAP_ENTRY_MIN_USD=3000`, `EARLY_CAP_ENTRY_MAX_USD=4000`,
 `EARLY_CAP_TARGET_USD=8000`, `EARLY_CAP_HARD_STOP_PCT=0.15`,
