@@ -227,7 +227,8 @@ test('future $10K and later $20K events cannot leak into earlier regime scores',
  trade(observations,MINTS[4],f+200,'buy',.5,210);
  trade(observations,MINTS[4],f+300,'buy',.5,215);
  assert.equal(observations.tokens.get(MINTS[4]).observedTenKCrossedAt,f+100);
- assert.equal(observations.tokens.get(MINTS[4]).observedRunnerContinuedAt,f+300);
+ assert.equal(observations.tokens.get(MINTS[4]).observedRunnerContinuedAt,f+200,
+  'Later distinct $20K trade is sufficient after the $10K trade at f+100');
  engine.calculate(observations,BASE+2500);
  const after=engine.status();
  assert.equal(after.breakouts.observedTenKCrossers,
