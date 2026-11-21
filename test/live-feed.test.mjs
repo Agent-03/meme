@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawn} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+
+const repo=fileURLToPath(new URL('../',import.meta.url));
+const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
+const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
+const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
+test('real server provider->dedup->market->paper ledger->stop->journal pipeline', {timeout:25000},async()=>{
+ const cwd=await mkdtemp(join(tmpdir(),'meme-stream-integration-'));
+ const child=spawn(process.execPath,['--import',preload,server],{
+  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
+   SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
+   MAX_TRACKED_TOKENS:'8',PAPER_TRADING_ENABLED:'1',
+   PAPER_ENTRY_MIN_USD:'6000',PAPER_ENTRY_MAX_USD:'8500',
+   PAPER_FAST_VOLUME_ENABLED:'1'},
+  stdio:['ignore','pipe','pipe']
+ });
+ let stdout='',stderr='',port=null;
+ try{
+  const url=await new Promise((resolve,reject)=>{
+   let done=false;
+   const finish=(error,value)=>{
+    if(done)return;done=true;clearTimeout(timeout);
+    error?reject(error):resolve(value);
+   };
+   const timeout=setTimeout(()=>finish(Error('Server did not start '+stderr)),12000);
+   child.stdout.on('data',b=>{
+    stdout+=String(b);
+    const match=stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+    if(match){port=Number(match[1]);finish(null,'http://127.0.0.1:'+port)}
+   });
+   child.stderr.on('data',b=>{stderr+=String(b)});
+   child.on('error',finish);
+   child.on('exit',code=>finish(Error('Server exited '+code+': '+stderr)));
+  });
+  let state,token,completed=false;
+  for(let i=0;i<70;i++){
+   await new Promise(r=>setTimeout(r,170));
+   state=await(await fetch(url+'/api/state')).json();
+   token=state.tokens.find(x=>x.mint===MINT);
+   if(token?.paper?.status==='CLOSED'){completed=true;break}
+  }
+  assert.ok(completed,'Paper trade should enter, observe advance, and close on return to entry: '+JSON.stringify({
+   last:token?.paper,quality:state?.tradeQuality,stderr:stderr.slice(0,1000)
+  }));
+  assert.equal(token.paper.route,'FAST_VOLUME');
+  assert.equal(token.paper.lastExitReason,'RETURNED_TO_ENTRY');
+  assert.ok(token.paper.exits[0].observedFdvUsd<=token.paper.entryFdvUsd);
+  assert.ok(state.tradeQuality.duplicatesSkipped>=1);
+  // The delayed retransmission did not inflate unique trade count or volume.
+  assert.equal(token.market.totals.count,13);
+  assert.equal(token.market.totals.buys,13);
+  assert.ok(token.firstSignal);
+  assert.equal(state.paper.closed,1);
+  const ledger=JSON.parse(await readFile(join(cwd,'.data/paper-positions.json'),'utf8'));
+  const saved=ledger.positions.find(p=>p.mint===MINT);
+  assert.equal(saved.status,'CLOSED');
+  assert.ok(saved.bestObservedFdvUsd>=75);
+  const response=await fetch(url+'/api/replay?mint='+MINT);
+  assert.equal(response.status,200);
+  const replay=await response.json();
+  assert.equal(replay.observations.trades,13);
+  assert.equal(replay.paperSimulation.status,'CLOSED');
+  assert.equal(replay.paperSimulation.exits[0].reason,'RETURNED_TO_ENTRY');
+ }finally{
+  if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))}
+  await rm(cwd,{recursive:true,force:true});
+ }
+});
