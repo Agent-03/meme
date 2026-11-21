@@ -413,4 +413,4 @@ createServer(async(req,res)=>{
   }catch{return reply(res,400,{error:'Invalid JSON'})}
  }
  reply(res,404,{error:'Not found'});
-}).listen(port,'127.0.0.1',()=>console.log('MEME Radar research engine http://127.0.0.1:'+port));
+}).listen(port,'127.0.0.1',function(){console.log('MEME Radar research engine http://127.0.0.1:'+this.address().port)});
