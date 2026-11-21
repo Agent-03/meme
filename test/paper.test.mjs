@@ -8,7 +8,7 @@ const T=200000;
 const metrics={buySol3s:1.8,buySol5s:2.2,netSol3s:1.2,
  uniqueBuyers3s:5,buyWalletConcentration5s:.32,coverageConfirmed:true};
 const tick=(seq,fdvUsd,at=T+seq*400,over={})=>({
- mint:'MINT',now:at,seq,isNewTrade:true,fdvUsd,tracking:true,
+ mint:'MINT',now:at,seq,isNewTrade:true,tradeSide:'buy',fdvUsd,tracking:true,
  launchAt:T-500,quoteAt:at-500,lastTradeAt:at,entryDismissed:false,
  stage:'SAMPLING',intelligence:{state:'POTENTIAL_RUNNER',metrics},...over
 });
