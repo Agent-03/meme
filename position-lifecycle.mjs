@@ -20,7 +20,7 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
  if(!positionRequiresCoverage(p))return {position:p,changed:false,event:null};
  if(!finite(at))throw Error('dismissal requires finite timestamp');
  const result=structuredClone(p);
- const pending=result.status==='PENDING_ENTRY';
+ const pending=result.status==='PENDING_ENTRY'||result.status==='WATCHING';
  result.status=pending?'CANCELLED':'UNRESOLVED';
  result.closedAt=at;
  result.reason=pending?'MANUALLY_DISMISSED_BEFORE_ENTRY':
