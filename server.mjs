@@ -5,6 +5,8 @@ import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './ma
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
+import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
+import {replayMint} from './replay.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -14,6 +16,16 @@ try{
  }
 }catch{}
 const demo=process.argv.includes('--demo');
+const journalEnabled=!demo||process.env.JOURNAL_RECORD_DEMO==='1';
+const journal=journalEnabled?new EventJournal({
+ directory:process.env.JOURNAL_DIR||'.data/journal',
+ flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125)
+}):null;
+function record(event){if(journal)journal.append(event)}
+function journalState(){return journal?journal.status():{
+ enabled:false,storage:null,queued:0,written:0,dropped:0,writeFailures:0,
+ lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
+}};
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
@@ -141,6 +153,7 @@ function normalizeMetadataToken(x){
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
+  checkpointDone:[],
   subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
@@ -165,7 +178,12 @@ function drainMetadata(){
    t.description=m.description||t.description;t.image=m.image||null;t.links=m.links||{};
    t.metadata=m.image?'loaded':'partial';t.metadataError=m.image?null:'No image in resolved metadata';
    t.metadataSource=m.metadataSource;
-  }).catch(e=>{t.metadata='unavailable';t.metadataError=safe(String(e?.message||e),180)})
+   record({type:'metadata_resolved',mint:t.mint,at:Date.now(),
+    metadata:{description:t.description,image:t.image,links:t.links,source:t.metadataSource,
+     status:t.metadata,error:t.metadataError}});
+  }).catch(e=>{t.metadata='unavailable';t.metadataError=safe(String(e?.message||e),180);
+   record({type:'metadata_resolved',mint:t.mint,at:Date.now(),
+    metadata:{status:'unavailable',error:t.metadataError}})})
    .finally(()=>{metadataInflight--;emit();drainMetadata()});
  }
 }
@@ -183,7 +201,7 @@ function saveSnapshot(){
    capSol:t.capSol,initialCapSol:t.initialCapSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
    firstConfirmedAt:t.firstConfirmedAt,lastConfirmedAt:t.lastConfirmedAt,
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
-   coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,
+   coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
    creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:t.entryPinnedAt,entryDismissed:!!t.entryDismissed,
@@ -223,6 +241,8 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
+   t.checkpointDone=Array.isArray(saved.checkpointDone)?
+    saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    const oldStage=String(saved.stage||'');
@@ -246,6 +266,7 @@ function restoreSnapshot(){
 function create(event){
  if(!event||typeof event.mint!=='string'||event.mint.length<30||items.has(event.mint))return;
  const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
+ record(launchRecord(event,t.launched,solUsd));
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
@@ -270,6 +291,13 @@ function assess(t,now=Date.now()){
   pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol,
    firstSignal:t.firstSignal});
   saveEntries();
+  record({type:'entry_signal',mint:t.mint,at:now,signal:{...t.firstSignal},
+   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
+    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
+    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
+    minUniqueBuyers:rules.minUniqueBuyers,minBuyShare:rules.minBuyShare},
+   coverage:{firstConfirmedAt:t.firstConfirmedAt,launchAt:t.launched,
+    gaps:t.coverageGaps,attempts:t.subscriptionAttempts}});
   result.stage='ENTRY_WATCH';
   result.reason='Qualified '+result.setupType?.replaceAll('_',' ').toLowerCase()+'; pinned until manually dismissed';
   result.originalSetupType=t.firstSignal.setupType;
@@ -277,6 +305,9 @@ function assess(t,now=Date.now()){
  if(isPinned(t)&&t.entryPinnedAt===null)t.entryPinnedAt=pinnedEntries.get(t.mint).pinnedAt;
  if(isPinned(t)&&!t.firstSignal)t.firstSignal=pinnedEntries.get(t.mint).firstSignal||null;
  t.stage=result.stage;t.decisionReason=result.reason;t.decision=result;
+ if(oldStage!==t.stage)record({type:'stage_transition',mint:t.mint,at:now,
+  from:oldStage,to:t.stage,reason:result.reason,
+  capSol:t.capSol,solUsd});
  if(t.stage==='REJECTED'&&oldStage!=='REJECTED'){
   persistedRejections.set(t.mint,{mint:t.mint,reason:result.reason,at:now});
   saveRejections();
