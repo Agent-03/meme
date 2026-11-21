@@ -73,6 +73,24 @@ test('focused live server: First Alert / Selective / Runner Hold, no retired Ear
   assert.ok(state.paperAccountFirstAlert.availableCashUsd>0);
   assert.equal(state.paperAccountFirstAlert.reconciliationGapUsd,0);
   assert.equal(state.paperAccountFirstAlert.execution.verifiedFills,0);
+  // Sentiment Phase A is diagnostic ONLY; funded strategy behavior is unchanged.
+  assert.equal(state.marketObservations.phase,'A_FOUNDATION');
+  assert.equal(state.marketObservations.entryGate,false);
+  assert.equal(state.marketObservations.regimeEnabled,false);
+  assert.equal(state.marketObservations.scoreEnabled,false);
+  assert.equal(state.marketObservations.source,'RECEIVED_PUMPDEV_TRADE_SAMPLE');
+  assert.ok(state.marketObservations.capacity.totalObservedLaunchesSinceActivation>=1);
+  assert.ok(state.marketObservations.capacity.totalAcceptedTradeMessagesSinceActivation>=1);
+  assert.ok(state.marketObservations.capacity.totalAcceptedTradeMessagesSinceActivation<
+   state.trades,'Market observation sampling must ignore provider retransmissions');
+  const marketResponse=await fetch(url+'/api/market-observations?limit=5');
+  assert.equal(marketResponse.status,200);
+  const observedMarket=await marketResponse.json();
+  assert.equal(observedMarket.recentLaunches[0].mint,MINT);
+  assert.ok(observedMarket.recentLaunches[0].observedTrades>=1);
+  assert.equal(observedMarket.entryGate,false);
+  assert.equal((await fetch(url+'/api/market-observations?limit=0')).status,400);
+  assert.equal((await fetch(url+'/api/market-observations?limit=201')).status,400);
   assert.equal(state.focus.firstAlert.entryStakeUsd,50);
   assert.equal(state.focus.firstAlert.fundedAccountEnabled,true);
   assert.equal(state.strategyLab.rows.length,8,'Historical ledgers and new selective experiment remain readable');
