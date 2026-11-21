@@ -188,10 +188,11 @@ test('restart cancels all interrupted pending entries and never invents a fill',
   current=await start(cwd);
   const s=await get(current.url);
   const t=s.tokens.find(t=>t.mint===MINT);
-  assert.ok(t);
-  assert.equal(t.paper.status,'CANCELLED');
-  assert.equal(t.firstAlert.status,'CANCELLED');
-  assert.equal(t.shadow.status,'CANCELLED');
+  assert.ok(!t||t.entryDismissed,'Cancelled entry is no longer pinned');
+  assert.equal(s.pipeline.entries,0,'No cancelled paper entries in Entries lane');
+  const pins=await snapshot(join(cwd,'.data/entries.json'));
+  assert.equal(pins.pins.length,0,'Completed watchlist pin persisted as removed');
+  assert.ok(pins.dismissed.includes(MINT),'Retired mint must not re-enter later');
   assert.equal(s.paper.active,0);
   assert.equal(s.firstAlert.open,0);
   for(const kind of ['paper','shadow','first-alert']){
@@ -200,6 +201,46 @@ test('restart cancels all interrupted pending entries and never invents a fill',
    assert.equal(saved.positions[0].entryFdvUsd,null);
    assert.equal(saved.positions[0].realizedProxyPnlUsd,0);
   }
+ }finally{
+  if(current)await stop(current.child);
+  await rm(cwd,{force:true,recursive:true});
+ }
+});
+
+test('restart retires CLOSED/CANCELLED completed trades without deleting their ledgers',
+ {timeout:15000},async()=>{
+ const cwd=await fixture({paper:'CLOSED',shadow:'CANCELLED',first:'CLOSED',hold:'CANCELLED'});
+ let current=null;
+ try{
+  current=await start(cwd);
+  const s=await get(current.url);
+  assert.equal(s.pipeline.entries,0);
+  assert.ok(!s.tokens.some(t=>Number.isFinite(t.entryPinnedAt)&&t.mint===MINT));
+  const entries=await snapshot(join(cwd,'.data/entries.json'));
+  assert.deepEqual(entries.pins,[]);
+  assert.ok(entries.dismissed.includes(MINT));
+  for(const [file,status] of [['paper-positions','CLOSED'],['shadow-positions','CANCELLED'],
+   ['first-alert-positions','CLOSED'],['runner-hold-positions','CANCELLED']]){
+   const saved=await snapshot(join(cwd,'.data',file+'.json'));
+   assert.equal(saved.positions[0].status,status);
+  }
+ }finally{
+  if(current)await stop(current.child);
+  await rm(cwd,{force:true,recursive:true});
+ }
+});
+test('restart keeps Entries pinned if even one strategy remains OPEN',
+ {timeout:15000},async()=>{
+ const cwd=await fixture({paper:'CLOSED',shadow:'CANCELLED',first:'CLOSED',hold:'OPEN'});
+ let current=null;
+ try{
+  current=await start(cwd);
+  const s=await get(current.url);
+  const token=s.tokens.find(t=>t.mint===MINT);
+  assert.ok(token);
+  assert.ok(Number.isFinite(token.entryPinnedAt));
+  assert.equal(token.runnerHold.status,'OPEN');
+  assert.equal(s.pipeline.entries,1);
  }finally{
   if(current)await stop(current.child);
   await rm(cwd,{force:true,recursive:true});

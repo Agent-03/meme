@@ -513,7 +513,7 @@ function updateInspector(t){
  const zone=usd(state.rules?.entryMinUsd??9000)+'–'+usd(state.rules?.entryMaxUsd??10000);
  o.entryText.textContent=Number.isFinite(t.entryPinnedAt)?
   ('Pinned '+new Date(t.entryPinnedAt).toLocaleString()+
-   '. This token remains in Entries and receives highest subscription priority until dismissed. '+
+   '. This token stays in Entries until its paper trades finish or you dismiss it. Open positions keep their trade-stream priority. '+
    (liveState==='EXIT_WARNING'?'WARNING: heavy sell-side risk observed; consider liquidity and exposure. ':
     liveState==='MOMENTUM_WEAKENING'?'WARNING: 3-second volume has weakened. ':
     liveState==='EXIT_ZONE_WATCH'?'Observed preferred $10K–$11K exit-watch valuation zone; execution is unverified. ':
@@ -715,10 +715,12 @@ function render(){
  updateNumber($('launches'),num(state.launches??0,0));
  updateNumber($('tracked'),num(state.subscriptions??0,0));
  const tokens=state.tokens||[];
- // A confirmed provider stream remains visible regardless of the token's screening stage.
- // Also show in-flight subscribe requests so the lane does not falsely appear empty.
- const active=tokens.filter(t=>t.tracking||t.subscriptionStatus==='requested');
+ // Promoted tokens belong to Entries, although their provider stream may
+ // continue for live exit monitoring. Never display one in both lanes.
  const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
+ const entryMints=new Set(entries.map(t=>t.mint));
+ const active=tokens.filter(t=>!t.entryDismissed&&!entryMints.has(t.mint)&&
+  (t.tracking||t.subscriptionStatus==='requested'));
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
  updateNumber($('entryCount'),num(entries.length,0));
  updateNumber($('rejectedCount'),num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0));
@@ -776,8 +778,7 @@ function render(){
  $('notice').hidden=!warnings.length;$('notice').textContent=warnings.join(' · ');
  const match=t=>(t.name+' '+t.symbol+' '+t.mint).toLowerCase().includes(search);
  const launches=tokens.filter(match).slice(0,130);
- const live=active.filter(match).sort((a,b)=>
-  Number.isFinite(b.entryPinnedAt)-Number.isFinite(a.entryPinnedAt)||b.launched-a.launched);
+ const live=active.filter(match).sort((a,b)=>b.launched-a.launched);
  const entry=entries.filter(match).sort((a,b)=>b.entryPinnedAt-a.entryPinnedAt);
  $('launchCount').textContent=num(launches.length,0);$('subscriptionCount').textContent=num(live.length,0);$('entriesCount').textContent=num(entry.length,0);
  $('launchTabCount').textContent=num(launches.length,0);
@@ -788,7 +789,7 @@ function render(){
   'Trade authentication inactive — check PumpDev API key. Launches remain visible but subscriptions cannot start.':
   !state.connected?'Provider disconnected — subscriptions will appear after reconnection.':
   capacity.pendingRequests>0?'Subscription requests pending provider acknowledgement.':
-  state.subscriptions>0?'Confirmed subscriptions are not in the current token snapshot; inspect server logs.':
+  state.subscriptions>0?'Active subscriptions may be monitoring tokens already in Entries.':
   'No active trade subscriptions. New eligible launches will appear here when capacity is available.';
  drawLane('launch','launchList','launchEmpty',launches);
  drawLane('subscription','subscriptionList','subscriptionEmpty',live);
