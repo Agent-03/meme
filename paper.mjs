@@ -310,7 +310,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
      waitedMs:x.now-p.signalAt,qualifiedSamples:p.qualifiedSamples,route:p.route,
      observedPrevious3sBuySol:x.intelligence.metrics.buySolPrevious3s??null,
      assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide,
-     entryExecution:p.entryExecution}));
+     entryExecution:p.entryExecution,stakeUsd:p.stakeUsd}));
   }
   return {position:p,events};
  }
