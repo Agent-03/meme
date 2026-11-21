@@ -8,7 +8,8 @@ export const STRATEGY_SPECS=Object.freeze([
  {key:'selectiveFirstAlert',label:'SELECTIVE FIRST ALERT',baseline:'firstAlert',sameEntry:false},
  {key:'runnerHold',label:'RUNNER HOLD',baseline:'firstAlert',sameEntry:true},
  {key:'firstRunner',label:'FIRST RUNNER',baseline:'firstAlert',sameEntry:false},
- {key:'earlyCap',label:'EARLY CAP SNIPER'}
+ {key:'earlyCap',label:'EARLY CAP SNIPER'},
+ {key:'selectiveV21',label:'SELECTIVE FIRST ALERT 2.1',baseline:'firstAlert',sameEntry:false}
 ]);
 const safe=x=>typeof x==='number'&&Number.isFinite(x);
 const money=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
@@ -42,6 +43,7 @@ function metrics(entries){
   total:entries.length,open:entries.filter(p=>p.status==='OPEN').length,
   pending:entries.filter(p=>p.status==='PENDING_ENTRY').length,
   cancelled:entries.filter(p=>p.status==='CANCELLED').length,
+  watching:entries.filter(p=>p.status==='WATCHING').length,
   unresolved:entries.filter(p=>p.status==='UNRESOLVED').length,
   closed:closed.length,wins:wins.length,losses:losses.length,breakeven,
   winRatePct:closed.length?money(100*wins.length/closed.length):null,
@@ -61,7 +63,7 @@ function metrics(entries){
 }
 export function buildStrategyLab({primary=new Map(),shadow=new Map(),firstAlert=new Map(),
  selectiveFirstAlert=new Map(),runnerHold=new Map(),firstRunner=new Map(),earlyCap=new Map()}={}){
- const maps={primary,shadow,firstAlert,selectiveFirstAlert,runnerHold,firstRunner,earlyCap};
+ const maps={primary,shadow,firstAlert,selectiveFirstAlert,runnerHold,firstRunner,earlyCap,selectiveV21};
  const rows=STRATEGY_SPECS.map(spec=>{
   const positions=[...maps[spec.key].values()];
   const summary=metrics(positions);
