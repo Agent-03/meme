@@ -175,9 +175,16 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const eligible=tokens.filter(t=>t&&!t.entryDismissed&&
   Number.isFinite(subscriptionPriority(t,solUsd,rules,now)));
  const mandatory=eligible.filter(requiresTradeCoverage)
-  .sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
-   (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
-   a.mint.localeCompare(b.mint));
+  .sort((a,b)=>{
+   // Protect OPEN positions with existing exposure before pending purchases
+   // if provider capacity cannot cover all critical streams.
+   const open=t=>Number(['OPEN'].includes(t.paperStatus)||
+    ['OPEN'].includes(t.firstAlertStatus)||t.shadowStatus==='OPEN'||
+    t.runnerHoldStatus==='OPEN'||t.firstRunnerStatus==='OPEN');
+   return open(b)-open(a)||Number(b.tracking)-Number(a.tracking)||
+    (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
+    a.mint.localeCompare(b.mint);
+  });
  const selectedMandatory=mandatory.slice(0,slots);
  const chosen=new Set(selectedMandatory.map(t=>t.mint));
  // Recently created samples get discovery priority for their initial data,
@@ -205,9 +212,11 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   const age=now-t.entryPinnedAt;
   // During active discovery, pin importance decays after two minutes.
   // An OPEN/pending position NEVER reaches this optional-pin lane.
-  return age>=120000?6800+(t.tracking?150:0):100000+(t.tracking?500:0);
+  return age>=120000?8500+(t.tracking?150:0):100000+(t.tracking?500:0);
  };
  remaining.sort((a,b)=>rank(b)-rank(a)||
+  (Number.isFinite(a.entryPinnedAt)&&Number.isFinite(b.entryPinnedAt)?
+   a.entryPinnedAt-b.entryPinnedAt:0)||
   Number(b.tracking)-Number(a.tracking)||
   b.launched-a.launched||a.mint.localeCompare(b.mint));
  const selected=[...selectedMandatory,...freshSelected,
@@ -231,7 +240,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   protectedWaiting:mandatory.slice(slots).map(t=>t.mint),
   agedPinnedWaiting:pinned.filter(t=>!selectedSet.has(t.mint)&&
    Number.isFinite(t.entryPinnedAt)&&now-t.entryPinnedAt>=120000).length,
-  capacityConflict:mandatory.length>slots,
+  protectedConflict:mandatory.length>slots,
+  capacityConflict:mandatory.length>slots||pinned.some(t=>!selectedSet.has(t.mint)),
   note:mandatory.length>slots?
    'Mandatory open/pending monitoring exceeds total slots; some protections are unavailable. Discovery cannot fix provider capacity.':
    'Open and pending positions outrank all sampling. Fresh discovery reserve precedes optional long-lived pins.'
