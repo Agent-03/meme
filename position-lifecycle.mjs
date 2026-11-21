@@ -1,6 +1,6 @@
 // Update B: pure, deterministic paper position lifecycle reconciliation.
 // An interruption or dismissal NEVER implies an executed order.
-export const OPEN_STATES=new Set(['OPEN','PENDING_ENTRY']);
+export const OPEN_STATES=new Set(['OPEN','PENDING_ENTRY','WATCHING']);
 const state=(p)=>p?.status??null;
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const floorValue=v=>Number.isSafeInteger(v)&&v>=0?v:0;
@@ -8,7 +8,7 @@ export function positionSequenceFloor(...positions){
  let floor=0;
  for(const p of positions)if(p){
   floor=Math.max(floor,
-   ...['alertSequence','entrySequence','signalSequence','lastExitSequence','lastObservedSequence']
+   ...['alertSequence','entrySequence','signalSequence','lastExitSequence','lastObservedSequence','lastObservationSequence','lastOutcomeSequence','firstConfirmSequence','pullbackSequence']
     .map(k=>floorValue(p[k])),
    floorValue(p.pendingExit?.triggerSequence),
    ...(p.exits||[]).map(e=>floorValue(e.observedSequence)));
@@ -31,7 +31,7 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
    interruptions:(result.coverage?.interruptions||0)+1};
   if(result.pendingExit)result.pendingExit.coverageGapAfterTrigger=true;
  }
- const type=['shadow_trade','first_alert_trade','runner_hold_trade','first_runner_trade','early_cap_trade','selective_first_alert_trade'].includes(strategy)?
+ const type=['shadow_trade','first_alert_trade','runner_hold_trade','first_runner_trade','early_cap_trade','selective_first_alert_trade','selective_v21_trade'].includes(strategy)?
   strategy:'paper_trade';
  const action=pending?'CANCEL':'UNRESOLVED';
  const event={type,at,mint:p.mint,action,status:result.status,reason:result.reason,
@@ -40,7 +40,11 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
   remainingFraction:p.remainingFraction??0,
   pendingExit:result.pendingExit??null,
   ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{}),
+  ...(type==='selective_v21_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V21',shadowOnly:true,
+   alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{}),
   ...(type==='selective_first_alert_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V2',shadowOnly:true,
+   alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{}),
+  ...(type==='selective_v21_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V21',shadowOnly:true,
    alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{}),
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',
    shadowOnly:true,alertAt:p.alertAt??null}:{}),
@@ -74,18 +78,22 @@ export function confirmPositionCoverage(p,{at}={}){
  return {position:result,changed:true};
 }
 export function reconcilePendingRestart(p,{at,reason,strategy='paper_trade'}={}){
- if(p?.status!=='PENDING_ENTRY')return {position:p,changed:false,event:null};
+ if(p?.status!=='PENDING_ENTRY'&&p?.status!=='WATCHING')return {position:p,changed:false,event:null};
  if(!finite(at)||!reason)throw Error('Pending restart cancellation requires timestamp and cause');
  const result=structuredClone(p);
  result.status='CANCELLED';result.closedAt=at;result.reason=reason;
- const type=['first_alert_trade','shadow_trade','runner_hold_trade','first_runner_trade','early_cap_trade','selective_first_alert_trade'].includes(strategy)?strategy:'paper_trade';
+ const type=['first_alert_trade','shadow_trade','runner_hold_trade','first_runner_trade','early_cap_trade','selective_first_alert_trade','selective_v21_trade'].includes(strategy)?strategy:'paper_trade';
  return {position:result,changed:true,event:{
   type,mint:p.mint,at,action:'CANCEL',status:'CANCELLED',reason,
   paperOnly:true,entryFdvUsd:null,realizedProxyPnlUsd:0,remainingFraction:0,
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',shadowOnly:true,
    alertAt:p.alertAt??null}:{}),
   ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{}),
+  ...(type==='selective_v21_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V21',shadowOnly:true,
+   alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{}),
   ...(type==='selective_first_alert_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V2',shadowOnly:true,
+   alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{}),
+  ...(type==='selective_v21_trade'?{strategy:'SELECTIVE_FIRST_ALERT_V21',shadowOnly:true,
    alertAt:p.alertAt??null,alertSequence:p.alertSequence??null}:{})
  }};
 }
