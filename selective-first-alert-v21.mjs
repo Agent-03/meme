@@ -266,9 +266,11 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   const strongContinuation=continuationWindow&&continuation.eligible;
   // Recovery remains available, normal direct rules remain unchanged.
   // The continuation lane is allowed only inside the strict FDV ceiling.
+  // When an actual pullback/reclaim is available, preserve its distinct
+  // research entry mode; continuation is for runners that never retrace.
   const setup=direct?'DIRECT_CONFIRMATION':
-   strongContinuation?'STRONG_CONTINUATION':
-   recovery?'PULLBACK_RECLAIM':null;
+   recovery?'PULLBACK_RECLAIM':
+   strongContinuation?'STRONG_CONTINUATION':null;
   const evaluated=entryFailuresV21(x,r);
   p.latestQuality=evaluated.quality;
   p.screeningReasons=setup==='STRONG_CONTINUATION'?
