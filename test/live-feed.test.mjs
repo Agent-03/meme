@@ -49,6 +49,10 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
    last:token?.paper,quality:state?.tradeQuality,stderr:stderr.slice(0,1000)
   }));
   assert.equal(token.paper.route,'FAST_VOLUME');
+  assert.equal(state.shadow.enabled,true);
+  assert.ok(token.shadow,'A paper OPEN must create a parallel research shadow');
+  assert.equal(token.shadow.openedAt,token.paper.openedAt);
+  assert.equal(token.shadow.entryFdvUsd,token.paper.entryFdvUsd);
   // With a fast stream the next observed price can jump slightly below entry.
   // Either return-to-entry or hard below-entry exit is a correct protective stop.
   assert.ok(['RETURNED_TO_ENTRY','BELOW_ENTRY'].includes(token.paper.lastExitReason));
@@ -69,6 +73,12 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   const ledger=JSON.parse(await readFile(join(cwd,'.data/paper-positions.json'),'utf8'));
   const saved=ledger.positions.find(p=>p.mint===MINT);
   assert.equal(saved.status,'CLOSED');
+  const shadowLedger=JSON.parse(await readFile(join(cwd,'.data/shadow-positions.json'),'utf8'));
+  const shadowSaved=shadowLedger.positions.find(p=>p.mint===MINT);
+  assert.ok(shadowSaved);
+  assert.equal(shadowSaved.entryFdvUsd,saved.entryFdvUsd);
+  assert.equal(shadowSaved.status,'CLOSED');
+  assert.equal(state.shadow.paired,1);
   assert.ok(saved.bestObservedFdvUsd>=75);
   await new Promise(r=>setTimeout(r,350));
   const response=await fetch(url+'/api/replay?mint='+MINT);
