@@ -11,6 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
@@ -121,6 +122,28 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
+const runnerHoldRules={...DEFAULT_RUNNER_HOLD_RULES,
+ enabled:process.env.RUNNER_HOLD_ENABLED!=='0'&&firstAlertRules.enabled,
+ hardStopPct:Number(process.env.RUNNER_HOLD_HARD_STOP_PCT??0.12),
+ trailArmGainPct:Number(process.env.RUNNER_HOLD_TRAIL_ARM_GAIN_PCT??0.20),
+ trailingStopPct:Number(process.env.RUNNER_HOLD_TRAILING_STOP_PCT??0.15),
+ significantSellSol:Number(process.env.RUNNER_HOLD_SIGNIFICANT_SELL_SOL??0.4),
+ flowSellSol3s:Number(process.env.RUNNER_HOLD_FLOW_SELL_SOL_3S??0.8),
+ flowSellDominance:Number(process.env.RUNNER_HOLD_FLOW_SELL_DOMINANCE??1.5),
+ softTimeMs:Number(process.env.RUNNER_HOLD_SOFT_TIME_MS??45000),
+ softTimeMinGainPct:Number(process.env.RUNNER_HOLD_SOFT_TIME_MIN_GAIN_PCT??0.08),
+ absoluteMaxHoldMs:Number(process.env.RUNNER_HOLD_ABSOLUTE_MAX_HOLD_MS??90000),
+ quoteMaxAgeMs:firstAlertRules.quoteMaxAgeMs,
+ exitSlippageBps:firstAlertRules.exitSlippageBps,
+ feeBpsPerSide:firstAlertRules.feeBpsPerSide
+};
+if(Object.entries(runnerHoldRules).some(([key,value])=>
+ key!=='enabled'&&(!Number.isFinite(value)||value<0))||
+ runnerHoldRules.hardStopPct>=1||runnerHoldRules.trailingStopPct>=1||
+ runnerHoldRules.flowSellDominance<1||
+ runnerHoldRules.absoluteMaxHoldMs<runnerHoldRules.softTimeMs||
+ runnerHoldRules.significantSellSol<=0||runnerHoldRules.flowSellSol3s<=0)
+ throw Error('Invalid Runner Hold settings');
 const shadowRules={...paperRules,
  shadowEarlyExitFromMs:Number(process.env.PAPER_SHADOW_EARLIEST_MS??10000),
  shadowEarlyExitUntilMs:Number(process.env.PAPER_SHADOW_LATEST_MS??25000),
@@ -202,6 +225,31 @@ function saveFirstAlertPositions(){
   renameSync(temp,firstAlertPath);
  }catch(error){notice='First-alert position persistence error: '+String(error?.message||error).slice(0,120)}
 }
+// Runner Hold never backfills previously observed First Alert entries.
+const runnerHoldPath='.data/runner-hold-positions.json',runnerHoldPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(runnerHoldPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    runnerHoldPositions.set(p.mint,p);
+}catch{}
+let runnerHoldSaveTimer=null;
+function queueRunnerHoldSave(){
+ if(demo||runnerHoldSaveTimer)return;
+ runnerHoldSaveTimer=setTimeout(()=>{runnerHoldSaveTimer=null;saveRunnerHoldPositions()},300);
+ runnerHoldSaveTimer.unref?.();
+}
+function saveRunnerHoldPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=runnerHoldPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...runnerHoldPositions.values()]}));
+  renameSync(temp,runnerHoldPath);
+ }catch(error){notice='Runner Hold persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let shadowSaveTimer=null;
 function queueShadowSave(){
  if(demo||shadowSaveTimer)return;
@@ -282,7 +330,8 @@ function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.m
 const ledgers=()=>[
  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
  {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
- {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'}
+ {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
+ {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'}
 ];
 function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
  let altered=0;
@@ -389,7 +438,7 @@ function observeFeedState(now=Date.now()){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveRunnerHoldPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -438,9 +487,11 @@ function normalizeMetadataToken(x){
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
+  runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
-   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),shadowPositions.get(x.mint)),
+   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),
+   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
   lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
@@ -482,7 +533,7 @@ function saveSnapshot(){
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
   const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus));
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN');
   const essentialMints=new Set(essential.map(t=>t.mint));
   const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
@@ -547,13 +598,14 @@ function restoreSnapshot(){
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
     positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
-     shadowPositions.get(t.mint)));
+     shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
+   t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
