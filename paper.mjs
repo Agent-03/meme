@@ -331,6 +331,8 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
   x.now-x.quoteAt>r.quoteMaxAgeMs)return {position:p,events};
  if(p.pendingExit){
+   p.lastObservedFdvUsd=x.fdvUsd;
+   p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
    if(x.seq>p.pendingExit.triggerSequence&&x.now>p.pendingExit.triggerAt&&
     x.now-p.pendingExit.triggerAt>=(r.exitExecutionDelayMs??0)){
     const intent=p.pendingExit;
