@@ -62,7 +62,7 @@ function metrics(entries){
  };
 }
 export function buildStrategyLab({primary=new Map(),shadow=new Map(),firstAlert=new Map(),
- selectiveFirstAlert=new Map(),runnerHold=new Map(),firstRunner=new Map(),earlyCap=new Map()}={}){
+ selectiveFirstAlert=new Map(),runnerHold=new Map(),firstRunner=new Map(),earlyCap=new Map(),selectiveV21=new Map()}={}){
  const maps={primary,shadow,firstAlert,selectiveFirstAlert,runnerHold,firstRunner,earlyCap,selectiveV21};
  const rows=STRATEGY_SPECS.map(spec=>{
   const positions=[...maps[spec.key].values()];
