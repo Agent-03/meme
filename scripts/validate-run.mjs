@@ -12,7 +12,7 @@ const directory=resolve(option('--dir','.data'));
 const rows={
  primary:'paper-positions.json',shadow:'shadow-positions.json',
  firstAlert:'first-alert-positions.json',runnerHold:'runner-hold-positions.json',
- firstRunner:'first-runner-positions.json'
+ firstRunner:'first-runner-positions.json',earlyCap:'early-cap-positions.json'
 };
 const maps={},warnings=[],problems=[];
 for(const [key,name]of Object.entries(rows)){

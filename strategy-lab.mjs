@@ -6,7 +6,8 @@ export const STRATEGY_SPECS=Object.freeze([
  {key:'shadow',label:'MOMENTUM SHADOW',baseline:'primary',sameEntry:true},
  {key:'firstAlert',label:'FIRST ALERT'},
  {key:'runnerHold',label:'RUNNER HOLD',baseline:'firstAlert',sameEntry:true},
- {key:'firstRunner',label:'FIRST RUNNER',baseline:'firstAlert',sameEntry:false}
+ {key:'firstRunner',label:'FIRST RUNNER',baseline:'firstAlert',sameEntry:false},
+ {key:'earlyCap',label:'EARLY CAP SNIPER'}
 ]);
 const safe=x=>typeof x==='number'&&Number.isFinite(x);
 const money=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
@@ -58,8 +59,8 @@ function metrics(entries){
  };
 }
 export function buildStrategyLab({primary=new Map(),shadow=new Map(),firstAlert=new Map(),
- runnerHold=new Map(),firstRunner=new Map()}={}){
- const maps={primary,shadow,firstAlert,runnerHold,firstRunner};
+ runnerHold=new Map(),firstRunner=new Map(),earlyCap=new Map()}={}){
+ const maps={primary,shadow,firstAlert,runnerHold,firstRunner,earlyCap};
  const rows=STRATEGY_SPECS.map(spec=>{
   const positions=[...maps[spec.key].values()];
   const summary=metrics(positions);
@@ -79,7 +80,7 @@ export function buildStrategyLab({primary=new Map(),shadow=new Map(),firstAlert=
    }};
  });
  return {version:1,paperOnly:true,executionVerified:false,rows,
-  methodology:'Independent five-strategy ledgers; only CLOSED positions contribute to realized FDV proxy results; no summing across separate counterfactual balances.',
+  methodology:'Independent six-strategy ledgers; only CLOSED positions contribute to realized FDV proxy results; no summing across separate counterfactual balances.',
   limitations:['No real orders, executions or wallet returns.',
    'Modeled pool proceeds are hypothetical; unverified and legacy exits are omitted from modeled subset, never treated as zero profitable or filled.',
    'Matched cohorts exclude tokens where either strategy remains open or unresolved.',

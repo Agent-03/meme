@@ -7,7 +7,7 @@ const pos=(mint,pnl,entrySequence=3,entryFdvUsd=6500,other={})=>({
  mint,status:'CLOSED',entryFdvUsd,entrySequence,openedAt:1000,
  closedAt:2000,stakeUsd:100,realizedProxyPnlUsd:pnl,exits:[],...other
 });
-test('five independent strategy cohorts do not sum hypothetical accounts together',()=>{
+test('six independent strategy cohorts do not sum hypothetical accounts together',()=>{
  const primary=new Map([['a',pos('a',10)],['b',pos('b',-5,3,6500,
   {closedAt:3000})],['c',pos('c',0,3,6500,{status:'OPEN'})]]);
  const shadow=new Map([['a',pos('a',-7)],['b',pos('b',4)]]);
@@ -17,7 +17,7 @@ test('five independent strategy cohorts do not sum hypothetical accounts togethe
  const runner=new Map([['a',pos('a',-2,2,6000)]]);
  const result=buildStrategyLab({primary,shadow,firstAlert:alert,runnerHold:hold,
   firstRunner:runner});
- assert.equal(result.rows.length,5);
+ assert.equal(result.rows.length,6);
  assert.deepEqual(result.rows.map(x=>x.key),STRATEGY_SPECS.map(x=>x.key));
  const p=result.rows[0],s=result.rows[1],h=result.rows[3],r=result.rows[4];
  assert.equal(p.closed,2);assert.equal(p.open,1);assert.equal(p.wins,1);

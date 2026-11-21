@@ -403,7 +403,7 @@ function makeInspector(t){
  replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
  source.append(replayLink);risks.append(source);
  const compare=e('section','strategy-compare');
- compare.append(e('div','detail-label','FIVE STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
+ compare.append(e('div','detail-label','SIX STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
  const strategyCards={};
  const compareCards=e('div','strategy-cards');
  for(const [key,name,note]of [
@@ -411,7 +411,8 @@ function makeInspector(t){
   ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
   ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
-  ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade']
+  ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
+  ['earlyCap','EARLY CAP SNIPER','$3K–$4K entry, $8K target, 15% stop']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -586,6 +587,7 @@ function updateInspector(t){
  renderStrategy('firstAlert',t.firstAlert);
  renderStrategy('runnerHold',t.runnerHold);
  renderStrategy('firstRunner',t.firstRunner);
+ renderStrategy('earlyCap',t.earlyCap);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -770,6 +772,15 @@ function render(){
  $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
   ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
   ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
+ const earlyCap=state.earlyCap||{};
+ $('earlyCapStatus').textContent=earlyCap.enabled?
+  'EARLY CAP OPEN '+num(earlyCap.open??0,0)+
+  ' · PENDING '+num(earlyCap.pending??0,0)+
+  ' · CLOSED '+num(earlyCap.closed??0,0)+
+  ' · PROXY '+(Number(earlyCap.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(earlyCap.totalClosedRealizedProxyPnlUsd??0)+
+  ' · 6K HITS '+num(earlyCap.reached6k??0,0):
+   'EARLY CAP OFF';
  const firstRunner=state.firstRunner||{};
  $('firstRunnerStatus').textContent=firstRunner.enabled?
   'FIRST RUNNER OPEN '+num(firstRunner.open??0,0)+

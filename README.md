@@ -43,6 +43,49 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Early Cap Sniper — experimental sixth paper strategy
+
+An independent sixth paper-only experiment uses **$3K–$4K indicative USD FDV**
+for a qualified entry signal, a **$8K FDV full-exit trigger**, and a **15%
+FDV-loss hard-stop trigger**. It requires a recent buy observation with
+confirmed 3s/5s coverage, at least three 3s buys by three observed buyer
+addresses, >=0.35 SOL of buys in 3 seconds, >=0.65 SOL in 5 seconds,
+>=0.2 SOL net buying in 3 seconds, and no dominant wallet (>80% of recent
+buy volume) or active adverse research state. Address count does not
+prove independent beneficial ownership; current provider coverage may be
+incomplete. These thresholds are experimental, not validated profitable
+trading signals.
+
+After a qualified signal, the strategy must wait for a **distinct next
+observed trade** within 10 seconds and *still* inside the $3K–$4K FDV band;
+otherwise, it cancels. A later buy or sell may become the paper entry
+observation; a sell immediately queues an exit. When a later observation
+crosses $8K or the hard-stop threshold, the engine records an EXIT_INTENT.
+The **next** distinct observed trade becomes the simulated exit proxy.
+Neither the target nor hard stop guarantees a fill price or maximum loss.
+Positions have a default two-minute time-based exit trigger if still
+unresolved. Optional $6K and $10K *observed* FDV milestones are recorded
+as research outcomes, never assumed executable.
+
+This strategy does NOT modify Primary Paper, Momentum Shadow, First Alert,
+Runner Hold or First Runner. The independent ledger is
+`.data/early-cap-positions.json`, events are `early_cap_trade`, and
+replay returns `earlyCapSimulation`. All six strategies appear separately
+in the live comparison table; a single paper position is never counted as
+a real order. Entry/exit execution quality uses the existing conservative
+reserve-evidence model.
+
+Optional .env parameters (the defaults above apply when absent):
+`EARLY_CAP_ENABLED=1`, `EARLY_CAP_STAKE_USD=100`,
+`EARLY_CAP_ENTRY_MIN_USD=3000`, `EARLY_CAP_ENTRY_MAX_USD=4000`,
+`EARLY_CAP_TARGET_USD=8000`, `EARLY_CAP_HARD_STOP_PCT=0.15`,
+`EARLY_CAP_ENTRY_TIMEOUT_MS=10000` and
+`EARLY_CAP_MAX_HOLD_MS=120000`.
+
+Historical data is never deleted or backfilled. A restart cancels an
+interrupted pending entry but preserves an OPEN paper position and its
+queued exit with an explicit observation coverage gap.
+
 ## Update F — strategy dashboard and evidence validation
 
 The top-level **Five-strategy comparison** dashboard aggregates the
