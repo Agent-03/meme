@@ -200,7 +200,7 @@ function handleMessage(raw){
  }
  if(e.type==='auth'){
   authed=e.status==='ok';
-  if(!authed){notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';active.clear()}
+  if(!authed){notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';active.clear();confirmed.clear();requestedAt.clear();for(const t of items.values())t.tracking=false}
   else notice='';
   send('subscribeNewToken');sync();emit();return;
  }
