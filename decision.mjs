@@ -135,24 +135,30 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
- if(['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus))return 105000+(t.tracking?500:0);
- if(['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus))return 104000+(t.tracking?500:0);
- if(t.runnerHoldStatus==='OPEN')return 103000+(t.tracking?500:0);
+ if(rules.focusMode){
+  if(['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus))return 105000+(t.tracking?500:0);
+  if(['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus))return 104000+(t.tracking?500:0);
+  if(t.runnerHoldStatus==='OPEN')return 103000+(t.tracking?500:0);
+ }else{
+  if(['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus))return 105000+(t.tracking?500:0);
+  if(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+   t.shadowStatus==='OPEN')return 104000+(t.tracking?500:0);
+  if(['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus))return 103000+(t.tracking?500:0);
+  if(t.runnerHoldStatus==='OPEN')return 102000+(t.tracking?500:0);
+ }
  const capUsd=numeric(t.capSol)!==null&&numeric(solUsd)!==null?t.capSol*solUsd:null;
- // Inactive legacy pins outside the focused band no longer monopolize slots.
  if(Number.isFinite(t.entryPinnedAt)){
+  // Out-of-band legacy pins stay in the audit UI but cannot reserve a
+  // focused live stream unless one of the active strategies still needs it.
   if(rules.focusMode&&capUsd!==null&&
    (capUsd<rules.entryMinUsd||capUsd>rules.entryMaxUsd))return -Infinity;
   return 100000+(t.tracking?500:0);
  }
- // Pending paper confirmations must keep receiving their next actual trades;
- // closed/expired positions have no such priority. Open-paper pinned entries
- // remain above this tier and retain their stop/TP coverage priority.
+ if(!rules.focusMode&&t.paperStatus==='PENDING_ENTRY')return 95000+(t.tracking?500:0);
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
  if(capUsd!==null&&capUsd>rules.screenMaxUsd&&t.stage==='QUEUED')return -Infinity;
  const age=Math.max(0,now-t.launched);
- // Prefer fresh tokens approaching the 4K–5.5K zone, with a modest boost
- // over old high-valuation monitors. Keep discovery reserve behavior intact.
  const close=capUsd===null?150:rules.focusMode?
   capUsd>=rules.entryMinUsd&&capUsd<=rules.entryMaxUsd?1150:
    capUsd<rules.entryMinUsd?600:120:
@@ -166,15 +172,17 @@ export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.
   t.stage==='SAMPLING'?5400:3300;
  return tier+close+(t.tracking?180:0)+Math.max(0,200-age/1000);
 }
-
-// A paper position waiting for an entry or exit observation is mandatory
-// coverage even when it has no Entries pin. Never silently displace it for
-// fresh discovery or a dormant pinned watchlist token.
-export function requiresTradeCoverage(t){
+// Preserve legacy scheduler testability without allowing archived strategies
+// to take live subscription slots in the default focused mode.
+export function requiresTradeCoverage(t,focused=false){
  return !t.entryDismissed&&(
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   t.runnerHoldStatus==='OPEN'||
-  ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)
+  ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
+  (!focused&&(
+   ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+   t.shadowStatus==='OPEN'||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)))
  );
 }
 export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT_RULES,now=Date.now(),discoveryReserve=rules.discoveryReserve){
@@ -182,12 +190,14 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const requestedReserve=clamp(Math.floor(Number(discoveryReserve)||0),0,slots);
  const eligible=tokens.filter(t=>t&&!t.entryDismissed&&
   Number.isFinite(subscriptionPriority(t,solUsd,rules,now)));
- const mandatory=eligible.filter(requiresTradeCoverage)
+ const mandatory=eligible.filter(t=>requiresTradeCoverage(t,!!rules.focusMode))
   .sort((a,b)=>{
    // Protect OPEN positions with existing exposure before pending purchases
    // if provider capacity cannot cover all critical streams.
    const open=t=>Number(t.firstAlertStatus==='OPEN'||
-    t.runnerHoldStatus==='OPEN'||t.earlyCapStatus==='OPEN');
+    t.runnerHoldStatus==='OPEN'||t.earlyCapStatus==='OPEN'||
+    (!rules.focusMode&&(t.paperStatus==='OPEN'||t.shadowStatus==='OPEN'||
+     t.firstRunnerStatus==='OPEN')));
    return open(b)-open(a)||Number(b.tracking)-Number(a.tracking)||
     (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
     a.mint.localeCompare(b.mint);
@@ -196,7 +206,7 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const chosen=new Set(selectedMandatory.map(t=>t.mint));
  // Recently created samples get discovery priority for their initial data,
  // rather than automatically losing it as soon as an ACK arrives.
- const candidates=eligible.filter(t=>!chosen.has(t.mint)&&!requiresTradeCoverage(t));
+ const candidates=eligible.filter(t=>!chosen.has(t.mint)&&!requiresTradeCoverage(t,!!rules.focusMode));
  const fresh=candidates.filter(t=>
   (t.stage==='QUEUED'&&now-t.launched<=30000&&now>=t.launched)||
   (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
