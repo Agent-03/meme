@@ -131,6 +131,7 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
+ if(['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus))return 105000+(t.tracking?500:0);
  if(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
    ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
    t.shadowStatus==='OPEN')return 104000+(t.tracking?500:0);
@@ -166,7 +167,8 @@ export function requiresTradeCoverage(t){
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   t.shadowStatus==='OPEN'||
   t.runnerHoldStatus==='OPEN'||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)
+  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
+  ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)
  );
 }
 export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT_RULES,now=Date.now(),discoveryReserve=rules.discoveryReserve){
@@ -180,7 +182,7 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
    // if provider capacity cannot cover all critical streams.
    const open=t=>Number(['OPEN'].includes(t.paperStatus)||
     ['OPEN'].includes(t.firstAlertStatus)||t.shadowStatus==='OPEN'||
-    t.runnerHoldStatus==='OPEN'||t.firstRunnerStatus==='OPEN');
+    t.runnerHoldStatus==='OPEN'||t.firstRunnerStatus==='OPEN'||t.earlyCapStatus==='OPEN');
    return open(b)-open(a)||Number(b.tracking)-Number(a.tracking)||
     (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
     a.mint.localeCompare(b.mint);
