@@ -145,7 +145,9 @@ test('pending fast paper candidate retains discovery subscription slot above reg
   launched:now-1000,startedTrackingAt:now-300,tracking:true});
  const plan=chooseSubscriptionPlan([regular,pending],1,usdPerSol,DEFAULT_RULES,now,1);
  assert.deepEqual(plan.mints,['FAST-PENDING']);
- assert.equal(plan.reservedForFreshLaunches,1);
+ assert.equal(plan.protectedSelected,1);
+ assert.equal(plan.reservedForFreshLaunches,0,
+  'Pending simulated buy is mandatory coverage, not a discovery reserve');
 });
 test('open pinned paper position is protected above a still-pending fast candidate',()=>{
  const open=token({mint:'OPEN',stage:'ENTRY_WATCH',
@@ -154,5 +156,7 @@ test('open pinned paper position is protected above a still-pending fast candida
   launched:now-2000,startedTrackingAt:now-1000});
  const plan=chooseSubscriptionPlan([open,pending],1,usdPerSol,DEFAULT_RULES,now,1);
  assert.deepEqual(plan.mints,['OPEN']);
- assert.equal(plan.freshnessWaiting,1);
+ assert.equal(plan.protectedWaiting.length,1);
+ assert.equal(plan.freshnessWaiting,0,
+  'Pending trade confirmation is a protected capacity conflict, not a new discovery');
 });

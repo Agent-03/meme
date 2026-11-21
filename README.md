@@ -43,6 +43,46 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update E — subscription fairness and journal health
+
+The subscription planner now distinguishes mandatory coverage from soft
+long-term Entries pins. Every Primary, Momentum Shadow, First Alert,
+Runner Hold and First Runner position that is OPEN or awaiting a new entry
+trade is prioritized ahead of discoveries. Open and pending positions do not
+silently give up coverage to an aged watchlist pin. When critical demand
+exceeds the configured slot count, `capacity.protectedWaiting` and
+`capacity.warning` identify the uncovered conflict—no false promise that
+all stops or entries can be monitored.
+
+Of the slots remaining after mandatory coverage, up to
+`DISCOVERY_SLOT_RESERVE` are assigned to the freshest launches and initial
+samples. Dormant optional Entries pins older than 120 seconds lose scheduling
+priority, but are **not** deleted, dismissed, or assigned a simulated sale.
+This helps keep discovery alive with the original 12-slot / 3-reserve defaults.
+If mandatory demand fills all 12 slots, discovery really is blocked and the
+UI reports that condition.
+
+Paper-entry diagnostics now write individual `paper_entry_diagnostic`
+events on material changes to eligibility, route, or failure-reason signature
+only—not every five seconds for an unchanged token. A compact
+`paper_diagnostic_summary` captures the counts of evaluations, suppressed
+duplicates, and significant changes every 60 seconds by default. Live
+`paperDiagnostic` snapshots are still updated each assessment. The new
+`PAPER_DIAGNOSTIC_SUMMARY_MS` optional setting adjusts the reporting
+interval; historic journal files are never rewritten or deleted.
+
+Journal health now exposes separate `healthy` (no known errors/gaps),
+`fullyFlushed` (no queued/inflight observations and healthy), and
+`hasKnownGaps` (one or more dropped events). Existing `complete` remains
+as a backwards-compatible health alias and **does not mean disk buffers have
+been flushed**. The dashboard indicates buffered events separately.
+Neither a successfully flushed write nor an intact journal guarantees
+durability against physical power failure.
+
+Update E changes monitoring and reporting only. Strategy entries, exit
+thresholds, stake, independent ledgers, and replay sequence semantics remain
+unchanged. No real orders, account resets, or old-file compression occur.
+
 ## Update D — first confirmed POTENTIAL_RUNNER entry experiment
 
 The fifth strategy **First Runner Signal** is a new paper-only, independently

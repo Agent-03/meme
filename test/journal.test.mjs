@@ -117,3 +117,47 @@ test('inflight events count against queue capacity during slow disk writes',asyn
   assert.equal(result.complete,false);
  }finally{release();await rm(dir,{recursive:true,force:true})}
 });
+
+test('journal health is not the same as all pending observations flushed',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-journal-health-'));
+ try{
+  const j=new EventJournal({directory:dir,flushSize:100,flushMs:100000});
+  assert.equal(j.status().healthy,true);
+  assert.equal(j.status().fullyFlushed,true);
+  assert.equal(j.status().hasKnownGaps,false);
+  j.append({type:'launch',mint:MINT,at:1000});
+  const pending=j.status();
+  assert.equal(pending.healthy,true);
+  assert.equal(pending.complete,true,'legacy complete stays compatible');
+  assert.equal(pending.fullyFlushed,false);
+  assert.equal(pending.buffered,1);
+  const done=await j.close();
+  assert.equal(done.healthy,true);
+  assert.equal(done.fullyFlushed,true);
+  assert.equal(done.buffered,0);
+  assert.equal(done.hasKnownGaps,false);
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+test('journal reports inflight activity and permanent dropped gaps separately',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-journal-flight-'));
+ let release;
+ const gate=new Promise(resolve=>release=resolve);
+ try{
+  const j=new EventJournal({directory:dir,flushSize:1,maximumQueue:1,
+   flushMs:100000,appendFileFn:async(...args)=>{await gate;return appendFile(...args)}});
+  assert.equal(j.append({type:'trade',mint:MINT,at:1000}),true);
+  assert.equal(j.status().healthy,true);
+  assert.equal(j.status().fullyFlushed,false);
+  assert.equal(j.status().inflight,1);
+  assert.equal(j.append({type:'trade',mint:MINT,at:1001}),false);
+  const lost=j.status();
+  assert.equal(lost.hasKnownGaps,true);
+  assert.equal(lost.healthy,false);
+  assert.equal(lost.fullyFlushed,false);
+  release();
+  const closed=await j.close();
+  assert.equal(closed.hasKnownGaps,true);
+  assert.equal(closed.fullyFlushed,false);
+  assert.equal(closed.written,1);
+ }finally{release();await rm(dir,{recursive:true,force:true})}
+});

@@ -158,7 +158,8 @@ test('First Runner protected subscriptions do not consume discovery slots twice'
  const plan=chooseSubscriptionPlan([runner,fresh],2,100,DEFAULT_RULES,now,1);
  assert.equal(new Set(plan.mints).size,plan.mints.length);
  assert.deepEqual(new Set(plan.mints),new Set(['runner','fresh']));
- assert.equal(plan.pinnedActive,1);
+ assert.equal(plan.pinnedActive,0,'First Runner is independent from Entries pins');
+ assert.equal(plan.protectedSelected,1);
  assert.equal(plan.discoveryActive,1);
 });
 test('replay exposes recorded First Runner trade independently of watchlist alert',()=>{

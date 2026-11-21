@@ -681,6 +681,7 @@ function render(){
  const recLabel=journal.enabled?
   journal.dropped||journal.lastError?'REC DEGRADED':
   'REC '+num(journal.written??0,0)+' EVENTS'+
+   (journal.buffered?' · BUFFERED '+num(journal.buffered,0):' · FLUSHED')+
    (journal.recoveredWrites?' · LOCK RECOVERIES '+num(journal.recoveredWrites,0):''):
   'REC OFF'+(state.mode==='DEMO'?' · DEMO':'');
  $('journalStatus').textContent=recLabel+
@@ -746,6 +747,8 @@ function render(){
   'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
+  ' · PROTECTED '+num(capacity.protectedSelected??0,0)+'/'+num(capacity.protectedTotal??0,0)+
+  (capacity.protectedWaiting?' · '+capacity.protectedWaiting+' CRITICAL WAITING':'')+
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';

@@ -4,6 +4,7 @@ import {scoreEvidence} from './signals.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
+import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
@@ -37,7 +38,8 @@ const journal=journalEnabled?new EventJournal({
 let shuttingDown=false;
 function record(event){if(journal&&!shuttingDown)journal.append(event)}
 function journalState(){return journal?journal.status():{
- enabled:false,storage:null,queued:0,written:0,dropped:0,writeFailures:0,
+ enabled:false,storage:null,queued:0,inflight:0,buffered:0,written:0,dropped:0,
+ writeFailures:0,healthy:false,fullyFlushed:false,hasKnownGaps:false,
  lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
 }};
 const apiKey=process.env.PUMPDEV_API_KEY||'';
@@ -368,7 +370,7 @@ function saveEntries(){
 function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
 const ledgers=()=>[
  {positions:paperPositions,tag:'paper_trade',save:savePaperPositions,key:'paperStatus'},
- {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:null},
+ {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:'shadowStatus'},
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
  {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
@@ -526,6 +528,7 @@ function normalizeMetadataToken(x){
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
+  shadowStatus:shadowPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   firstRunnerStatus:firstRunnerPositions.get(x.mint)?.status||null,
@@ -573,7 +576,8 @@ function saveSnapshot(){
  try{
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
-  const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+  const essential=all.filter(t=>isPinned(t)||t.shadowStatus==='OPEN'||
+  ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
    ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN'||
    ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
@@ -647,6 +651,7 @@ function restoreSnapshot(){
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
+   t.shadowStatus=shadowPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.firstRunnerStatus=firstRunnerPositions.get(t.mint)?.status||null;
@@ -677,6 +682,7 @@ function create(event){
  record(launchRecord(event,t.launched,solUsd));
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
+  candidate.shadowStatus!=='OPEN'&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstRunnerStatus));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
@@ -708,6 +714,23 @@ function updateSignal(t,now=Date.now()){
  }
  return next.changed;
 }
+const diagnosticSummaryMs=Number(process.env.PAPER_DIAGNOSTIC_SUMMARY_MS??60000);
+if(!Number.isFinite(diagnosticSummaryMs)||diagnosticSummaryMs<5000||
+ diagnosticSummaryMs>3600000)throw Error('Invalid PAPER_DIAGNOSTIC_SUMMARY_MS');
+const diagnosticCounters={checks:0,unchanged:0,transitions:0};
+let diagnosticSummaryAt=Date.now();
+function writeDiagnosticSummary(now=Date.now()){
+ if(now-diagnosticSummaryAt<diagnosticSummaryMs)return;
+ if(diagnosticCounters.checks>0)record({
+  type:'paper_diagnostic_summary',at:now,periodStartAt:diagnosticSummaryAt,
+  periodMs:now-diagnosticSummaryAt,checked:diagnosticCounters.checks,
+  suppressedUnchanged:diagnosticCounters.unchanged,
+  materialTransitions:diagnosticCounters.transitions,
+  note:'Change-only diagnostic events; unchanged periodic checks summarized without rewriting individual token diagnostics'
+ });
+ diagnosticCounters.checks=0;diagnosticCounters.unchanged=0;diagnosticCounters.transitions=0;
+ diagnosticSummaryAt=now;
+}
 function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
  if(!isPinned(t)||paperPositions.has(t.mint)||!paperRules.enabled)return;
  const assessment=paperEntryAssessment(x,paperRules);
@@ -728,10 +751,11 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
  t.paperDiagnostic=report;
  const signature=status+'|'+assessment.mode+'|'+assessment.normalFailures.join(',')+'|'+
   assessment.fastFailures.join(',');
- if(signature!==t.paperDiagnosticLogKey||now-(t.paperDiagnosticLoggedAt||0)>=5000){
-  t.paperDiagnosticLogKey=signature;t.paperDiagnosticLoggedAt=now;
+ diagnosticCounters.checks++;
+ if(coalescePaperDiagnostic(t,signature,now)){
+  diagnosticCounters.transitions++;
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
- }
+ }else diagnosticCounters.unchanged++;
 }
 function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!paperRules.enabled)return false;
@@ -770,6 +794,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
    enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
   });
  if(shadow.changed){
+  t.shadowStatus=shadow.position?.status||null;
   if(shadow.events.length)saveShadowPositions();
   else queueShadowSave();
  }
@@ -1285,6 +1310,7 @@ if(!demo){
   }
   // Snapshot could exist without a persisted pin or with stale token statuses.
   t.paperStatus=paperPositions.get(mint)?.status??null;
+  t.shadowStatus=shadowPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
   t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.firstRunnerStatus=firstRunnerPositions.get(mint)?.status??null;
@@ -1335,7 +1361,7 @@ else{
   emit();
  },270).unref?.();
 }
-setInterval(()=>{observeFeedState();sync();writeOutcomeCheckpoints();emit()},1000).unref?.();
+setInterval(()=>{observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();emit()},1000).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -1343,6 +1369,7 @@ function state(){
  const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
  const retries=allPinned.filter(t=>t.retryAfter>now);
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
+ const uncoveredShadow=[...items.values()].filter(t=>t.shadowStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
  const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstRunner=[...items.values()].filter(t=>t.firstRunnerStatus==='OPEN'&&!t.tracking);
@@ -1355,11 +1382,15 @@ function state(){
   discoverySelected:plan.discoveryActive,
   discoveryWaiting:plan.discoveryWaiting,
   freshLaunchesWaiting:plan.freshnessWaiting,
+  protectedTotal:plan.protectedTotal,protectedSelected:plan.protectedSelected,
+  protectedWaiting:plan.protectedWaiting.length,
+  agedPinnedWaiting:plan.agedPinnedWaiting,
   pinnedTotal:allPinned.length,
   pinnedSelected:allPinned.filter(t=>desired.has(t.mint)).length,
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
+  unmonitoredOpenShadow:uncoveredShadow.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   unmonitoredOpenFirstRunner:uncoveredFirstRunner.length,
@@ -1371,10 +1402,14 @@ function state(){
     ' OPEN Runner Hold positions lack live trade coverage; stops and exits cannot be observed.':null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
+   uncoveredShadow.length?uncoveredShadow.length+
+    ' OPEN Momentum Shadow positions lack live trade observation; its exits cannot be simulated.':null,
    uncoveredPaper.length?uncoveredPaper.length+
     ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':null,
    pinnedWaiting.length?pinnedWaiting.length+
     ' pinned Entries are awaiting provider capacity.':null,
+   plan.protectedWaiting.length?plan.protectedWaiting.length+
+    ' open/pending strategies cannot be monitored: all subscription slots are required.':null,
    plan.freshnessWaiting?plan.freshnessWaiting+
     ' new launches cannot receive initial trade samples because subscription slots are occupied.':null
   ].filter(Boolean).join(' · ')||null
@@ -1399,6 +1434,7 @@ function state(){
     since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
+   shadowStatus:t.shadowStatus,
    paper:(()=>{
     const p=paperPositions.get(t.mint);
     const summary=paperSummary(p,t.capSol!==null&&solUsd!==null?
@@ -1463,7 +1499,8 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
+  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,
+  diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
