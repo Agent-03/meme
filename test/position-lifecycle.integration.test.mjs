@@ -10,8 +10,12 @@ const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-paused-provider.mjs',import.meta.url));
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const position=(name,status='OPEN')=>({
- mint:MINT,status,stakeUsd:100,units:.012,remainingFraction:1,
- entryFdvUsd:6500,openedAt:100000,entrySequence:8,alertAt:99000,
+ mint:MINT,status,stakeUsd:100,
+ units:status==='PENDING_ENTRY'?0:.012,
+ remainingFraction:status==='PENDING_ENTRY'?0:1,
+ entryFdvUsd:status==='PENDING_ENTRY'?null:6500,
+ openedAt:status==='PENDING_ENTRY'?null:100000,
+ entrySequence:status==='PENDING_ENTRY'?null:8,alertAt:99000,
  alertSequence:7,signalAt:99000,signalSequence:7,
  pendingExit:status==='OPEN'?{
   reason:'FIRST_OBSERVED_SELL',triggerAt:101000,triggerSequence:15,
