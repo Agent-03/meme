@@ -193,12 +193,15 @@ export class MarketSentimentEngine {
    // immediately at 65/35, reducing oscillation around thresholds.
    if(this.regime==='BULLISH'&&m.score>=55)candidate='BULLISH';
    if(this.regime==='BEARISH'&&m.score<=45)candidate='BEARISH';
-   const sequence=observations.totalAcceptedTrades;
+   // Confirm only with a newer COVERED, FX-valid price observation;
+   // an unconfirmed provider message must not count as evidence of a
+   // sentiment transition. latestAt is strictly causal (no future sample).
+   const sequence=m.windows[180000].latestAt;
    if(candidate===this.regime){
     this.pending=null;
    }else if(this.pending?.regime!==candidate){
     this.pending={regime:candidate,since:now,confirmations:1,sequence};
-   }else if(sequence!==this.pending.sequence){
+   }else if(finite(sequence)&&sequence>this.pending.sequence){
     this.pending.sequence=sequence;
     this.pending.confirmations++;
     if(this.pending.confirmations>=this.rules.minTransitionConfirmations&&
