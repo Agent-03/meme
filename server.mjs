@@ -172,7 +172,7 @@ if(!demo)try{
  const saved=JSON.parse(readFileSync(shadowPath,'utf8'));
  if(saved.version===1&&Array.isArray(saved.positions))
   for(const p of saved.positions){
-   if(typeof p?.mint==='string'&&['OPEN','CLOSED','UNRESOLVED'].includes(p.status))
+   if(typeof p?.mint==='string'&&['OPEN','PENDING_ENTRY','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
     shadowPositions.set(p.mint,p);
   }
 }catch{}
