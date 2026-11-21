@@ -55,6 +55,7 @@ test('provider explicit limit message triggers quota hold until observation reco
  assert.equal(explicitProviderQuotaNotice({type:'notice',code:'USAGE_LIMIT_EXCEEDED'}),true);
  assert.equal(explicitProviderQuotaNotice({type:'notice',message:'Websocket disconnected'}),false);
  assert.equal(explicitProviderQuotaNotice({type:'error',message:'Rate limited for 1 second'}),false);
+ assert.equal(explicitProviderQuotaNotice({type:'notice',message:'Quota limit approaching: 10% left'}),false);
  const s=assessTradeFeed({...base,providerQuotaNotice:true});
  assert.equal(s.status,'QUOTA_LIMITED');
  assert.equal(s.providerQuotaConfirmed,true);
