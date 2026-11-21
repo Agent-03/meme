@@ -15,7 +15,7 @@ const age=t=>{const s=Math.max(0,Math.floor((Date.now()-Number(t))/1000));return
 const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'?u.href:null}catch{return null}};
 const STATUS={QUEUED:'QUEUED',SAMPLING:'SAMPLING',MONITORING:'MONITORING',ENTRY_WATCH:'ENTRY WATCH',REJECTED:'REJECTED',EXPIRED:'EXPIRED'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
-let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false;
+let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
 let inspector=null;
 function imageUrls(source){
@@ -56,7 +56,7 @@ function makeCard(t,lane){
  cap.append(capKey,capValue);
  const activity=e('div'),activityKey=e('span','key','5S BUY / SELL'),activityValue=e('b');
  activity.append(activityKey,activityValue);
- const score=e('div'),scoreKey=e('span','key','FLOW SCORE'),scoreValue=e('b');
+ const score=e('div'),scoreKey=e('span','key','TOTAL BUY / SELL'),scoreValue=e('b','lifetime-value');
  score.append(scoreKey,scoreValue);metrics.append(cap,activity,score);
  const status=e('div','status-row'),tag=e('span','pill'),other=e('span','status-secondary');status.append(tag,other);
  const reason=e('p','token-reason');
@@ -76,7 +76,12 @@ function updateCard(ref,t,lane){
  const m=flow(t),decision=t.decision||{},creator=decision.creator||{};
  ref.activityKey.textContent=windowName.toUpperCase()+' BUY / SELL';
  ref.activityValue.replaceChildren(e('span','positive',String(m.buys??0)),document.createTextNode(' / '),e('span','negative',String(m.sells??0)));
- ref.scoreValue.textContent=decision.strength!==undefined?decision.strength+'/100':'—';
+ const total=t.market?.totals||{};
+ ref.scoreValue.replaceChildren(
+  e('span','positive',num(total.buys??0,0)),
+  document.createTextNode(' / '),
+  e('span','negative',num(total.sells??0,0))
+ );
  ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
  ref.other.textContent=t.tracking?(t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED'):t.subscriptionStatus==='requested'?'◌ REQUESTED':'○ IDLE';
  ref.reason.textContent=lane==='entry'?'In entry zone · '+(t.decisionReason||'Awaiting details'):(t.decisionReason||'Awaiting assessment');
@@ -145,6 +150,15 @@ function makeInspector(t){
   block.append(heading,value);statGrid.append(block);
  }
  metrics.append(statGrid);
+ metrics.append(e('div','detail-label','ACCUMULATING TOTALS · SINCE FIRST OBSERVED TRADE'));
+ metrics.append(e('div','section-subtitle','These totals do not reset when the selected 1s–5m window rolls over.'));
+ const lifetimeGrid=e('div','stat-grid'),totals={};
+ for(const [key,label] of [['buys','TOTAL BUYS'],['sells','TOTAL SELLS'],['buyers','DISTINCT BUYER WALLETS'],['sol','OBSERVED SOL VOLUME']]){
+  const block=e('div','mini-stat'),heading=e('label','',label),value=e('strong');
+  totals[key]=value;block.append(heading,value);lifetimeGrid.append(block);
+ }
+ metrics.append(lifetimeGrid);
+ const lifetimeNote=e('p','detail-muted');metrics.append(lifetimeNote);
  const risks=e('section','detail-section');risks.append(e('div','detail-label','DEVELOPER & EARLY BUYER ANALYSIS'));
  const facts={};
  for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale buy response'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status']]){
@@ -155,11 +169,11 @@ function makeInspector(t){
  const source=e('div','links');addLinks(source,{ 'pump.fun': 'https://pump.fun/coin/'+encodeURIComponent(t.mint)});risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,facts,entryText,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
- const o=inspector,d=t.decision||{},cr=d.creator||{},early=d.early||{},m=flow(t);
+ const o=inspector,d=t.decision||{},cr=d.creator||{},early=d.early||{},m=flow(t),total=t.market?.totals||{};
  o.name.textContent=t.name||'Unnamed';
  o.mintEl.textContent='$'+(t.symbol||'—')+' · '+t.mint;
  o.description.textContent=t.description||'No description available.';
@@ -175,6 +189,15 @@ function updateInspector(t){
   ((m.buySol-m.sellSol>=0?'+':'')+num(m.buySol-m.sellSol,3)+' SOL');
  o.widgets.volume.className=m.buySol!==undefined&&m.sellSol!==undefined&&m.buySol!==null&&m.sellSol!==null?
  (m.buySol>=m.sellSol?'positive':'negative'):'';
+ o.totals.buys.textContent=num(total.buys??0,0);
+ o.totals.sells.textContent=num(total.sells??0,0);
+ o.totals.buyers.textContent=(total.buyersTruncated?'≥':'')+num(total.buyers??0,0);
+ o.totals.sol.textContent=total.totalSol===null||total.totalSol===undefined?'—':num(total.totalSol,4)+' SOL';
+ o.lifetimeNote.textContent=
+  'Observed trade coverage only · '+num(total.knownVolumeEvents??0,0)+' volume-bearing events · '+
+  num(total.missingVolumeEvents??0,0)+' events missing SOL amount. '+
+  (total.firstObservedAt?'First observation '+new Date(total.firstObservedAt).toLocaleTimeString()+'. ':'')+
+  'Trades missed before subscription or during disconnections cannot be reconstructed here.';
  o.facts.creator.textContent=cr.wallet?cr.wallet.slice(0,8)+'…'+cr.wallet.slice(-5):'Unknown';
  o.facts.sales.textContent=(cr.sells||0)+' observed · '+num(cr.sellSol||0,3)+' SOL';
  o.facts.absorbed.textContent=cr.sells>0?(cr.absorbed?'Buying observed after sale':'Not yet confirmed'):'Not applicable';
@@ -220,6 +243,10 @@ function render(){
  const live=active.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
  const entry=entries.filter(match).sort((a,b)=>(b.decision?.strength??0)-(a.decision?.strength??0));
  $('launchCount').textContent=num(launches.length,0);$('subscriptionCount').textContent=num(live.length,0);$('entriesCount').textContent=num(entry.length,0);
+ $('launchTabCount').textContent=num(launches.length,0);
+ $('subscriptionTabCount').textContent=num(live.length,0);
+ $('entryTabCount').textContent=num(entry.length,0);
+ $('laneGrid').dataset.activeLane=activeLane;
  drawLane('launch','launchList','launchEmpty',launches);
  drawLane('subscription','subscriptionList','subscriptionEmpty',live);
  drawLane('entry','entryList','entryEmpty',entry);
@@ -240,6 +267,17 @@ async function refresh(){
 let debounce=null;
 function schedule(){if(debounce)return;debounce=setTimeout(()=>{debounce=null;void refresh()},330)}
 $('search').addEventListener('input',event=>{search=event.target.value.toLowerCase().trim();render()});
+document.querySelectorAll('[data-lane-tab]').forEach(button=>button.addEventListener('click',()=>{
+ activeLane=button.dataset.laneTab;
+ document.querySelectorAll('[data-lane-tab]').forEach(el=>{
+  const current=el===button;el.classList.toggle('active',current);el.setAttribute('aria-pressed',String(current));
+ });
+ $('laneGrid').dataset.activeLane=activeLane;
+ if(window.matchMedia('(max-width: 1100px)').matches){
+  $('laneGrid').scrollIntoView({behavior:'smooth',block:'start'});
+ }
+ render();
+}));
 document.querySelectorAll('[data-window]').forEach(b=>b.addEventListener('click',()=>{windowName=b.dataset.window;
  document.querySelectorAll('[data-window]').forEach(n=>n.classList.toggle('active',n===b));render()}));
 const stream=new EventSource('/api/events');stream.onmessage=schedule;stream.onerror=()=>{offline=true;render()};
