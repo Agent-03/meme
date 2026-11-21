@@ -63,6 +63,18 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
     observedSequence:x.seq,waitedMs:p.entryLagMs,
     tradeSide:x.tradeSide??null,
     assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide}));
+   // If the first post-alert trade is itself a SELL, we can only learn that
+   // after our proxy entry observation. React immediately, but do not fill on
+   // that same trade. The following trade is the earliest possible exit proxy.
+   if(x.tradeSide==='sell'){
+    p.pendingExit={reason:'FIRST_OBSERVED_SELL',triggerAt:x.now,
+     triggerSequence:x.seq,triggerFdvUsd:x.fdvUsd,triggerTradeSide:'sell'};
+    p.reason='First post-alert trade was a sell; exit queued for the next trade';
+    events.push(event(p,'EXIT_INTENT',x.now,{
+     reason:'FIRST_OBSERVED_SELL',observedSequence:x.seq,
+     triggerFdvUsd:x.fdvUsd,tradeSide:'sell',
+     note:'Sell first observed at paper entry; exit awaits a later trade.'}));
+   }
   }
   return {position:p,events};
  }
