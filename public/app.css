@@ -247,3 +247,13 @@ footer{padding:13px 2px;opacity:.65}
 @media(prefers-reduced-motion:reduce){
  .ops-live-dot,.automation-indicator,.terminal-caret{animation:none!important}
 }
+
+
+/* Update A: minimal setup labels without increasing card height. */
+.setup-label{display:inline-flex;align-items:center;border-radius:5px;border:1px solid #3b5d71;background:#19313b;color:#9be4ec;
+ padding:3px 5px;font-size:8px;font-weight:850;line-height:1;letter-spacing:.45px;white-space:nowrap}
+.setup-label[hidden]{display:none}
+.entry-card-wrap .setup-label{border-color:#63519c;background:#29213f;color:#d6c6ff}
+.status-row .status-secondary{margin-left:auto;text-align:right;white-space:nowrap}
+.automation-tech #capacityStatus{color:#b0bce2;font-weight:780}
+.automation-tech #capacityStatus:not(:empty){font-variant-numeric:tabular-nums}
