@@ -11,7 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
-import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions} from './feed-health.mjs';
+import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -40,8 +40,10 @@ const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_T
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
 const feedStaleMs=Number(process.env.TRADE_FEED_STALE_MS??45000);
 const feedMinimumLaunches=Number(process.env.TRADE_FEED_MIN_LAUNCHES??3);
+const feedProbeIntervalMs=Number(process.env.TRADE_FEED_PROBE_INTERVAL_MS??60000);
 if(!Number.isFinite(feedStaleMs)||feedStaleMs<1000||feedStaleMs>3600000||
- !Number.isInteger(feedMinimumLaunches)||feedMinimumLaunches<1||feedMinimumLaunches>1000)
+ !Number.isInteger(feedMinimumLaunches)||feedMinimumLaunches<1||feedMinimumLaunches>1000||
+ !Number.isFinite(feedProbeIntervalMs)||feedProbeIntervalMs<1000||feedProbeIntervalMs>3600000)
  throw Error('Invalid trade-feed watchdog configuration');
 const discoveryReserve=Math.max(0,Math.min(100,Math.floor(Number(process.env.DISCOVERY_SLOT_RESERVE??3))));
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
@@ -287,7 +289,7 @@ function saveRejections(){
 }
 let ws,connected=false,authed=false,retry=1000,launches=0,totalTrades=0,notice='';
 let lastTradeMessageAt=null,lastLaunchMessageAt=null,launchesSinceLastTrade=0,
- feedFirstConfirmedAt=null,providerQuotaNotice=false,lastFeedStatus=null;
+ feedFirstConfirmedAt=null,providerQuotaNotice=false,lastFeedStatus=null,lastFeedProbeAt=null;
 let solUsd=Number(process.env.SOL_USD_PRICE)||null,solUsdTime=solUsd?Date.now():null,solUsdSource=solUsd?'manual':'unavailable';
 let usage={cycleResetAt:resetAt,count:0,startedAt:new Date().toISOString()};
 const usageFile='.data/usage.json';
@@ -823,9 +825,19 @@ function sync(){
   // Pause discovery and only retain/request active or pending strategy positions.
   selection=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
  }else if(health.status==='STALE'){
-  // Freeze discovery rotations while evidence indicates missing trade delivery.
-  // Retain subscriptions to allow recovery; do not fabricate fills or signals.
-  selection=[...active];
+  // Keep monitored positions subscribed, but periodically test one fresh launch
+  // for resumed trade delivery. A complete freeze can otherwise deadlock forever
+  // if the only retained subscriptions belong to inactive older tokens.
+  const probe=chooseStaleRecoveryProbe([...items.values()],active,plan.mints,{
+   now,lastProbeAt:lastFeedProbeAt,intervalMs:feedProbeIntervalMs,slots:maxSubscriptions
+  });
+  selection=probe.mints;
+  if(probe.probeMint){
+   lastFeedProbeAt=now;
+   record({type:'feed_recovery_probe',at:now,mint:probe.probeMint,
+    previousTradeAt:health.lastTradeAt,intervalMs:feedProbeIntervalMs,
+    note:'One rate-limited fresh-launch subscription to detect recovery of the trade feed'});
+  }
   const important=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
   for(const mint of important)if(!selection.includes(mint)&&selection.length<maxSubscriptions)
    selection.push(mint);
@@ -1117,6 +1129,7 @@ function state(){
  const capacityInfo={
   slots:maxSubscriptions,discoveryPaused:health.discoveryPaused||health.status==='STALE',
   discoveryPauseReason:health.discoveryPaused||health.status==='STALE'?health.reason:null,
+  recoveryProbeIntervalMs:feedProbeIntervalMs,lastRecoveryProbeAt:lastFeedProbeAt,
   discoveryReserveConfigured:discoveryReserve,
   discoveryReserveActive:plan.reservedForFreshLaunches,
   discoverySelected:plan.discoveryActive,
