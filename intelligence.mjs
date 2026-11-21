@@ -70,6 +70,11 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
  const volumeFade=fresh&&pinned&&prevBuy3!==null&&
   prevBuy3>=rules.fadeMinPriorBuySol3s&&buy3!==null&&
   buy3/prevBuy3<=rules.fadeCurrentToPriorRatio&&w3.buys<previous3.buys;
+ // A drop in 3-second buying is not by itself a bearish reversal if the
+ // actual 5-second SOL flow still favors buyers and the FDV is holding.
+ const volumeFadeConfirmed=volumeFade&&(
+  (buy5!==null&&sell5!==null&&sell5>=buy5*0.85)||
+  (drawdown!==null&&drawdown>=0.07));
  const sellHeavy=fresh&&pinned&&w5.sells>=rules.cautionMinSells5s&&
   sell5!==null&&buy5!==null&&sell5>=rules.cautionMinSellSol5s&&
   sell5>=buy5*rules.cautionSellFactor5s;
@@ -118,7 +123,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   uniqueBuyers3s:w3.buyers,buys5s:w5.buys,sells5s:w5.sells,
   uniqueBuyers5s:w5.buyers,buySol5s:buy5,sellSol5s:sell5,
   buySolPrevious3s:prevBuy3,continuousBuyRatio3s:previousRatio,
-  buyWalletConcentration5s:buyerConcentration,fastEntryFlow,volumeFade,
+  buyWalletConcentration5s:buyerConcentration,fastEntryFlow,volumeFade,volumeFadeConfirmed,
   buySol15s:buy15,sellSol15s:sell15,drawdownFromObservedPeakPct:drawdown,
   earlyBuyerSales:early,observedEarlyBuyerSales:early,lastTradeAgeMs:lastAge,coverageConfirmed:fresh,
   targetZoneUsd:[rules.targetMinUsd,rules.targetMaxUsd],
