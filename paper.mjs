@@ -11,6 +11,9 @@ export const DEFAULT_PAPER_RULES=Object.freeze({
  exitSellDominanceFactor:1.35,exitRiskMinDrawdownPct:0.03,
  postTakeProfitTrailPct:0.12,postTpFadeMinDrawdownPct:0.05,
  postExitPeakStepPct:0.08,
+ exitRequiresNextTrade:true,exitExecutionDelayMs:0,postExitMonitorEnabled:true,
+ postExitRecoveryMinMs:3000,postExitRecoverySpacingMs:3000,postExitMinRecoveryPct:.10,
+ postExitMinBuySol3s:.6,postExitMinBuyers3s:3,postExitMaxWalletConcentration:.65,postExitMinSamples:2,
  minBuyers3s:3,minBuySol3s:0.6,minBuySol5s:1,
  fastVolumeEnabled:true,fastConfirmMs:650,fastMinQualifiedSamples:2,
  fastMinSampleSpacingMs:180,fastMinBuySol5s:3.0,
@@ -141,12 +144,16 @@ function exitPosition(p,x,r,fraction,reason){
  p.realizedProxyPnlUsd=rounded(p.realizedProxyPnlUsd+gain);
  p.remainingFraction=rounded(Math.max(0,p.remainingFraction-f));
  p.lastObservedFdvUsd=x.fdvUsd;
- p.lastExitReason=reason;p.lastExitObservedFdvUsd=x.fdvUsd;p.lastExitAt=x.now;
+ p.lastExitReason=reason;p.lastExitObservedFdvUsd=x.fdvUsd;p.lastExitAt=x.now;p.pendingExit=null;
  p.reason='Paper '+(p.remainingFraction<=1e-6?'closed':'partially sold')+
   ': '+reason.replaceAll('_',' ').toLowerCase()+' at observed '+Math.round(x.fdvUsd)+' USD FDV';
  if(p.remainingFraction<=1e-6){
   p.remainingFraction=0;p.status='CLOSED';p.closedAt=x.now;
   p.postExitPeakObservedFdvUsd=x.fdvUsd;p.postExitPeakAt=x.now;
+   p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
+   p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
+   p.postExitObservedTrades=0;p.postExitMonitorStatus='WATCHING';
+   p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
  }
  return makeEvent('EXIT',p,x.now,{exit});
 }
@@ -174,6 +181,12 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   routeConfirmationMs:p.route==='FAST_VOLUME'?r.fastConfirmMs:r.minSignalConfirmMs,
   postExitPeakObservedFdvUsd:p.postExitPeakObservedFdvUsd??null,
   postExitPeakAt:p.postExitPeakAt??null,
+   postExitTroughObservedFdvUsd:p.postExitTroughObservedFdvUsd??null,
+   postExitLastObservedFdvUsd:p.postExitLastObservedFdvUsd??null,
+   postExitObservedTrades:p.postExitObservedTrades??0,
+   postExitMonitorStatus:p.postExitMonitorStatus??null,
+   postExitRecoveryAt:p.postExitRecoveryAt??null,
+   pendingExit:p.pendingExit??null,
   targets:[r.firstTargetUsd,r.finalTargetUsd],
   methodology:'FDV-ratio proxy after configured fee/slippage assumptions. No token execution, liquidity, spread, route, or guaranteed exit fill.',
   realOrders:false};
