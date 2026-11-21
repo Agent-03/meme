@@ -38,12 +38,9 @@
     <span id="journalStatus">REC INITIALIZING</span>
     <span id="capacityStatus">SLOTS —</span>
     <span id="fastSignals" aria-label="Fast momentum and exit risk observations">FAST SIGNALS —</span>
-    <span id="paperStatus" aria-label="Paper-only simulated trades">PAPER —</span>
-    <span id="shadowStatus" aria-label="Independent shadow exit comparison">SHADOW —</span>
     <span id="firstAlertStatus" aria-label="Independent first-alert buy and any-sell paper strategy">FIRST ALERT —</span>
     <span id="runnerHoldStatus" aria-label="Independent Runner Hold paper strategy versus First Alert">RUNNER HOLD —</span>
-    <span id="firstRunnerStatus" aria-label="First confirmed potential runner entry versus First Alert">FIRST RUNNER —</span>
-    <span id="earlyCapStatus" aria-label="Paper-only 3K–4K FDV early cap sniper strategy">EARLY CAP —</span>
+    <span id="earlyCapStatus" aria-label="Paper-only focused 4K–5.5K FDV early cap strategy">EARLY CAP —</span>
     <span>TRADES <b id="tradeMessages">0</b></span>
     <span>QUOTA EST. <b id="remaining">—</b></span>
     <span>SOCIAL <b id="watches">0</b></span>
@@ -51,75 +48,78 @@
    </div>
   </div>
   <div id="notice" class="notice" hidden></div>
-  <section class="strategy-lab" aria-label="Six-strategy paper experiment scoreboard">
-   <div class="strategy-lab-head">
-    <div><span class="eyebrow">RESEARCH / PERFORMANCE LAB</span>
-     <h2>Six-strategy comparison</h2>
-     <p>Independent simulated FDV proxy results · not executable returns</p></div>
-    <span id="strategyLabConfidence" class="strategy-lab-health">NO VERIFIED FILLS</span>
-   </div>
-   <div class="strategy-lab-scroll">
-    <table class="strategy-lab-table">
-     <thead><tr>
-      <th scope="col">Experiment</th><th scope="col">Open / pending</th>
-      <th scope="col">Closed</th><th scope="col">Win rate</th>
-      <th scope="col">FDV proxy P&amp;L</th><th scope="col">Model-only coverage</th>
-      <th scope="col">Median hold</th><th scope="col">Matched delta</th>
-     </tr></thead>
-     <tbody id="strategyLabRows"><tr><td colspan="8">Awaiting strategy ledgers</td></tr></tbody>
-    </table>
-   </div>
-   <div class="strategy-lab-foot">
-    <span id="strategyLabNote">Matched comparisons exclude open/unresolved positions and do not represent live returns.</span>
-    <span id="strategyLabIntegrity">REPLAY NOT YET INSPECTED</span>
-   </div>
-  </section>
-  <section class="trade-history" id="tradeHistory" aria-label="Complete trade history for every paper strategy">
-   <div class="history-header">
+  <section class="focus-engine" id="focusEngine" aria-label="Three active paper trading strategies and observations">
+   <div class="focus-head">
     <div>
-     <span class="eyebrow">READ-ONLY / FULL SAVED LEDGERS</span>
-     <h2>Trade history <span id="historyTotal" class="history-total">0</span></h2>
-     <p>Every strategy position, entry and observed exit · FDV-based paper proxies, not executable trades</p>
+     <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
+     <h2>Three strategies. One early window.</h2>
+     <p>Every saved position is reachable below without trade tables or strategy tabs. Observed FDV ≠ executable price.</p>
     </div>
-    <div class="history-header-actions">
-     <a id="historyExport" class="history-export" href="/api/trades?strategy=all&amp;format=csv" download="meme-radar-trades.csv">Export all matching trades · CSV ↓</a>
-     <button id="historyRefresh" type="button" class="history-button">Refresh history</button>
+    <div class="focus-band">
+     <span>LIVE ENTRY FOCUS</span>
+     <strong id="focusBand">$4K – $5.5K FDV</strong>
+     <small id="focusCoverage">Listening for confirmed early trade flow</small>
     </div>
    </div>
-   <div id="historyStrategyTabs" class="history-tabs" role="group" aria-label="Filter trades by strategy"></div>
-   <div class="history-toolbar">
-    <label for="historyStatus">STATUS <select id="historyStatus">
-     <option value="ALL">All statuses</option>
-     <option value="OPEN">Open</option>
-     <option value="PENDING_ENTRY">Pending entry</option>
-     <option value="CLOSED">Closed</option>
-     <option value="CANCELLED">Cancelled</option>
-     <option value="UNRESOLVED">Unresolved</option>
-    </select></label>
-    <label for="historySearch">FIND TOKEN <input id="historySearch" type="search" maxlength="120" placeholder="Mint, name or symbol" autocomplete="off"></label>
-    <label for="historyPageSize">ROWS <select id="historyPageSize">
-     <option value="25">25</option><option value="50" selected>50</option><option value="100">100</option>
-    </select></label>
-    <span id="historyRange" class="history-range" role="status">Loading saved trades…</span>
+   <div class="focus-grid">
+    <article class="focus-card" data-focus="firstAlert" aria-label="First Alert paper performance and trades">
+     <div class="focus-card-top">
+      <div><span class="focus-kicker">01 · EARLY ALERT</span><h3>First Alert</h3><p>First confirmed setup → next observed trade; first sell exit baseline</p></div>
+      <span class="focus-live">ACTIVE</span>
+     </div>
+     <div class="focus-card-metrics">
+      <strong class="focus-pnl" data-metric="pnl">—</strong>
+      <span class="focus-proxy">REALIZED FDV PROXY · UNVERIFIED</span>
+      <div class="focus-stats">
+       <div><small>WINS / CLOSED</small><b data-metric="wins">—</b></div>
+       <div><small>OPEN / PENDING</small><b data-metric="open">—</b></div>
+       <div><small>WIN RATE</small><b data-metric="winrate">—</b></div>
+      </div>
+     </div>
+     <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="firstAlert">—</span></div>
+     <div class="focus-feed" id="focusFeedFirstAlert"><p class="focus-loading">Loading saved positions…</p></div>
+     <button type="button" class="focus-more" data-more="firstAlert">Load older positions</button>
+    </article>
+    <article class="focus-card" data-focus="runnerHold" aria-label="Runner Hold paper performance and trades">
+     <div class="focus-card-top">
+      <div><span class="focus-kicker">02 · EXIT EXPERIMENT</span><h3>Runner Hold</h3><p>Same First Alert entry; waits for flow, stop or trailing signals</p></div>
+      <span class="focus-live">ACTIVE</span>
+     </div>
+     <div class="focus-card-metrics">
+      <strong class="focus-pnl" data-metric="pnl">—</strong>
+      <span class="focus-proxy">REALIZED FDV PROXY · UNVERIFIED</span>
+      <div class="focus-stats">
+       <div><small>WINS / CLOSED</small><b data-metric="wins">—</b></div>
+       <div><small>OPEN / PENDING</small><b data-metric="open">—</b></div>
+       <div><small>WIN RATE</small><b data-metric="winrate">—</b></div>
+      </div>
+     </div>
+     <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="runnerHold">—</span></div>
+     <div class="focus-feed" id="focusFeedRunnerHold"><p class="focus-loading">Loading saved positions…</p></div>
+     <button type="button" class="focus-more" data-more="runnerHold">Load older positions</button>
+    </article>
+    <article class="focus-card" data-focus="earlyCap" aria-label="Early Cap Sniper paper performance and trades">
+     <div class="focus-card-top">
+      <div><span class="focus-kicker">03 · EARLY CAP</span><h3>Early Cap Sniper</h3><p>4K–5.5K entry observation · $8K exit trigger · 15% hard-stop trigger</p></div>
+      <span class="focus-live">ACTIVE</span>
+     </div>
+     <div class="focus-card-metrics">
+      <strong class="focus-pnl" data-metric="pnl">—</strong>
+      <span class="focus-proxy">REALIZED FDV PROXY · UNVERIFIED</span>
+      <div class="focus-stats">
+       <div><small>WINS / CLOSED</small><b data-metric="wins">—</b></div>
+       <div><small>OPEN / PENDING</small><b data-metric="open">—</b></div>
+       <div><small>WIN RATE</small><b data-metric="winrate">—</b></div>
+      </div>
+     </div>
+     <div class="focus-feed-head"><strong>OBSERVED POSITIONS</strong><span data-count="earlyCap">—</span></div>
+     <div class="focus-feed" id="focusFeedEarlyCap"><p class="focus-loading">Loading saved positions…</p></div>
+     <button type="button" class="focus-more" data-more="earlyCap">Load older positions</button>
+    </article>
    </div>
-   <div class="history-table-scroll">
-    <table class="history-table">
-     <thead><tr>
-      <th scope="col">Position / observed trades</th><th scope="col">Status</th>
-      <th scope="col">Entry time</th><th scope="col">Entry FDV</th>
-      <th scope="col">Last exit FDV</th><th scope="col">Realized proxy P&amp;L</th>
-      <th scope="col">Exit legs</th><th scope="col">Execution evidence</th>
-     </tr></thead>
-     <tbody id="historyRows"><tr><td colspan="8" class="history-empty">Loading saved trade history…</td></tr></tbody>
-    </table>
-   </div>
-   <div class="history-footer">
-    <p>All current .data paper ledgers, not only recently visible tokens. Pending/cancelled entries are shown but are not filled trades. An exit intent is not a sale. No verified orders.</p>
-    <nav class="history-pagination" aria-label="Trade history pages">
-     <button type="button" id="historyPrev" class="history-button" disabled>← Previous</button>
-     <span id="historyPage">Page 1 of 1</span>
-     <button type="button" id="historyNext" class="history-button" disabled>Next →</button>
-    </nav>
+   <div class="focus-foot">
+    <span id="focusIntegrity">Live trades must be observed; signals, stops and fills are not guaranteed.</span>
+    <a href="/api/trades?strategy=all&amp;format=csv" id="focusExport" download="meme-radar-all-trades.csv">Export all saved research trades · CSV ↓</a>
    </div>
   </section>
   <section class="terminal">
@@ -149,7 +149,7 @@
      <div class="lane-footer">SAMPLING · MONITORING · ENTRY WATCH</div>
     </section>
     <section class="lane entries" data-lane="entry" aria-label="Entry watch candidates list">
-     <div class="lane-header"><div class="lane-headline"><span class="lane-index">03</span><div><h3>Entries <span id="entriesCount" class="count">0</span></h3><p>Fast $6K–$10K entries · $10K–$11K exit watch</p></div></div><span class="lane-icon">✧</span></div>
+     <div class="lane-header"><div class="lane-headline"><span class="lane-index">03</span><div><h3>Entries <span id="entriesCount" class="count">0</span></h3><p>Early $4K–$5.5K focused FDV research entries</p></div></div><span class="lane-icon">✧</span></div>
      <div id="entryList" class="lane-scroll"></div>
      <div id="entryEmpty" class="lane-empty">No qualifying entries yet. MEME RADAR now looks for early accumulation, valuation-zone breakouts, and recovery after creator selling. Every qualified setup stays pinned until dismissed.</div>
      <div class="lane-footer">EARLY ACCUMULATION · BREAKOUT · SELL ABSORPTION · PINNED</div>
@@ -162,7 +162,7 @@
    <div class="terminal-footer"><span id="quotaNote">Local message count is an estimate; provider usage is authoritative</span><span>Creator selling is not an automatic disqualification · Linked-wallet ownership requires independent verification</span></div>
   </section>
  </main>
- <footer>MEME RADAR · FAST ENTRY / EXIT · AUTO PAPER TRADES · NO LIVE ORDERS <span>NO WALLET · NO ORDERS · RESEARCH-ONLY SIGNALS</span></footer>
+ <footer>MEME RADAR · EARLY FDV FOCUS · THREE PAPER EXPERIMENTS · NO LIVE ORDERS <span>NO WALLET · NO ORDERS · RESEARCH-ONLY SIGNALS</span></footer>
 </div>
 </body>
 </html>
