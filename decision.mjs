@@ -131,6 +131,9 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
 
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
  if(t.entryDismissed)return -Infinity;
+ if(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+   t.shadowStatus==='OPEN')return 104000+(t.tracking?500:0);
  if(['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus))return 103000+(t.tracking?500:0);
  if(t.runnerHoldStatus==='OPEN')return 102000+(t.tracking?500:0);
  if(Number.isFinite(t.entryPinnedAt))return 100000+(t.tracking?500:0);
