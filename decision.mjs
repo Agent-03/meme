@@ -201,7 +201,13 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
     b.launched-a.launched||a.mint.localeCompare(b.mint);
   });
  const room=Math.max(0,slots-selectedMandatory.length);
- const freshSelected=fresh.slice(0,Math.min(requestedReserve,room));
+ // Preserve one Entries pin when it is the only useful monitor and there
+ // are no mandatory paper exposures. With multiple slots, still reserve
+ // the requested discovery sample capacity.
+ const optionalPinExists=mandatory.length===0&&eligible.some(t=>
+  Number.isFinite(t.entryPinnedAt));
+ const discoveryRoom=Math.max(0,room-(optionalPinExists?1:0));
+ const freshSelected=fresh.slice(0,Math.min(requestedReserve,discoveryRoom));
  for(const t of freshSelected)chosen.add(t.mint);
  // Aged pinned Entries remain visible in the watchlist but are soft
  // monitoring priorities. They must not occupy all discovery capacity.
