@@ -15,3 +15,11 @@ jobs:
           node-version: '22'
       - name: Run Node tests
         run: npm test
+
+  reset-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify guarded PowerShell paper-data reset on a disposable fixture
+        shell: pwsh
+        run: .\\test\\reset-windows.ps1
