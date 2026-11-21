@@ -397,7 +397,8 @@ function create(event){
  const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
  record(launchRecord(event,t.launched,solUsd));
  // Keep every pinned entry in memory even when the launch feed rotates.
- let loose=[...items.values()].filter(candidate=>!isPinned(candidate));
+ let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
+  !['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
  if(!demo)enqueueMetadata(t);else t.metadata='demo';
  emit();
@@ -446,7 +447,7 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
  }
 }
-function updatePaper(t,now=Date.now(),isNewTrade=false){
+function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null){
  if(!paperRules.enabled)return false;
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
@@ -455,7 +456,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
  const quotedFdv=Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
   t.capSol*solUsd:null;
  const current={
-  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,fdvUsd:quotedFdv,
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd:quotedFdv,
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
   stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
   lastTradeAt:lastTrade,intelligence:t.intelligence
@@ -503,7 +504,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
  }
  return false;
 }
-function assess(t,now=Date.now(),isNewTrade=false){
+function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
@@ -541,7 +542,7 @@ function assess(t,now=Date.now(),isNewTrade=false){
   saveRejections();
  }
  updateSignal(t,now);
- const paperChange=updatePaper(t,now,isNewTrade);
+ const paperChange=updatePaper(t,now,isNewTrade,tradeSide);
  return oldStage!==t.stage||paperChange;
 }
 function coverageGap(t,at,reason){
@@ -720,7 +721,7 @@ function handleMessage(raw){
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
     }
     t.paperSeq=(t.paperSeq??0)+1;
-    const changed=assess(t,now,true);
+    const changed=assess(t,now,true,trade.side);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
@@ -801,7 +802,7 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side);
   }
   emit();
  },270).unref?.();
