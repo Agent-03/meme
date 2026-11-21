@@ -102,9 +102,15 @@ export function chooseStaleRecoveryProbe(tokens,activeMints,plannedMints,{
  const candidate=candidates.find(m=>!current.includes(m)&&fresh(byMint.get(m)));
  if(!candidate)return {mints:current,probeMint:null};
  if(current.length>=limit){
-  const replaceAt=current.findIndex(m=>{
+  let replaceAt=current.findIndex(m=>{
    const t=byMint.get(m);
    return t&&!critical(t)&&!Number.isFinite(t.entryPinnedAt);
+  });
+  // If old idle pinned watchlist tokens occupy every slot, rotate only one
+  // noncritical pin rather than permanently blocking all recovery probes.
+  if(replaceAt<0)replaceAt=current.findIndex(m=>{
+   const t=byMint.get(m);
+   return t&&!critical(t);
   });
   if(replaceAt<0)return {mints:current,probeMint:null};
   current.splice(replaceAt,1);
