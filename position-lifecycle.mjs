@@ -31,7 +31,7 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
    interruptions:(result.coverage?.interruptions||0)+1};
   if(result.pendingExit)result.pendingExit.coverageGapAfterTrigger=true;
  }
- const type=['shadow_trade','first_alert_trade','runner_hold_trade'].includes(strategy)?
+ const type=['shadow_trade','first_alert_trade','runner_hold_trade','first_runner_trade'].includes(strategy)?
   strategy:'paper_trade';
  const action=pending?'CANCEL':'UNRESOLVED';
  const event={type,at,mint:p.mint,action,status:result.status,reason:result.reason,
@@ -43,7 +43,9 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',
    shadowOnly:true,alertAt:p.alertAt??null}:{}),
   ...(type==='runner_hold_trade'?{strategy:'RUNNER_HOLD',shadowOnly:true,
-   alertAt:p.alertAt??null}:{})};
+   alertAt:p.alertAt??null}:{}),
+  ...(type==='first_runner_trade'?{strategy:'FIRST_RUNNER_SIGNAL',shadowOnly:true,
+   runnerSignalAt:p.runnerSignalAt??p.alertAt??null}:{})};
  return {position:result,changed:true,event};
 }
 export function interruptPositionCoverage(p,{at,reason}={}){
@@ -72,7 +74,7 @@ export function reconcilePendingRestart(p,{at,reason,strategy='paper_trade'}={})
  if(!finite(at)||!reason)throw Error('Pending restart cancellation requires timestamp and cause');
  const result=structuredClone(p);
  result.status='CANCELLED';result.closedAt=at;result.reason=reason;
- const type=['first_alert_trade','shadow_trade','runner_hold_trade'].includes(strategy)?strategy:'paper_trade';
+ const type=['first_alert_trade','shadow_trade','runner_hold_trade','first_runner_trade'].includes(strategy)?strategy:'paper_trade';
  return {position:result,changed:true,event:{
   type,mint:p.mint,at,action:'CANCEL',status:'CANCELLED',reason,
   paperOnly:true,entryFdvUsd:null,realizedProxyPnlUsd:0,remainingFraction:0,

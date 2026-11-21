@@ -60,6 +60,11 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const firstAlertOpen=firstAlertEvents.find(e=>e.action==='OPEN')||null;
  const firstAlertExits=firstAlertEvents.filter(e=>e.action==='EXIT'&&e.exit);
  const firstAlertLast=firstAlertEvents.at(-1)||null;
+ const firstRunnerEvents=unique.filter(e=>e.type==='first_runner_trade'&&e.strategy==='FIRST_RUNNER_SIGNAL');
+ const firstRunnerSignal=firstRunnerEvents.find(e=>e.action==='ALERT')||null;
+ const firstRunnerOpen=firstRunnerEvents.find(e=>e.action==='OPEN')||null;
+ const firstRunnerExits=firstRunnerEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const firstRunnerLast=firstRunnerEvents.at(-1)||null;
  const runnerHoldEvents=unique.filter(e=>e.type==='runner_hold_trade'&&e.strategy==='RUNNER_HOLD');
  const runnerHoldOpen=runnerHoldEvents.find(e=>e.action==='OPEN')||null;
  const runnerHoldExits=runnerHoldEvents.filter(e=>e.action==='EXIT'&&e.exit);
@@ -237,6 +242,30 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     entryFdvUsd:e.entryFdvUsd??null,alertFdvUsd:e.alertFdvUsd??null,
     realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
    caveat:'Independent first-alert counterfactual. Entry uses next observed trade after first watchlist alert; first sell or FDV below entry queues an exit for the next observed trade. All values are research-only, not executable quotes.'
+  },
+  firstRunnerSimulation:{
+   available:firstRunnerEvents.length>0,paperOnly:true,shadowOnly:true,
+   strategy:'FIRST_RUNNER_SIGNAL',
+   status:firstRunnerLast?.status??'NO_RECORDED_FIRST_RUNNER',
+   signalAt:firstRunnerSignal?.at??null,
+   signalObservedFdvUsd:firstRunnerSignal?.runnerSignalFdvUsd??null,
+   openedAt:firstRunnerOpen?.at??null,
+   entryObservedFdvUsd:firstRunnerOpen?.entryFdvUsd??null,
+   entryObservedSequence:firstRunnerOpen?.observedSequence??null,
+   closedAt:firstRunnerExits.findLast(e=>e.status==='CLOSED')?.at??null,
+   exits:firstRunnerExits.map(e=>({...e.exit})),
+   execution:recordedExecution(firstRunnerOpen,firstRunnerExits,firstRunnerLast),
+   realizedProxyPnlUsd:firstRunnerLast?.realizedProxyPnlUsd??null,
+   pairedWithFirstAlert:firstRunnerLast?.status==='CLOSED'&&firstAlertLast?.status==='CLOSED',
+   pairedPnlDifferenceUsd:firstRunnerLast?.status==='CLOSED'&&firstAlertLast?.status==='CLOSED'&&
+    Number.isFinite(firstRunnerLast?.realizedProxyPnlUsd)&&
+    Number.isFinite(firstAlertLast?.realizedProxyPnlUsd)?
+    firstRunnerLast.realizedProxyPnlUsd-firstAlertLast.realizedProxyPnlUsd:null,
+   events:firstRunnerEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    reason:e.reason??e.exit?.reason??null,
+    entryFdvUsd:e.entryFdvUsd??null,runnerSignalAt:e.runnerSignalAt??null,
+    realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
+   caveat:'First confirmed POTENTIAL_RUNNER transition only, followed by a distinct observed trade for simulated entry. Uses First Alert first-sell / below-entry exits to isolate entry timing. No backfilled or executable prices.'
   },
   runnerHoldSimulation:{
    available:runnerHoldEvents.length>0,paperOnly:true,shadowOnly:true,
