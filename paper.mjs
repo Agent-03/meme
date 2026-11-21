@@ -63,6 +63,7 @@ export function paperEntryFailures(x,r=DEFAULT_PAPER_RULES){
 export function fastVolumeFailures(x,r=DEFAULT_PAPER_RULES){
  const m=x.intelligence?.metrics||{},reasons=[];
  if(!r.fastVolumeEnabled)return ['FAST_VOLUME_DISABLED'];
+ if(x.tradeSide!=='buy')reasons.push('FAST_REQUIRES_NEW_BUY_TRADE');
  if(x.tracking!==true||m.coverageConfirmed!==true)reasons.push('FAST_STREAM_UNVERIFIED');
  if(['EXIT_WARNING','MOMENTUM_WEAKENING','DATA_GAP','DATA_STALE','NOT_MONITORED'].includes(x.intelligence?.state))
   reasons.push('FAST_ADVERSE_SIGNAL');
