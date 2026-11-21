@@ -20,7 +20,7 @@ class MockProviderSocket{
   if(msg.method==='subscribeNewToken'&&!this.created){
    this.created=true;
    setTimeout(()=>this.message({txType:'create',mint:MINT,name:'Test Momentum',
-    symbol:'TSTM',marketCapSol:62,solAmount:.2,
+    symbol:'TSTM',marketCapSol:process.env.TEST_MOCK_FOCUSED==='1'?40:62,solAmount:.2,
     traderPublicKey:'Developer',signature:'LaunchSignature'}),35);
   }
   if(msg.method==='subscribeTokenTrade'&&msg.keys?.includes(MINT)&&!this.streaming){
@@ -32,12 +32,14 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=[62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5,60,59];
+  const caps=process.env.TEST_MOCK_FOCUSED==='1'?
+   [40,40.5,41,41.5,42,43,44,45,46,48,50,52,50,47,43]:
+   [62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5,60,59];
   const wallets=['WalletA','WalletB','WalletC','WalletD','WalletA','WalletB',
    'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB','WalletA','WalletC'];
   caps.forEach((cap,i)=>{
    setTimeout(()=>{
-    const e={mint:MINT,txType:'buy',traderPublicKey:wallets[i],
+    const e={mint:MINT,txType:process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',traderPublicKey:wallets[i],
       solAmount:1.15,tokenAmount:1000000-i*1000,
       marketCapSol:cap,signature:'TestSignature'+i,
       quoteMint:'So11111111111111111111111111111111111111112',
