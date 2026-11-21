@@ -1138,7 +1138,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
 function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
- if(!prior&&!newAlert&&!isNewTrade)return false;
+ if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
  const current={
@@ -1200,7 +1200,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,tradeSol=null){
  if(!v21Rules.enabled)return false;
  const prior=v21Positions.get(t.mint)||null;
- if(!prior&&!newAlert)return false;
+ if(!prior&&!newAlert&&!isNewTrade)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
  const x={mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
@@ -1209,16 +1209,39 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
   entryDismissed:!!t.entryDismissed,quoteAt:solUsdTime,
   executionEvidence:isNewTrade?executionEvidence:null,
   metrics:t.intelligence?.metrics??null,
-  spikePct3s:observedSpikePct3s(t,now,cap)};
+  spikePct3s:observedSpikePct3s(t,now,cap),
+  stage:t.stage,launchAt:t.launched,firstConfirmedAt:t.firstConfirmedAt,
+  coverageGaps:t.coverageGaps,creatorSellCount:t.decision?.creator?.sells??null
+ };
+ // A 3K-6K candidate must be identified from THIS genuine observed trade,
+ // before the first normal $6K-$10K First Alert even exists. We do not
+ // change the normal First Alert or Selective 2.0 signal conditions.
+ const earlyScout=!prior&&!newAlert&&isNewTrade&&!t.firstSignal?
+  assessV21EarlyScout(x,v21Rules):null;
+ const earlySignal=earlyScout?.eligible===true;
+ if(!prior&&!newAlert&&!earlySignal)return false;
+ const signal=newAlert?t.firstSignal:earlySignal?{
+  at:now,capUsd:fdvUsd,setupType:'EARLY_FLOW_SCOUT',
+  alertSource:'INDEPENDENT_V21_EARLY_SCOUT',
+  evidence:earlyScout.evidence,qualityScore:earlyScout.score,
+  observedSequence:x.seq
+ }:null;
  const before=v21PaperAccount(v21Positions,v21AccountRules);
  const {position,events,changed}=advanceSelectiveV21Ledger(v21Positions,x,v21Rules,
-  {newAlert,firstSignal:newAlert?t.firstSignal:null,canFund:before.canEnter});
+  {newAlert:(!prior&&(newAlert||earlySignal)),firstSignal:signal,
+   baselineAlert:!!prior&&newAlert,baselineSignal:newAlert?t.firstSignal:null,
+   canFund:before.canEnter});
  if(!position)return false;
  if(changed){
   t.selectiveV21Status=position.status;
   if(!events.length)queueV21Save();
  }
  if(events.length){
+  if(earlySignal)record({type:'selective_v21_early_scouter',mint:t.mint,at:now,
+   action:'EARLY_CANDIDATE_ONLY',firstObservedFdvUsd:fdvUsd,
+   observedSequence:x.seq,evidence:earlyScout.evidence,
+   score:earlyScout.score,paperOnly:true,
+   note:'First early scout observation is not a paper purchase; future BUY confirmations required'});
   for(const e of events)record(e);
   saveV21Positions();emit();
  }
@@ -1958,7 +1981,16 @@ function state(){
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
     minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
-    continuation:{enabled:v21Rules.continuationEnabled,
+    early:{enabled:v21Rules.earlyEnabled,
+     entryRangeUsd:[v21Rules.earlyMinFdvUsd,v21Rules.earlyMaxFdvUsd],
+     minBuySol3s:v21Rules.earlyMinBuySol3s,
+     minNetSol3s:v21Rules.earlyMinNetSol3s,
+     minBuys3s:v21Rules.earlyMinBuys3s,
+     minBuyers3s:v21Rules.earlyMinBuyers3s,
+     maxSellBuyRatio:v21Rules.earlyMaxSellBuyRatio,
+     confirmSpacingMs:v21Rules.earlyConfirmSpacingMs,
+     maxWatchMs:v21Rules.earlyMaxWaitMs},
+    continuation:{enabled:v21Rules.continuationEnabled,retired:true,
      entryRangeUsd:[v21Rules.continuationMinFdvUsd,v21Rules.continuationMaxFdvUsd],
      minBuySol3s:v21Rules.continuationMinBuySol3s,
      minNetSol3s:v21Rules.continuationMinNetBuySol3s,
