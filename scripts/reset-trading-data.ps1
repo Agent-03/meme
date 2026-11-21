@@ -24,7 +24,7 @@ if (Test-Path -LiteralPath $envFile) {
     foreach ($line in [IO.File]::ReadAllLines($envFile)) {
         if ($line -match '^\s*PORT\s*=\s*(\d+)\s*$') { $port = [int]$Matches[1] }
         if ($line -match '^\s*JOURNAL_DIR\s*=\s*(.+?)\s*$') {
-            $configured = $Matches[1].Trim("'",'"')
+            $configured = $Matches[1].Trim().Trim([char[]]@([char]39,[char]34))
             $defaultPaths = @(".data/journal", ".data\journal", "./.data/journal", ".\.data\journal")
             if ($configured -notin $defaultPaths) {
                 throw "Custom JOURNAL_DIR '$configured' detected. This script only resets the default .data journal; refusing to leave trading data silently uncleared."
