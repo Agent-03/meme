@@ -9,6 +9,7 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {buildStrategyLab} from './strategy-lab.mjs';
+import {listTradeHistory,tradeHistoryCsv} from './trade-history.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
@@ -1632,6 +1633,26 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
+ if(req.method==='GET'&&u.pathname==='/api/trades'){
+  const maps={primary:paperPositions,shadow:shadowPositions,
+   firstAlert:firstAlertPositions,runnerHold:runnerHoldPositions,
+   firstRunner:firstRunnerPositions,earlyCap:earlyCapPositions};
+  const query=Object.fromEntries(u.searchParams);
+  try{
+   if(query.format==='csv'){
+    const csv=tradeHistoryCsv(maps,{query,tokens:items});
+    const name='meme-radar-'+(query.strategy||'all')+'-trades.csv';
+    res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+     'Content-Disposition':'attachment; filename="'+name+'"',
+     'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+    return res.end(csv);
+   }
+   return reply(res,200,listTradeHistory(maps,{query,tokens:items}));
+  }catch(error){
+   if(error instanceof RangeError)return reply(res,400,{error:error.message});
+   return reply(res,500,{error:'Trade history unavailable'});
+  }
+ }
  if(req.method==='GET'&&u.pathname==='/api/replay'){
   const mint=u.searchParams.get('mint');
   if(!isValidMint(mint))return reply(res,400,{error:'Valid Solana mint required'});
