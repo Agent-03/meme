@@ -1,4 +1,4 @@
-# MEME RADAR · Autonomous Token Intelligence — Update A
+# MEME RADAR · Autonomous Token Intelligence — Update B
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
@@ -17,6 +17,47 @@ npm.cmd start
 
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
+
+## Update B — permanent observed-event recording and deterministic replay
+
+An **append-only event journal** records launches and trades actually received by the local MEME RADAR collector, including transaction signatures, trader wallets, buy/sell SOL amounts, token quantities, SOL-denominated FDV and the contemporaneous SOL/USD spot quote. The journal stores a *local receipt timestamp*, optional on-chain slot and transaction ordering **only when supplied**, and the provider/source context. PumpDev's standard trade example does not guarantee slots: missing values stay null instead of being fabricated.
+
+The recorder also saves metadata updates, subscription requests/confirmations, timeouts, coverage interruptions, selection-stage changes, first Entry signals and dismissals. Every newly promoted Entry records its original setup type, estimated FDV, time, buyer breadth and SOL buy pressure. Later **1-, 5-, and 10-minute outcome checkpoints** record whether a fresh price observation exists. A missing checkpoint price is not filled from an old valuation.
+
+### Durable local storage
+
+Daily JSON-lines files live at \`.data/journal/YYYY-MM-DD.ndjson\`. Each record contains a format version, process run ID and unique sequence number. Data is appended, **not overwritten**, and regularly flushed (default ~125ms). Ctrl+C and SIGTERM await the last flush. Replay deduplicates partially retried records. Recording errors, disk backpressure and dropped observations are exposed in \`GET /api/health\`, \`GET /api/state\`, and the red **REC DEGRADED** UI warning.
+
+The files are **not automatically deleted** and can grow with trading volume: monitor available disk space, back them up, and secure access to your computer. The \`.data/\` folder is ignored by Git. API credentials and authenticated WebSocket envelopes are **not recorded**.
+
+**Recording starts when you install Update B; old observations are not recreated.**
+
+### Replay an observed token
+
+Windows PowerShell inside the \`meme\` project folder:
+
+~~~powershell
+npm.cmd run replay -- <SOLANA_MINT>
+npm.cmd run replay -- <SOLANA_MINT> --out .data/replays/token.json
+~~~
+
+Or select a token in the inspector and click **REPLAY OBSERVED HISTORY** to view \`GET /api/replay?mint=<SOLANA_MINT>\` in the browser.
+
+Replays are rebuilt from the append-only journal, not the rolling five-minute memory buffer. They include the original launch and first Entry alert, distinct wallet activity, transaction signatures, per-side SOL volumes, optional slots/indexes, observed **5-second FDV OHLCV bars**, subscription coverage gaps and observed subsequent valuation extremes. Outcomes are separated into **1-minute, 5-minute and 10-minute** windows, with explicit statuses \`WINDOW_NOT_ELAPSED\`, \`NO_OBSERVED_VALUATION\` or \`OBSERVED_PARTIAL\`.
+
+**Data-quality limitations:** A reconstructed candle or high is *only what this process observed while subscribed*. It is not a complete on-chain price series, a guaranteed market high, or an executable profit calculation. A prompt stream confirmation can still miss launch-slot sniper buys. Slippage, fee estimates, wallet funding links and historical transaction backfill remain future work.
+
+### Configuration
+
+~~~env
+JOURNAL_DIR=.data/journal
+JOURNAL_FLUSH_MS=125
+JOURNAL_RECORD_DEMO=0
+~~~
+
+Live mode journals by default without extra settings. Demo mode normally does not persist synthetic trades. For a controlled synthetic replay test, enable \`JOURNAL_RECORD_DEMO=1\` and use a **separate JOURNAL_DIR** to keep fake observations out of real research history.
+
+The test suite (\`npm.cmd test\`) includes journal persistence, replay validation and a demo-server-to-disk integration test.
 
 ## Update A — diversified entry screening and protected discovery
 
