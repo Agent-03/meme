@@ -944,6 +944,22 @@ if(!demo){
  }
  if(canceled)savePaperPositions();
 }
+// Interrupted first-alert pending entries cannot be reinterpreted as fresh.
+if(!demo){
+ let cancelled=0;
+ for(const p of firstAlertPositions.values()){
+  if(p.status!=='PENDING_ENTRY')continue;
+  p.status='CANCELLED';p.closedAt=Date.now();
+  p.reason='COLLECTOR_RESTART_INTERRUPTED_FIRST_ALERT_ENTRY';
+  const t=items.get(p.mint);if(t)t.firstAlertStatus='CANCELLED';
+  record({type:'first_alert_trade',strategy:'FIRST_ALERT_ANY_SELL',
+   mint:p.mint,at:p.closedAt,paperOnly:true,shadowOnly:true,
+   action:'CANCEL',status:p.status,reason:p.reason,
+   alertAt:p.alertAt,entryFdvUsd:null,realizedProxyPnlUsd:0});
+  cancelled++;
+ }
+ if(cancelled)saveFirstAlertPositions();
+}
 // Entries are durable even if the recent-trade snapshot is missing or incomplete.
 if(!demo){
  for(const [mint,pin] of pinnedEntries){
@@ -978,6 +994,29 @@ if(!demo){
   t.paperStatus='OPEN';t.paperSeq=Math.max(t.paperSeq||0,
    p.entrySequence||0,p.lastExitSequence||0);
   t.decisionReason='Paper position restored from ledger; waiting for fresh live coverage';
+  pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
+   name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
+  items.set(p.mint,t);enqueueMetadata(t);recovered++;
+ }
+ if(recovered){saveEntries();saveSnapshot()}
+}
+// An observed OPEN first-alert position retains a subscription after restart.
+// Recover only the recorded watchlist signal, not an imagined earlier trade.
+if(!demo){
+ let recovered=0;
+ for(const p of firstAlertPositions.values()){
+  if(p.status!=='OPEN'||items.has(p.mint)||dismissedEntries.has(p.mint)||
+   !isValidMint(p.mint))continue;
+  const t=normalizeMetadataToken({mint:p.mint,name:'Recovered first alert',
+   symbol:'ALERT',marketCapSol:null});
+  t.launched=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
+  t.entryPinnedAt=Number.isFinite(p.alertAt)?p.alertAt:Date.now();
+  t.firstSignal={at:t.entryPinnedAt,setupType:p.setupType||'RECOVERED_FIRST_ALERT',
+   capUsd:p.alertFdvUsd??null};
+  t.stage='ENTRY_WATCH';t.firstAlertStatus='OPEN';
+  t.paperSeq=Math.max(t.paperSeq||0,p.alertSequence||0,p.entrySequence||0,
+   p.pendingExit?.triggerSequence||0);
+  t.decisionReason='First Alert position recovered; waiting for live exit observations';
   pinnedEntries.set(p.mint,{mint:p.mint,pinnedAt:t.entryPinnedAt,
    name:t.name,symbol:t.symbol,firstSignal:t.firstSignal});
   items.set(p.mint,t);enqueueMetadata(t);recovered++;
