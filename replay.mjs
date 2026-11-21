@@ -53,6 +53,11 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const timeouts=unique.filter(e=>e.type==='subscription_timeout');
  const changes=unique.filter(e=>e.type==='stage_transition');
  const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
+ const paperEvents=unique.filter(e=>e.type==='paper_trade'&&e.paperOnly===true);
+ const paperSignal=paperEvents.find(e=>e.action==='SIGNAL')||null;
+ const paperOpen=paperEvents.find(e=>e.action==='OPEN')||null;
+ const paperExits=paperEvents.filter(e=>e.action==='EXIT'&&e.exit);
+ const paperLast=paperEvents.at(-1)||null;
  const researchSignals=unique.filter(e=>e.type==='research_signal');
  const firstSignalOf=state=>researchSignals.find(e=>e.signal===state)||null;
  const signalSummaries={};
@@ -150,6 +155,22 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    observedChangePct:capFirst&&capLast!==null?100*(capLast/capFirst-1):null},
   outcomes,changes:changes.map(e=>({at:e.at,from:e.from,to:e.to,reason:e.reason})),
   latestMetadata:metadata.at(-1)?.metadata||null,
+  paperSimulation:{
+   available:paperEvents.length>0,paperOnly:true,
+   status:paperLast?.status??'NO_RECORDED_PAPER_ACTION',
+   signalAt:paperSignal?.at??null,
+   signalObservedFdvUsd:paperSignal?.signalFdvUsd??null,
+   openedAt:paperOpen?.at??null,entryObservedFdvUsd:paperOpen?.entryFdvUsd??null,
+   closedAt:paperLast?.status==='CLOSED'?paperLast.at:null,
+   exits:paperExits.map(e=>({...e.exit})),
+   realizedProxyPnlUsd:paperLast?.realizedProxyPnlUsd??null,
+   events:paperEvents.map(e=>({at:e.at,action:e.action,status:e.status,
+    entryFdvUsd:e.entryFdvUsd??null,lastObservedFdvUsd:e.lastObservedFdvUsd??null,
+    realizedProxyPnlUsd:e.realizedProxyPnlUsd??null,
+    reason:e.reason??e.exit?.reason??null,
+    remainingFraction:e.remainingFraction??null})),
+   caveat:'Only PAPER simulated proxy transactions. FDV is not an executable token price; no actual trades or verified fills occurred.'
+  },
   signalHistory:{
    firstPotentialRunnerAt:firstSignalOf('POTENTIAL_RUNNER')?.at??null,
    firstExitZoneAt:firstSignalOf('EXIT_ZONE_WATCH')?.at??null,
