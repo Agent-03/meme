@@ -68,7 +68,7 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
     observedSequence:x.seq,waitedMs:p.entryLagMs,
     tradeSide:x.tradeSide??null,
     assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide,
-    entryExecution:p.entryExecution}));
+    entryExecution:p.entryExecution,stakeUsd:p.stakeUsd}));
    // If the first post-alert trade is itself a SELL, we can only learn that
    // after our proxy entry observation. React immediately, but do not fill on
    // that same trade. The following trade is the earliest possible exit proxy.
