@@ -673,12 +673,13 @@ function normalizeMetadataToken(x){
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
   shadowStatus:shadowPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
+  selectiveFirstAlertStatus:selectivePositions.get(x.mint)?.status||null,
   runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   firstRunnerStatus:firstRunnerPositions.get(x.mint)?.status||null,
   earlyCapStatus:earlyCapPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
-   firstAlertPositions.get(x.mint),paperPositions.get(x.mint),
+   firstAlertPositions.get(x.mint),selectivePositions.get(x.mint),paperPositions.get(x.mint),
    shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint),
    firstRunnerPositions.get(x.mint),earlyCapPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
@@ -723,7 +724,8 @@ function saveSnapshot(){
   const all=[...items.values()];
   const essential=all.filter(t=>isPinned(t)||t.shadowStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN'||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.selectiveFirstAlertStatus)||t.runnerHoldStatus==='OPEN'||
    ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
    ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
@@ -789,7 +791,7 @@ function restoreSnapshot(){
    t.paperDiagnostic=saved.paperDiagnostic&&typeof saved.paperDiagnostic==='object'?
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
-    positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
+    positionSequenceFloor(firstAlertPositions.get(t.mint),selectivePositions.get(t.mint),paperPositions.get(t.mint),
      shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint),
      firstRunnerPositions.get(t.mint),earlyCapPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
@@ -799,6 +801,7 @@ function restoreSnapshot(){
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
    t.shadowStatus=shadowPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
+  t.selectiveFirstAlertStatus=selectivePositions.get(t.mint)?.status||null;
    t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.firstRunnerStatus=firstRunnerPositions.get(t.mint)?.status||null;
    t.earlyCapStatus=earlyCapPositions.get(t.mint)?.status||null;
@@ -830,6 +833,7 @@ function create(event){
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstAlertStatus)&&
+  !['PENDING_ENTRY','OPEN'].includes(candidate.selectiveFirstAlertStatus)&&
   candidate.runnerHoldStatus!=='OPEN'&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.earlyCapStatus)&&
   (focusEnabled||(!['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus)&&
@@ -1507,11 +1511,12 @@ if(!demo){
   t.paperStatus=paperPositions.get(mint)?.status??null;
   t.shadowStatus=shadowPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
+   t.selectiveFirstAlertStatus=selectivePositions.get(mint)?.status??null;
   t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.firstRunnerStatus=firstRunnerPositions.get(mint)?.status??null;
   t.earlyCapStatus=earlyCapPositions.get(mint)?.status??null;
   t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
-   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),runnerHoldPositions.get(mint),firstRunnerPositions.get(mint),earlyCapPositions.get(mint)));
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),selectivePositions.get(mint),runnerHoldPositions.get(mint),firstRunnerPositions.get(mint),earlyCapPositions.get(mint)));
   const firstRunnerOnly=(firstRunnerPositions.get(mint)?.status==='OPEN'||earlyCapPositions.get(mint)?.status==='OPEN')&&
    !pinnedEntries.has(mint)&&!['OPEN','PENDING_ENTRY'].includes(paperPositions.get(mint)?.status)&&
    !['OPEN','PENDING_ENTRY'].includes(firstAlertPositions.get(mint)?.status)&&
