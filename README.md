@@ -1,4 +1,4 @@
-# MEME RADAR · Fast Entry / Exit Intelligence — Update C
+# MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
@@ -17,6 +17,45 @@ npm.cmd start
 
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
+
+## Automatic zero-execution paper trading — fast launch strategy
+
+The scanner can now **automatically simulate an entry on the first qualified early-volume signal**. It never interacts with a wallet, signs a blockchain transaction, or sends a buy/sell order. A launch event alone never opens a position: the engine requires a confirmed, current trade subscription; a fresh SOL/USD quote; a valid estimated FDV in the configured entry range; 3-second buying SOL volume of at least 0.6 SOL; at least three distinct buying wallets; positive net SOL buying; at least 1 SOL purchased in the last five seconds; and no excessive single-wallet buy concentration. These are unvalidated paper-research heuristics, not proof that buyers are independent or that a token is safe.
+
+**To avoid look-ahead bias, the detecting transaction does not fill the paper trade.** The scanner first writes \`SIGNAL / PENDING_ENTRY\`, then checks the *next separately observed trade*. It opens the simulated position only if the new quote still passes the entry rules (default $6K–$8.5K estimated FDV) within 3.5 seconds. Otherwise it cancels. Each mint receives at most one paper-entry attempt unless a future feature explicitly enables a retry.
+
+The default trade is a **$100 simulated stake** (not real dollars invested):
+
+- At **$10K FDV**, the paper model takes 70% of the original position off.
+- At **$15K FDV**, it closes the remaining 30%, if not already exited.
+- If observed FDV **returns to entry after moving at least 1% in favor**, it exits any remainder at the *next observed value*. If it falls more than 0.5% below entry without first rising, it triggers the protective exit at the next observed value instead.
+- A strong **EXIT_WARNING** can close the entire paper position early, and **VOLUME DOWN** after first profit can close the remainder. After a 60-second holding period, the position closes on the next received price observation, not on a made-up candle.
+- If the stream disconnects or stops reporting trades, **no theoretical stop-loss or profit fill is invented**. A pending order can cancel, while an open paper position remains unpriced until the next trade. Dismissing a token with an open paper position marks it **UNRESOLVED**, not a profitable exit.
+
+On a first **OPEN**, the qualifying token automatically joins **Entries**, stays pinned even after the paper trade closes, and is only removed on manual dismissal. Open paper positions get subscription priority over inactive pins; if provider capacity still prevents monitoring, the API displays an explicit **unmonitored open-paper** warning.
+
+The simulator uses the **ratio of observed estimated FDVs** to calculate a *proxy* paper P&L with assumed 1% adverse slippage and 0.3% fees per side. That is **not a modeled real fill**, because no token-level depth, spread, pool state, token quantity or price-impact validation is available. The displayed proxy profit/loss is **not realized or executable profit**, even when labeled CLOSED. This is particularly important for thinly traded or bundled Pump.fun launches.
+
+Paper actions are journaled as \`paper_trade\` events, and \`npm.cmd run replay -- YOUR_TOKEN_MINT\` includes a \`paperSimulation\` section listing the original signal, next observed entry, take-profit portions, return-to-entry stop, estimated fees/slippage and net proxy P&L. The durable local ledger \`.data/paper-positions.json\` preserves all attempts and closed results across restarts. The terminal shows paper open/closed counts and proxy totals, plus each token's complete paper state and alert history.
+
+Optional \`.env\` settings (defaults shown):
+
+~~~env
+PAPER_TRADING_ENABLED=1
+PAPER_STAKE_USD=100
+PAPER_ENTRY_MIN_USD=6000
+PAPER_ENTRY_MAX_USD=8500
+PAPER_FIRST_TARGET_USD=10000
+PAPER_FINAL_TARGET_USD=15000
+PAPER_FIRST_TAKE_FRACTION=0.70
+PAPER_ENTRY_SLIPPAGE_BPS=100
+PAPER_EXIT_SLIPPAGE_BPS=100
+PAPER_FEE_BPS=30
+PAPER_MAX_HOLD_MS=60000
+MAX_OPEN_PAPER_POSITIONS=20
+~~~
+
+Changing a default on \`.env.example\` does not modify an existing local \`.env\`. Previously opened paper positions retain their original rule snapshot and do not silently change target thresholds after a restart. No real-trading execution is implemented or authorized in this project.
 
 ## Update C — fast continuous-volume Entry and Exit Intelligence
 
