@@ -1,0 +1,147 @@
+// Offline replay from the actual append-only observation stream (no inferred trades).
+import {createReadStream} from 'node:fs';
+import {readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
+import {isValidMint} from './journal.mjs';
+
+const number=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
+const val=(cap,usd)=>number(cap)!==null&&number(usd)!==null&&usd>0?cap*usd:null;
+const HORIZONS=[60000,300000,600000];
+const TARGETS={'1m':HORIZONS[0],'5m':HORIZONS[1],'10m':HORIZONS[2]};
+const cleanEvent=e=>e&&e.schema===1&&typeof e.type==='string'&&typeof e.mint==='string'&&
+ typeof e.at==='number'&&Number.isFinite(e.at);
+export async function* streamJournal({directory='.data/journal',mint=null,fromAt=null,toAt=null}={}){
+ if(mint!==null&&!isValidMint(mint))throw Error('Use a valid Solana mint');
+ const names=(await readdir(directory).catch(e=>{
+  if(e.code==='ENOENT')return [];
+  throw e;
+ })).filter(x=>/^\d{4}-\d{2}-\d{2}\.ndjson$/.test(x)).sort();
+ const seen=new Set();
+ for(const name of names){
+  const read=createInterface({input:createReadStream(join(directory,name),{encoding:'utf8'}),crlfDelay:Infinity});
+  try{
+   for await(const line of read){
+    if(!line)continue;
+    let record;try{record=JSON.parse(line)}catch{continue}
+    if(!cleanEvent(record)||(mint&&record.mint!==mint))continue;
+    if(fromAt!==null&&record.at<fromAt||toAt!==null&&record.at>toAt)continue;
+    const key=record.runId&&Number.isSafeInteger(record.seq)?record.runId+':'+record.seq:null;
+    if(key&&seen.has(key))continue;
+    if(key)seen.add(key);
+    yield record;
+   }
+  }finally{read.close()}
+ }
+}
+export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,maxCandles=20000}={}){
+ const ordered=[...events].filter(cleanEvent).filter(e=>!mint||e.mint===mint)
+  .sort((a,b)=>a.at-b.at||(a.seq??0)-(b.seq??0));
+ const seen=new Set();
+ const unique=ordered.filter(e=>{
+  const key=e.runId&&Number.isSafeInteger(e.seq)?e.runId+':'+e.seq:null;
+  if(key&&seen.has(key))return false;
+  if(key)seen.add(key);return true;
+ });
+ const first=unique.find(e=>e.type==='launch')||null;
+ const pinned=unique.find(e=>e.type==='entry_signal')||null;
+ const dismiss=unique.find(e=>e.type==='entry_dismiss')||null;
+ const tradeEvents=unique.filter(e=>e.type==='trade');
+ const gaps=unique.filter(e=>e.type==='coverage_gap'||e.type==='stream_disconnected');
+ const confirmations=unique.filter(e=>e.type==='subscription_confirmed');
+ const requests=unique.filter(e=>e.type==='subscription_requested');
+ const timeouts=unique.filter(e=>e.type==='subscription_timeout');
+ const changes=unique.filter(e=>e.type==='stage_transition');
+ const metadata=unique.filter(e=>e.type==='metadata_resolved');
+ const walletSet=new Set(),walletSells=new Set(),signatures=new Set();
+ let buy=0,sell=0,buySol=0,sellSol=0,known=0,missing=0,capMissing=0,slotMissing=0;
+ let capFirst=null,capLast=null,high=null,low=null,peakAt=null,lowAt=null;
+ const candleMap=new Map();
+ for(const t of tradeEvents){
+  if(t.side!=='buy'&&t.side!=='sell')continue;
+  if(t.side==='buy'){buy++;if(t.wallet)walletSet.add(t.wallet)}
+  else{sell++;if(t.wallet)walletSells.add(t.wallet)}
+  if(number(t.sol)!==null){known++;if(t.side==='buy')buySol+=t.sol;else sellSol+=t.sol}else missing++;
+  if(number(t.slot)===null)slotMissing++;
+  if(t.signature)signatures.add(t.signature);
+  const fdv=val(t.capSol,t.solUsd);
+  if(fdv===null)capMissing++;
+  else{
+   if(capFirst===null)capFirst=fdv;capLast=fdv;
+   if(high===null||fdv>high){high=fdv;peakAt=t.at}
+   if(low===null||fdv<low){low=fdv;lowAt=t.at}
+  }
+  const start=Math.floor(t.at/candleMs)*candleMs;
+  let bar=candleMap.get(start);
+  if(!bar){
+   bar={at:start,openUsd:null,highUsd:null,lowUsd:null,closeUsd:null,
+    buys:0,sells:0,buySol:0,sellSol:0,unknownVolume:0};
+   candleMap.set(start,bar);
+  }
+  if(t.side==='buy')bar.buys++;else bar.sells++;
+  if(number(t.sol)!==null){if(t.side==='buy')bar.buySol+=t.sol;else bar.sellSol+=t.sol}
+  else bar.unknownVolume++;
+  if(fdv!==null){
+   if(bar.openUsd===null)bar.openUsd=fdv;
+   bar.closeUsd=fdv;
+   bar.highUsd=bar.highUsd===null?fdv:Math.max(bar.highUsd,fdv);
+   bar.lowUsd=bar.lowUsd===null?fdv:Math.min(bar.lowUsd,fdv);
+  }
+ }
+ const signal=pinned?.signal||null,entryAt=pinned?.at??null,entryFdv=number(signal?.capUsd);
+ const outcomes={};
+ for(const [name,ms] of Object.entries(TARGETS)){
+  if(entryAt===null){
+   outcomes[name]={status:'NO_RECORDED_ENTRY',peakObservedUsd:null,observedTrades:0};continue;
+  }
+  const until=entryAt+ms;
+  const sample=tradeEvents.filter(t=>t.at>entryAt&&t.at<=until&&val(t.capSol,t.solUsd)!==null);
+  const values=sample.map(t=>val(t.capSol,t.solUsd));
+  const status=asOf<until?'WINDOW_NOT_ELAPSED':
+   !values.length?'NO_OBSERVED_VALUATION':'OBSERVED_PARTIAL';
+  const peak=values.length?Math.max(...values):null;
+  const trough=values.length?Math.min(...values):null;
+  outcomes[name]={status,windowEndAt:until,observedTrades:sample.length,
+   peakObservedUsd:peak,lowObservedUsd:trough,
+   lastObservedUsd:values.length?values.at(-1):null,
+   peakVsFirstSignalPct:entryFdv&&peak!==null?100*(peak/entryFdv-1):null,
+   gapsObserved:gaps.filter(e=>e.at>entryAt&&e.at<=until).length,
+   caveat:'Only valuations received while subscribed; not a complete historical market high or executable return'};
+ }
+ const candles=[...candleMap.values()].sort((a,b)=>a.at-b.at);
+ const chosen=candles.length>maxCandles?candles.slice(-maxCandles):candles;
+ return {
+  version:1,mint:mint||first?.mint||pinned?.mint||tradeEvents[0]?.mint||null,
+  launch:first?{at:first.at,name:first.name,symbol:first.symbol,creator:first.creator,
+   signature:first.signature,slot:first.slot,initialCapSol:first.capSol}:null,
+  firstSignal:signal?{...signal,at:entryAt}:null,
+  dismissed:!!dismiss,
+  coverage:{subscriptionRequests:requests.length,confirmations:confirmations.length,
+   recordedGaps:gaps.length,subscriptionTimeouts:timeouts.length,
+   firstConfirmationAt:confirmations[0]?.at??null,
+   firstTradeAt:tradeEvents[0]?.at??null,
+   firstFiveSecondsMissed:first&&confirmations.length?confirmations[0].at-first.at>5000:null,
+   providerSlotAvailableOnTrades:tradeEvents.length-slotMissing,
+   slotMissingOnTrades:slotMissing,
+   caveat:'No backfill; received timestamps are local. A recorded gap is not the only way events may be missing'},
+  observations:{events:unique.length,trades:tradeEvents.length,buys:buy,sells:sell,
+   distinctBuyingWallets:walletSet.size,distinctSellingWallets:walletSells.size,
+   signatures:signatures.size,knownSolTrades:known,unknownSolTrades:missing,
+   buySol:known?buySol:null,sellSol:known?sellSol:null,unknownFdvTrades:capMissing},
+  valuation:{firstObservedUsd:capFirst,lastObservedUsd:capLast,
+   peakObservedUsd:high,peakAt,lowObservedUsd:low,lowAt,
+   observedChangePct:capFirst&&capLast!==null?100*(capLast/capFirst-1):null},
+  outcomes,changes:changes.map(e=>({at:e.at,from:e.from,to:e.to,reason:e.reason})),
+  latestMetadata:metadata.at(-1)?.metadata||null,
+  candles:{intervalMs:candleMs,rows:chosen,totalBars:candles.length,truncated:candles.length>maxCandles},
+  integrity:{journalEvents:unique.length,
+   duplicateRecordsIgnored:ordered.length-unique.length,
+   observationsComplete:false,
+   note:'Only recorded events from active subscriptions. No claim about missed trades, full-chain history, actual profit or sniper ownership'}
+ };
+}
+export async function replayMint(mint,{directory='.data/journal',asOf=Date.now(),maxCandles=20000}={}){
+ const events=[];
+ for await(const e of streamJournal({directory,mint}))events.push(e);
+ return replayRecords(events,{mint,asOf,maxCandles});
+}
