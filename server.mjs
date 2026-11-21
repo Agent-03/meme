@@ -1726,6 +1726,7 @@ function state(){
  const uncoveredShadow=[...items.values()].filter(t=>t.shadowStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
  const uncoveredSelective=[...items.values()].filter(t=>t.selectiveFirstAlertStatus==='OPEN'&&!t.tracking);
+ const uncoveredV21=[...items.values()].filter(t=>t.selectiveV21Status==='OPEN'&&!t.tracking);
  const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstRunner=[...items.values()].filter(t=>t.firstRunnerStatus==='OPEN'&&!t.tracking);
  const uncoveredEarlyCap=[...items.values()].filter(t=>t.earlyCapStatus==='OPEN'&&!t.tracking);
@@ -1749,6 +1750,7 @@ function state(){
   unmonitoredOpenShadow:focusEnabled?0:uncoveredShadow.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   unmonitoredOpenSelective:uncoveredSelective.length,
+  unmonitoredOpenSelectiveV21:uncoveredV21.length,
   unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   unmonitoredOpenFirstRunner:focusEnabled?0:uncoveredFirstRunner.length,
   unmonitoredOpenEarlyCap:uncoveredEarlyCap.length,
@@ -1762,6 +1764,8 @@ function state(){
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
   uncoveredSelective.length?uncoveredSelective.length+
     ' OPEN selective positions lack trade observations; protective exits cannot be guaranteed.':null,
+  uncoveredV21.length?uncoveredV21.length+
+    ' OPEN 2.1 paper positions lack coverage; no executable exit guaranteed.':null,
    pinnedWaiting.length?pinnedWaiting.length+
     ' pinned Entries are awaiting provider capacity.':null,
    plan.protectedWaiting.length?plan.protectedWaiting.length+
@@ -1770,20 +1774,7 @@ function state(){
     ' new launches cannot receive initial trade samples because subscription slots are occupied.':null
   ].filter(Boolean).join(' · ')||null
  };
- // Observation-only 3-minute opportunity cluster, never an entry gate.
- // Recent cached mints and observed peaks are not a market-wide census.
- const pulseTokens=[...items.values()].filter(t=>now-t.launched>=0&&now-t.launched<=180000);
- const pulseCovered=pulseTokens.filter(t=>(t.totals?.count??0)>0);
- const pulseRunners=Number.isFinite(solUsd)?pulseCovered.filter(t=>
-  Number.isFinite(t.initialCapSol)&&Number.isFinite(t.peakCapSol)&&
-  t.initialCapSol*solUsd<10000&&t.peakCapSol*solUsd>=10000).length:0;
- const marketPulse={
-  windowMs:180000,observedLaunches:pulseTokens.length,
-  observedWithTrades:pulseCovered.length,indicativeTenKCrossers:pulseRunners,
-  status:health.status!=='HEALTHY'?'COVERAGE_UNRELIABLE':
-   pulseRunners>=3?'OBSERVED_RUNNER_CLUSTER':'NO_CONFIRMED_CLUSTER',
-  entryGate:false,conclusion:'Descriptive recent-cache counts only; gaps, quote shifts and missed tokens make market-cycle inference unreliable.'
- };
+ const marketPulse=observedMarketPulse(items.values(),now,health.status);
  const recent=[...items.values()].reverse();
  // Always include provider-active/requested tokens even if >160 newer launches arrive.
  // The subscription lane must not drop a live monitor simply due to UI snapshot limits.
@@ -1837,6 +1828,11 @@ function state(){
     const summary=firstAlertSummary(p);
     return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
    })(),
+   selectiveV21:(()=>{
+    const p=v21Positions.get(t.mint);
+    const summary=selectiveV21Summary(p);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
    selectiveFirstAlert:(()=>{
     const p=selectivePositions.get(t.mint);
     const summary=selectiveFirstAlertSummary(p);
@@ -1885,6 +1881,9 @@ function state(){
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
+  selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
+  paperAccountV21:v21PaperAccount(v21Positions,v21AccountRules),
+  config:{focusModeSource:'local .env when present; otherwise process environment',overriddenShellSettings:envOverrides},
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   firstRunner:summarizeFirstRunner(firstRunnerPositions,firstAlertPositions,firstRunnerRules.enabled),
   earlyCap:summarizeEarlyCap(earlyCapPositions,earlyCapRules.enabled),
@@ -1893,9 +1892,12 @@ function state(){
    firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
+   selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
+    minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs},
    activeStrategies:[
     ...(firstAlertRules.enabled?['firstAlert']:[]),
     ...(selectiveRules.enabled?['selectiveFirstAlert']:[]),
+    ...(v21Rules.enabled?['selectiveV21']:[]),
     ...(runnerHoldRules.enabled?['runnerHold']:[]),
     ...(!focusEnabled&&paperRules.enabled?['primary']:[]),
     ...(!focusEnabled&&shadowEnabled?['shadow']:[]),
@@ -1904,6 +1906,7 @@ function state(){
    inactiveStrategies:['earlyCap',
     ...(!firstAlertRules.enabled?['firstAlert']:[]),
     ...(!selectiveRules.enabled?['selectiveFirstAlert']:[]),
+    ...(!v21Rules.enabled?['selectiveV21']:[]),
     ...(!runnerHoldRules.enabled?['runnerHold']:[]),
     ...(focusEnabled||!paperRules.enabled?['primary']:[]),
     ...(focusEnabled||!shadowEnabled?['shadow']:[]),
@@ -1915,7 +1918,7 @@ function state(){
     'Original nonfocused entry rules active; First Alert and selective research use the same alerts. Early Cap retired.'},
   strategyLab:buildStrategyLab({
    primary:paperPositions,shadow:shadowPositions,firstAlert:firstAlertPositions,
-   selectiveFirstAlert:selectivePositions,runnerHold:runnerHoldPositions,firstRunner:firstRunnerPositions,
+   selectiveFirstAlert:selectivePositions,selectiveV21:v21Positions,runnerHold:runnerHoldPositions,firstRunner:firstRunnerPositions,
    earlyCap:earlyCapPositions
   }),
   tradeQuality:tradeDedup.status(),
