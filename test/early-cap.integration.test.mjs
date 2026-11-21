@@ -13,7 +13,7 @@ test('Early Cap observes 3.5K buy flow, enters on later trade and exits only aft
  {timeout:22000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-early-cap-integrated-'));
  const child=spawn(process.execPath,['--import',provider,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+  cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    JOURNAL_DIR:join(cwd,'.data/journal'),SOL_USD_PRICE:'100',
    MAX_TRACKED_TOKENS:'8',EARLY_CAP_ENABLED:'1'},
   stdio:['ignore','pipe','pipe']

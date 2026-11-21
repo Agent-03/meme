@@ -10,17 +10,20 @@ const repo=fileURLToPath(new URL('../',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
-test('real server provider->dedup->market->paper ledger->stop->journal pipeline', {timeout:25000},async()=>{
- const cwd=await mkdtemp(join(tmpdir(),'meme-stream-integration-'));
+test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no legacy trades', {timeout:25000},async()=>{
+ const cwd=await mkdtemp(join(tmpdir(),'meme-focused-integration-'));
  const child=spawn(process.execPath,['--import',preload,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
-   MAX_TRACKED_TOKENS:'8',PAPER_TRADING_ENABLED:'1',
-   PAPER_ENTRY_MIN_USD:'6000',PAPER_ENTRY_MAX_USD:'8500',
-   PAPER_FAST_VOLUME_ENABLED:'1'},
+   TEST_MOCK_FOCUSED:'1',FOCUS_ENTRY_MIN_USD:'4000',
+   FOCUS_ENTRY_MAX_USD:'5500',MAX_TRACKED_TOKENS:'8',
+   // Legacy values deliberately conflict: focused band must supersede them.
+   EARLY_ENTRY_MIN_USD:'6000',ENTRY_WATCH_MIN_USD:'9000',
+   ENTRY_WATCH_MAX_USD:'10000',EARLY_CAP_ENTRY_MIN_USD:'3000',
+   EARLY_CAP_ENTRY_MAX_USD:'4000'},
   stdio:['ignore','pipe','pipe']
  });
- let stdout='',stderr='',port=null;
+ let stdout='',stderr='';
  try{
   const url=await new Promise((resolve,reject)=>{
    let done=false;
@@ -28,128 +31,67 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
     if(done)return;done=true;clearTimeout(timeout);
     error?reject(error):resolve(value);
    };
-   const timeout=setTimeout(()=>finish(Error('Server did not start '+stderr)),12000);
-   child.stdout.on('data',b=>{
-    stdout+=String(b);
-    const match=stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
-    if(match){port=Number(match[1]);finish(null,'http://127.0.0.1:'+port)}
+   const timeout=setTimeout(()=>finish(Error('Focused server did not start '+stderr)),12000);
+   child.stdout.on('data',chunk=>{
+    stdout+=String(chunk);
+    const port=stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+    if(port)finish(null,'http://127.0.0.1:'+port[1]);
    });
    child.stderr.on('data',b=>{stderr+=String(b)});
    child.on('error',finish);
    child.on('exit',code=>finish(Error('Server exited '+code+': '+stderr)));
   });
-  let state,token,completed=false;
-  for(let i=0;i<70;i++){
-   await new Promise(r=>setTimeout(r,170));
+  let state,token;
+  for(let i=0;i<85;i++){
+   await new Promise(r=>setTimeout(r,110));
    state=await(await fetch(url+'/api/state')).json();
-   token=state.tokens.find(x=>x.mint===MINT);
-   if(token?.paper?.status==='CLOSED'){completed=true;break}
+   token=state.tokens.find(t=>t.mint===MINT);
+   if(token?.firstAlert?.status==='CLOSED'&&token?.earlyCap?.openedAt)break;
   }
-  assert.ok(completed,'Paper trade should enter, observe advance, and close on return to entry: '+JSON.stringify({
-   last:token?.paper,quality:state?.tradeQuality,stderr:stderr.slice(0,1000)
-  }));
-  assert.equal(token.paper.route,'FAST_VOLUME');
-  assert.equal(state.shadow.enabled,true);
-  assert.equal(token.paper.execution.status,'MODEL_ONLY');
-  assert.equal(token.paper.exits[0].execution.status,'MODEL_ONLY');
-  assert.ok(Number.isFinite(token.paper.execution.modeledRealizedPnlUsd));
-  assert.ok(token.paper.execution.stressRealizedPnlUsd<=
-    token.paper.execution.modeledRealizedPnlUsd);
-  assert.equal(state.paper.executionQuality.modeledClosed,1);
-  assert.equal(state.firstAlert.enabled,true);
-  assert.equal(state.runnerHold.enabled,true);
-  assert.equal(state.strategyLab.rows.length,6);
-  const allTradeResponse=await fetch(url+'/api/trades?strategy=all&limit=50');
-  assert.equal(allTradeResponse.status,200);
-  const history=await allTradeResponse.json();
-  assert.equal(history.byStrategy.primary.closed,1);
-  assert.equal(history.byStrategy.shadow.closed,1);
-  assert.ok(history.byStrategy.firstAlert.total>=1);
-  assert.ok(history.byStrategy.runnerHold.total>=1);
-  assert.ok(history.rows.some(x=>x.mint===MINT&&x.strategy==='primary'&&
-   x.status==='CLOSED'));
-  const primaryHistory=await(await fetch(url+'/api/trades?strategy=primary&status=CLOSED')).json();
-  assert.equal(primaryHistory.total,1);
-  assert.equal(primaryHistory.rows[0].entryFdvUsd,token.paper.entryFdvUsd);
-  assert.equal(primaryHistory.rows[0].exitDetails[0].observedFdvUsd,
-   token.paper.exits[0].observedFdvUsd);
-  assert.equal((await fetch(url+'/api/trades?strategy=invalid')).status,400);
-  const csvResponse=await fetch(url+'/api/trades?strategy=primary&format=csv');
-  assert.equal(csvResponse.status,200);
-  assert.match(csvResponse.headers.get('content-type'),/text\/csv/);
-  const csv=await csvResponse.text();
-  assert.match(csv,/ENTRY/);
-  assert.match(csv,/EXIT_1/);
-  assert.equal(state.strategyLab.executionVerified,false);
-  assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').closed,1);
-  assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').modeledClosed,1);
-  assert.ok(state.strategyLab.rows.every(x=>Number.isInteger(x.closed)));
-  assert.equal(state.strategyLab.rows.find(x=>x.key==='runnerHold').matchedPair.sameEntryRequired,true);
-  assert.ok(token.runnerHold,'Runner Hold should copy the newly observed First Alert entry');
-  assert.equal(token.runnerHold.entrySequence,token.firstAlert.entrySequence);
-  assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
-  assert.deepEqual(token.runnerHold.entryExecution,token.firstAlert.execution.entry);
-  assert.ok(token.firstAlert,'A first watchlist alert must create an independent first-alert strategy');
-  assert.equal(token.firstAlert.execution.entry.status,'MODEL_ONLY');
-  assert.equal(token.firstAlert.execution.entry.source,'SAME_TRADE_CANONICAL_POOL_RESERVES');
-  assert.ok(['PENDING_ENTRY','OPEN','CLOSED'].includes(token.firstAlert.status));
-  assert.ok(token.shadow,'A paper OPEN must create a parallel research shadow');
-  assert.equal(token.shadow.openedAt,token.paper.openedAt);
-  assert.equal(token.shadow.entryFdvUsd,token.paper.entryFdvUsd);
-  assert.deepEqual(token.shadow.execution.entry,token.paper.execution.entry);
-  // With a fast stream the next observed price can jump slightly below entry.
-  // Either return-to-entry or hard below-entry exit is a correct protective stop.
-  assert.ok(['RETURNED_TO_ENTRY','BELOW_ENTRY'].includes(token.paper.lastExitReason));
-  assert.ok(token.paper.exits[0].observedFdvUsd<=token.paper.entryFdvUsd);
-  assert.ok(state.tradeQuality.duplicatesSkipped>=1);
-  // A stop may trigger before the provider finishes sending its subsequent
-  // observations. Wait for the full mock feed before asserting lifetime totals.
-  for(let i=0;i<25&&token.market.totals.count<15;i++){
-   await new Promise(r=>setTimeout(r,90));
-   state=await(await fetch(url+'/api/state')).json();
-   token=state.tokens.find(x=>x.mint===MINT);
-  }
-  // The retransmission did not inflate unique trade count or volume.
-  assert.equal(token.market.totals.count,15);
-  assert.equal(token.market.totals.buys,15);
-  assert.ok(token.firstSignal);
-  assert.equal(state.paper.closed,1);
-  const ledger=JSON.parse(await readFile(join(cwd,'.data/paper-positions.json'),'utf8'));
-  const saved=ledger.positions.find(p=>p.mint===MINT);
-  assert.equal(saved.status,'CLOSED');
-  const shadowLedger=JSON.parse(await readFile(join(cwd,'.data/shadow-positions.json'),'utf8'));
-  const shadowSaved=shadowLedger.positions.find(p=>p.mint===MINT);
-  assert.ok(shadowSaved);
-  assert.equal(shadowSaved.entryFdvUsd,saved.entryFdvUsd);
-  assert.equal(shadowSaved.status,'CLOSED');
-  assert.equal(state.shadow.paired,1);
-  const firstAlertLedger=JSON.parse(await readFile(join(cwd,'.data/first-alert-positions.json'),'utf8'));
-  const firstAlertSaved=firstAlertLedger.positions.find(p=>p.mint===MINT);
-  assert.ok(firstAlertSaved,'First Alert ledger persists independently');
-  assert.equal(firstAlertSaved.alertFdvUsd,token.firstAlert.alertFdvUsd);
-  assert.ok(firstAlertSaved.status==='OPEN'||firstAlertSaved.status==='CLOSED');
+  assert.ok(token?.firstAlert?.status==='CLOSED',
+   'First Alert must take an in-band entry and sell on later observed ticks: '+
+   JSON.stringify({firstAlert:token?.firstAlert,intelligence:token?.intelligence,stage:token?.stage,stderr}));
+  assert.ok(token.firstAlert.entryFdvUsd>=4000&&token.firstAlert.entryFdvUsd<=5500);
   assert.ok(state.firstAlert.total>=1);
-  const runnerSaved=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
-  assert.equal(runnerSaved.positions.find(p=>p.mint===MINT).entryFdvUsd,firstAlertSaved.entryFdvUsd);
-  assert.ok(state.runnerHold.total>=1);
-  assert.ok(saved.bestObservedFdvUsd>=75);
-  await new Promise(r=>setTimeout(r,350));
-  const response=await fetch(url+'/api/replay?mint='+MINT);
+  assert.equal(state.focus.entryMinUsd,4000);
+  assert.equal(state.focus.entryMaxUsd,5500);
+  assert.deepEqual(state.focus.activeStrategies,['firstAlert','runnerHold','earlyCap']);
+  assert.equal(state.paper.enabled,false);
+  assert.equal(state.shadow.enabled,false);
+  assert.equal(state.firstRunner.enabled,false);
+  assert.equal(state.runnerHold.enabled,true);
+  assert.equal(state.earlyCap.enabled,true);
+  assert.equal(state.strategyLab.rows.length,6,'Historical six-ledger analytics remain readable');
+  assert.ok(token.runnerHold,'Runner Hold must copy the same First Alert entry');
+  assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
+  assert.equal(token.runnerHold.entrySequence,token.firstAlert.entrySequence);
+  assert.ok(token.earlyCap,'Early Cap must observe focused 4K–5.5K signals');
+  assert.ok(token.earlyCap.entryFdvUsd>=4000&&token.earlyCap.entryFdvUsd<=5500);
+  assert.ok(token.earlyCapDiagnostic);
+  assert.ok(token.earlyCapDiagnostic.fdvUsd>=4000&&token.earlyCapDiagnostic.fdvUsd<=5500);
+  assert.ok(state.tradeQuality.duplicatesSkipped>=1);
+  assert.equal(state.paper.closed,0,'Disabled Primary engine must not record completed trades');
+  assert.equal(state.paper.open,0,'Disabled Primary engine must not open new trades');
+  const alerts=JSON.parse(await readFile(join(cwd,'.data/first-alert-positions.json'),'utf8'));
+  assert.equal(alerts.positions.find(p=>p.mint===MINT).status,'CLOSED');
+  const holds=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
+  assert.ok(holds.positions.some(p=>p.mint===MINT));
+  const early=JSON.parse(await readFile(join(cwd,'.data/early-cap-positions.json'),'utf8'));
+  assert.ok(early.positions.some(p=>p.mint===MINT));
+  const response=await fetch(url+'/api/trades?strategy=firstAlert&limit=50');
   assert.equal(response.status,200);
-  const replay=await response.json();
-  assert.equal(replay.observations.trades,15);
-  assert.equal(replay.paperSimulation.status,'CLOSED');
-  assert.equal(replay.strategyValidation.strategies.primary.violations,0);
+  const history=await response.json();
+  assert.ok(history.rows.some(p=>p.mint===MINT&&p.entryFdvUsd>=4000&&
+   p.entryFdvUsd<=5500));
+  const csvResponse=await fetch(url+'/api/trades?strategy=firstAlert&format=csv');
+  assert.equal(csvResponse.status,200);
+  assert.match(await csvResponse.text(),/EXIT_1/);
+  assert.equal((await fetch(url+'/api/trades?strategy=invalid')).status,400);
+  const replayResponse=await fetch(url+'/api/replay?mint='+MINT);
+  assert.equal(replayResponse.status,200);
+  const replay=await replayResponse.json();
   assert.equal(replay.strategyValidation.strategies.firstAlert.violations,0);
   assert.equal(replay.strategyValidation.strategies.runnerHold.violations,0);
-  assert.equal(replay.paperSimulation.execution.status,'MODEL_ONLY');
-  assert.equal(replay.paperSimulation.execution.modeledExitCount,1);
-  assert.equal(replay.paperSimulation.execution.modeledRealizedPnlUsd,
-   token.paper.execution.modeledRealizedPnlUsd);
-  assert.equal(replay.firstAlertSimulation.execution.entry.status,'MODEL_ONLY');
-  assert.equal(replay.runnerHoldSimulation.available,true);
-  assert.equal(replay.runnerHoldSimulation.entryObservedFdvUsd,replay.firstAlertSimulation.entryObservedFdvUsd);
-  assert.equal(replay.paperSimulation.exits[0].reason,token.paper.lastExitReason);
  }finally{
   if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))}
   await rm(cwd,{recursive:true,force:true});

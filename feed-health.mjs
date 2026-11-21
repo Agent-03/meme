@@ -63,16 +63,16 @@ export function assessTradeFeed({
   reason:'Trade subscriptions confirmed but no trade observations yet; waiting for corroborating messages',
   newEntriesPaused:true};
 }
-export function protectQuotaSubscriptions(tokens,activeMints,slots){
+export function protectQuotaSubscriptions(tokens,activeMints,slots,{focused=false}={}){
  // Enforced or provider-confirmed quota hold: keep only critical *existing*
  // monitored positions and pending-entry confirmations, never discovery tokens.
  // A pending sell intent remains part of an OPEN position.
  const important=t=>t&&(
-  ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
   t.runnerHoldStatus==='OPEN'||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
-   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)
+  ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
+  (!focused&&(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)))
  );
  const tokenByMint=new Map(tokens.map(t=>[t.mint,t]));
  const result=[...activeMints].filter(mint=>important(tokenByMint.get(mint)));
@@ -86,14 +86,17 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots){
 }
 
 export function chooseStaleRecoveryProbe(tokens,activeMints,plannedMints,{
- now=Date.now(),lastProbeAt=null,intervalMs=60000,slots=12
+ now=Date.now(),lastProbeAt=null,intervalMs=60000,slots=12,focused=false
 }={}){
  const current=[...activeMints],limit=Math.max(0,Math.floor(Number(slots)||0));
  if(limit===0||Number.isFinite(lastProbeAt)&&now-lastProbeAt<intervalMs)
   return {mints:current,probeMint:null};
  const byMint=new Map(tokens.map(t=>[t.mint,t]));
- const critical=t=>t&&(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
-  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus));
+ const critical=t=>t&&(
+  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+  t.runnerHoldStatus==='OPEN'||
+  ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
+  (!focused&&['OPEN','PENDING_ENTRY'].includes(t.paperStatus)));
  const fresh=t=>t&&!Number.isFinite(t.entryPinnedAt)&&
   !t.entryDismissed&&Number.isFinite(t.launched)&&
   t.launched<=now&&now-t.launched<=45000&&

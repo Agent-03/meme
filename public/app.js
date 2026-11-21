@@ -189,64 +189,29 @@ function updateCard(ref,t,lane){
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
- const paper=t.paper;
- const diagnostic=t.paperDiagnostic;
- const firstAlert=t.firstAlert;
- ref.paperLine.hidden=!paper&&!diagnostic&&!firstAlert;
- if(paper){
-  const pnl=paper.realizedProxyPnlUsd??0;
-  const label=paper.status==='PENDING_ENTRY'?'SIM ENTRY PENDING':
-   paper.status==='OPEN'?'SIM OPEN'+(paper.remainingFraction<.999?' · PARTIAL TP':''):
-   paper.status==='CLOSED'?'SIM CLOSED':
-   paper.status==='CANCELLED'?'SIM CANCELLED':'SIM UNRESOLVED';
-  const exitInfo=paper.status==='CLOSED'?
-   ' · EXIT '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—')+
-   ' ('+(paper.lastExitReason||'UNKNOWN').replaceAll('_',' ')+')':'';
-  const markInfo=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
-   Number.isFinite(t.capUsd)?
-   ' · NOW '+usd(t.capUsd):'';
-  const exitWait=paper.pendingExit?' · EXIT PENDING '+paper.pendingExit.reason.replaceAll('_',' '):'';
-  const recovery=paper.status==='CLOSED'?' · POST EXIT PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
-   (paper.postExitMonitorStatus==='RECOVERY_CANDIDATE'?' · RECOVERY WATCH':''):'';
-  const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
-   ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
-   '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
-  ref.paperLine.textContent='PAPER ONLY · '+(paper.route==='FAST_VOLUME'?'FAST VOLUME · ':'')+label+
-   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+exitWait+recovery+
-   (paper.status==='OPEN'||paper.status==='CLOSED'?
-    ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
-  ref.paperLine.dataset.status=paper.status;
-  ref.paperLine.dataset.positive=pnl>=0?'yes':'no';
+ const activePositions=[
+  ['EARLY CAP',t.earlyCap],['FIRST ALERT',t.firstAlert],
+  ['RUNNER HOLD',t.runnerHold]
+ ].filter(([,p])=>p);
+ const diagnostic=t.earlyCapDiagnostic;
+ ref.paperLine.hidden=!activePositions.length&&!diagnostic;
+ if(activePositions.length){
+  const [label,p]=activePositions[0];
+  const pnl=p.realizedProxyPnlUsd;
+  ref.paperLine.textContent=label+' · '+p.status+
+   (Number.isFinite(p.entryFdvUsd)?' · ENTRY '+usd(p.entryFdvUsd):'')+
+   (p.status==='CLOSED'&&Number.isFinite(pnl)?
+    ' · PROXY '+(pnl>=0?'+':'')+usd(pnl):'')+
+   (p.pendingExit?' · EXIT INTENT AWAITING TRADE':'');
+  ref.paperLine.dataset.status=p.status;
+  ref.paperLine.dataset.positive=p.status==='CLOSED'?
+   (pnl>=0?'yes':'no'):'unknown';
  }else if(diagnostic){
-  const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
-  const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
-  const noChase=diagnostic.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
-   diagnostic.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
-    diagnostic.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
-  ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · '+
-   (noChase?'ABOVE ENTRY BAND / NO CHASE · ':'')+
-   'STANDARD '+normal.replaceAll('_',' ')+
-   ' · FAST '+fast.replaceAll('_',' ');
+  ref.paperLine.textContent='EARLY CAP CHECK @ '+usd(diagnostic.fdvUsd)+' · '+
+   (diagnostic.eligible?'FLOW QUALIFIED · NEXT TRADE REQUIRED':
+    (diagnostic.failures||[]).slice(0,2).join(' / ').replaceAll('_',' '));
   ref.paperLine.dataset.status='NO_TRADE';
   ref.paperLine.dataset.positive='unknown';
- }
- if(firstAlert){
-  const p=firstAlert,realized=p.realizedProxyPnlUsd??0;
-  const exit=p.exits?.at(-1);
-  const exitLabel=p.pendingExit?' · EXIT QUEUED '+p.pendingExit.reason.replaceAll('_',' '):
-   exit?' · EXIT '+usd(exit.observedFdvUsd)+' ('+exit.reason.replaceAll('_',' ')+')':'';
-  const alertLabel='FIRST ALERT SIM '+p.status+
-   ' · ALERT '+usd(p.alertFdvUsd)+
-   (p.entryFdvUsd?' · ENTRY '+usd(p.entryFdvUsd):'')+
-   (p.status==='CLOSED'?' · P&L '+(realized>=0?'+':'')+usd(realized):'')+
-   exitLabel;
-  ref.paperLine.textContent=alertLabel+(ref.paperLine.textContent?
-   ' | '+ref.paperLine.textContent:'');
-  if(!paper){
-   ref.paperLine.dataset.status=p.status;
-   ref.paperLine.dataset.positive=p.status==='CLOSED'?
-    (realized>=0?'yes':'no'):'unknown';
-  }
  }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
  if(ref.lastImage!==(t.image||null)){const art=avatar(t);ref.art.replaceWith(art);ref.art=art;ref.lastImage=t.image||null}
@@ -350,17 +315,9 @@ function makeInspector(t){
  const liveSignalMetrics=e('div','fast-signal-metrics');
  liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
  overview.append(liveSignalPanel);
- overview.append(e('div','detail-label','AUTOMATED PAPER POSITION · NO LIVE ORDERS'));
- const paperPanel=e('section','paper-detail-panel');
- const paperHeading=e('strong','paper-detail-heading','NO SIMULATED POSITION');
- const paperDescription=e('p','detail-muted','Waiting for first qualifying volume signal');
- const paperDetails=e('div','paper-detail-stats');
- const paperExits=e('div','paper-exits');
- paperPanel.append(paperHeading,paperDescription,paperDetails,paperExits);
- overview.append(paperPanel);
- overview.append(e('div','detail-label','EARLY MOMENTUM FAILURE · SHADOW ONLY'));
- const shadowPanel=e('div','reason-panel','Shadow comparison starts with the next observed paper entry.');
- overview.append(shadowPanel);
+ overview.append(e('div','detail-label','FOCUSED EARLY-CAP ENTRY CHECK'));
+ const focusCheck=e('div','reason-panel','Awaiting a confirmed trade at $4K–$5.5K FDV.');
+ overview.append(focusCheck);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -403,7 +360,7 @@ function makeInspector(t){
  replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
  source.append(replayLink);risks.append(source);
  const compare=e('section','strategy-compare');
- compare.append(e('div','detail-label','SIX STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
+ compare.append(e('div','detail-label','THREE FOCUSED PAPER STRATEGIES · NO LIVE ORDERS'));
  const strategyCards={};
  const compareCards=e('div','strategy-cards');
  for(const [key,name,note]of [
@@ -412,7 +369,7 @@ function makeInspector(t){
   ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
-  ['earlyCap','EARLY CAP SNIPER','$3K–$4K entry, $8K target, 15% stop']
+  ['earlyCap','EARLY CAP SNIPER','Focused $4K–$5.5K FDV entry, $8K trigger, 15% stop']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -425,7 +382,7 @@ function makeInspector(t){
  compare.append(compareCards);
  grid.append(compare,overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,paperPanel,paperHeading,paperDescription,paperDetails,paperExits,shadowPanel,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,focusCheck,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -445,89 +402,16 @@ function updateInspector(t){
   '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
- const paper=t.paper;
- const diag=t.paperDiagnostic;
- o.paperPanel.dataset.status=paper?.status||(diag?'NO_TRADE':'NONE');
- o.paperHeading.textContent=paper?'PAPER '+paper.status+
-  (paper.route==='FAST_VOLUME'?' · FAST VOLUME':' · STANDARD'):
-  diag?'WATCHLIST ONLY · NO PAPER TRADE':'NO PAPER POSITION YET';
- o.paperDescription.textContent=paper?.reason||
-  (diag?'Secondary engine checks: '+diag.status.replaceAll('_',' ')+
-   '. '+(diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')?
-    'Observed FDV exceeded the configured paper-entry band before qualification. No automatic chase or re-entry. ':
-    '')+'The watchlist promotion is independent of simulated entry qualification.':
-   'Normal route uses ~3s; stronger fast-volume candidates can qualify sooner if confirmed by subsequent real trades. No live orders.');
- if(paper){
-  const confirmedTime=paper.signalAt&&paper.status==='PENDING_ENTRY'?
-   ' · TIMED CONFIRM '+num(Math.min(paper.confirmationMs||3000,
-    Math.max(0,Date.now()-paper.signalAt))/1000,1)+'/'+
-    num((paper.confirmationMs||3000)/1000,1)+'S':'';
-  const lastExit=paper.lastExitReason?
-   ' · LAST EXIT '+paper.lastExitReason.replaceAll('_',' ')+
-   ' @ '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—'):'';
-  const pendingExit=paper.pendingExit?' · PENDING EXIT '+paper.pendingExit.reason.replaceAll('_',' '):'';
-  const observedPeak=paper.status==='CLOSED'&&paper.postExitPeakObservedFdvUsd?
-   ' · POST-EXIT OBSERVED PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
-   ' · LOW '+usd(paper.postExitTroughObservedFdvUsd)+
-   ' · '+(paper.postExitMonitorStatus||'WATCHING'):'';
-  const postExit=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
-   Number.isFinite(t.capUsd)?
-   ' · CURRENT OBSERVED FDV '+usd(t.capUsd)+
-   ' ('+num(100*(t.capUsd/paper.lastExitObservedFdvUsd-1),1)+'% AFTER SIM EXIT)':'';
-  o.paperDetails.textContent='SIGNAL '+(paper.entrySignalFdvUsd?usd(paper.entrySignalFdvUsd):'—')+confirmedTime+
-   ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
-   ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
-   ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
-   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+pendingExit+postExit+observedPeak+
-   (paper.monitoring?.status==='INTERRUPTED'?
-    ' · STOP MONITORING INTERRUPTED':paper.monitoring?.status==='ENDED_UNRESOLVED'?
-    ' · UNSOLD · MONITORING ENDED':'')+
-   ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
-    usd(paper.realizedProxyPnlUsd??0)+
-   (paper.unrealizedProxyPnlUsd!=null?
-    ' · UNREALIZED PROXY '+(paper.unrealizedProxyPnlUsd>=0?'+':'')+usd(paper.unrealizedProxyPnlUsd):'');
-  o.paperExits.replaceChildren(...(paper.exits||[]).map(x=>{
-   const trigger=Number.isFinite(x.triggerFdvUsd)&&Number.isFinite(x.observedFdvUsd)?
-    ' · SIGNAL '+usd(x.triggerFdvUsd)+' → FILL '+usd(x.observedFdvUsd)+
-    ' ('+num((x.observedFdvUsd/x.triggerFdvUsd-1)*100,1)+'%, '+num(x.waitMs,0)+'ms)':
-    ' · legacy exit: decision-to-fill gap unavailable';
-   return e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
-    usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+
-    usd(x.proxyPnlUsd)+trigger+
-   (x.coverageGapAfterTrigger?' · GAP BETWEEN TRIGGER AND OBSERVED FILL':''));
-  }));
-  const evidence=paper.entryEvidence;
-  if(evidence)o.paperDetails.textContent+=' · ENTRY FLOW 3S '+num(evidence.buySol3s,2)+
-   ' SOL / '+num(evidence.uniqueBuyers3s,0)+' BUYERS · PEAK POST EXIT '+
-   usd(paper.postExitPeakObservedFdvUsd);
-  if(paper.postExitTrackingCoverage==='LEGACY_PARTIAL')
-   o.paperDetails.textContent+=' · LEGACY POST-EXIT HISTORY PARTIAL (EARLIER LOWS UNKNOWN)';
-  if(paper.execution?.status==='UNVERIFIED')
-   o.paperDetails.textContent+=' · EXECUTION UNVERIFIED (FDV PROXY ONLY)';
-  if(paper.execution?.status==='MODEL_ONLY')
-   o.paperDetails.textContent+=' · HYPOTHETICAL POOL MODEL '+usd(paper.execution.modeledRealizedPnlUsd)+
-    ' · STRESS '+usd(paper.execution.stressRealizedPnlUsd)+' · NOT A VERIFIED SALE';
- }else if(diag){
-  o.paperDetails.textContent='FDV '+(diag.fdvUsd!=null?usd(diag.fdvUsd):'—')+
-   ' · LAST CHECK '+new Date(diag.at).toLocaleTimeString()+
-   ' · 5S BUY '+(diag.buySol5s??'—')+' SOL · 5S SELL '+(diag.sellSol5s??'—')+
-   ' SOL · STANDARD FAILED: '+(diag.normalFailures?.join(', ')||'none')+
-   ' · FAST FAILED: '+(diag.fastFailures?.join(', ')||'none')+
-   ' · Missing live coverage can prevent a paper entry.';
-  o.paperExits.replaceChildren();
- }else{o.paperDetails.textContent='Research-only simulator · $100 default paper stake · no live trade execution';o.paperExits.replaceChildren()}
- const shadow=t.shadow;
- if(shadow){
-  const diff=paper?.status==='CLOSED'&&shadow.status==='CLOSED'?
-   ' · SHADOW MINUS PAPER '+(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd>=0?'+':'')+
-   usd(shadow.realizedProxyPnlUsd-paper.realizedProxyPnlUsd):' · PAIR NOT YET CLOSED';
-  o.shadowPanel.textContent='RESEARCH ONLY · '+shadow.status+
-   ' · PROXY '+(shadow.realizedProxyPnlUsd>=0?'+':'')+
-   usd(shadow.realizedProxyPnlUsd)+
-   ' · WEAK-FLOW SAMPLES '+(shadow.momentumFailureSamples??0)+
-   ' · LAST EXIT '+(shadow.lastExitReason||'NONE').replaceAll('_',' ')+diff+
-   ' · SAME ENTRY, SAME NEXT-TRADE EXECUTION · NO ORDERS';
- }else o.shadowPanel.textContent='No shadow trade for this token. Historical paper entries are intentionally not backfilled.';
+ const check=t.earlyCapDiagnostic??null,lower=state.focus?.entryMinUsd??4000,
+  upper=state.focus?.entryMaxUsd??5500;
+ o.focusCheck.textContent=check?
+  'LAST IN-BAND OBSERVATION '+usd(check.fdvUsd)+' · '+
+  (check.eligible?'FLOW QUALIFIED · NEXT DISTINCT OBSERVED TRADE REQUIRED':
+   'NO ENTRY · '+(check.failures||[]).join(' · ').replaceAll('_',' '))+
+  ' · 3S BUY '+num(check.buySol3s,3)+' SOL · WALLETS '+
+  num(check.buyerWallets3s,0):
+  'NO IN-BAND CHECK YET · WATCHING '+usd(lower)+'–'+usd(upper)+
+  ' FDV · requires fresh trade, buy participation, complete observed flow and next distinct trade.';
  function renderStrategy(key,position){
   const card=o.strategyCards[key];
   const quality=position?.execution??null;
@@ -548,7 +432,7 @@ function updateInspector(t){
   const trigger=position.pendingExit||exit;
   const bits=[
    'ENTRY '+(Number.isFinite(entry)?usd(entry):'AWAITING NEXT TRADE'),
-   position.alertFdvUsd!=null?(key==='firstRunner'?'FIRST RUNNER SIGNAL ':'ALERT ')+usd(position.alertFdvUsd):null,
+   position.alertFdvUsd!=null?'ALERT '+usd(position.alertFdvUsd):null,
    exit?'EXIT '+usd(exit.observedFdvUsd):null,
    trigger?'RULE '+(trigger.reason||'').replaceAll('_',' '):null,
    exit&&Number.isFinite(exit.triggerFdvUsd)?
@@ -582,11 +466,8 @@ function updateInspector(t){
   ].filter(Boolean);
   card.detail.textContent=bits.join(' · ');
  }
- renderStrategy('primary',paper);
- renderStrategy('momentum',shadow);
  renderStrategy('firstAlert',t.firstAlert);
  renderStrategy('runnerHold',t.runnerHold);
- renderStrategy('firstRunner',t.firstRunner);
  renderStrategy('earlyCap',t.earlyCap);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
@@ -652,265 +533,149 @@ function updateInspector(t){
  if(evidenceHash!==o.evidenceHash){o.evidenceHash=evidenceHash;const links={};evidence.forEach((x,i)=>links[(x.source||'source')+' '+(i+1)]=x.url);addLinks(o.social,links)}
  o.socialText.textContent=t.social?.count?'Verified references: '+t.social.count:'No independent social collector is connected; creator links are not scored.';
 }
-// Full saved-ledger trade blotter. Never populated from the 160-token live UI slice.
-const HISTORY_STRATEGIES=[
- ['all','ALL STRATEGIES'],['primary','PRIMARY PAPER'],['shadow','MOMENTUM SHADOW'],
- ['firstAlert','FIRST ALERT'],['runnerHold','RUNNER HOLD'],
- ['firstRunner','FIRST RUNNER'],['earlyCap','EARLY CAP SNIPER']
-];
-const history={strategy:'all',status:'ALL',search:'',page:1,limit:50,
- data:null,error:null,loading:false,requestId:0,lastUpdatedAt:0};
-const historyExpanded=new Set();
-const historyId=r=>r.strategy+':'+r.mint;
-const historyTime=at=>Number.isFinite(at)?new Date(at).toLocaleString('en-US',{
- month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit'
-}):'—';
-const historyCap=n=>Number.isFinite(n)?usd(n):'—';
-const historyMoney=n=>Number.isFinite(n)?(n>=0?'+':'')+usd(n):'—';
-function historyQuery(format=null){
- const q=new URLSearchParams({strategy:history.strategy,status:history.status,
-  search:history.search,page:String(history.page),limit:String(history.limit)});
- if(format)q.set('format',format);
- return '/api/trades?'+q.toString();
-}
-function historyCell(tr,value,cls=''){
- const td=e('td',cls,value);tr.append(td);return td;
-}
-function historyDetail(r){
- const detail=e('div','history-detail');
- const title=e('div','history-detail-title','OBSERVED POSITION TIMELINE · '+r.strategyLabel);
- detail.append(title);
- const meta=e('div','history-meta');
- for(const [label,value] of [
-  ['Mint',r.mint],['Setup',r.route||'—'],
-  ['Signal FDV',historyCap(r.signalFdvUsd)],
-  ['Entry sequence',r.entrySequence??'—'],
-  ['Entry stake',historyCap(r.stakeUsd)],
-  ['Current observed FDV',historyCap(r.lastObservedFdvUsd)],
-  ['Last reason',r.reason||'—']
- ]){
-  const span=e('span','history-meta-item');
-  span.append(e('b',null,label),document.createTextNode(String(value)));
-  meta.append(span);
- }
- detail.append(meta);
- const timeline=e('div','history-timeline');
- if(Number.isFinite(r.signalAt)){
-  const event=e('div','history-leg');
-  event.append(e('strong',null,'SIGNAL'),e('span',null,historyTime(r.signalAt)),
-   e('span',null,'Observed '+historyCap(r.signalFdvUsd)));
-  timeline.append(event);
- }
- if(Number.isFinite(r.openedAt)){
-  const event=e('div','history-leg');
-  event.append(e('strong',null,'ENTRY · PAPER PROXY'),e('span',null,historyTime(r.openedAt)),
-   e('span',null,historyCap(r.entryFdvUsd)),
-   e('span',null,'SEQ '+(r.entrySequence??'UNKNOWN')));
-  timeline.append(event);
- }else{
-  const event=e('div','history-leg');
-  event.append(e('strong',null,'NO ENTRY OBSERVED'),e('span',null,r.status),
-   e('span',null,r.reason||'No paper entry yet'));
-  timeline.append(event);
- }
- for(const leg of r.exitDetails){
-  const event=e('div','history-leg');
-  event.append(e('strong',null,'EXIT '+leg.index+' · PAPER PROXY'),
-   e('span',null,historyTime(leg.at)),e('span',null,historyCap(leg.observedFdvUsd)),
-   e('span',null,leg.reason||'—'),
-   e('span',null,(Number.isFinite(leg.fraction)?num(leg.fraction*100,0)+'% · ':'')+
-    historyMoney(leg.proxyPnlUsd)),
-   e('span',null,leg.executionStatus||'UNVERIFIED'));
-  timeline.append(event);
- }
- if(r.pendingExit){
-  const intent=e('div','history-leg history-leg-pending');
-  intent.append(e('strong',null,'EXIT INTENT · NO FILL'),
-   e('span',null,historyTime(r.pendingExit.triggerAt)),
-   e('span',null,historyCap(r.pendingExit.triggerFdvUsd)),
-   e('span',null,r.pendingExit.reason||'UNKNOWN'),
-   e('span',null,'Awaiting later observed trade'));
-  timeline.append(intent);
- }
- detail.append(timeline);
- const links=e('div','history-links');
- const pump=e('a',null,'View token on pump.fun ↗');
- pump.href='https://pump.fun/coin/'+encodeURIComponent(r.mint);
- pump.target='_blank';pump.rel='noopener noreferrer';links.append(pump);
- const replay=e('a',null,'Open observation replay ↗');
- replay.href='/api/replay?mint='+encodeURIComponent(r.mint);
- replay.target='_blank';replay.rel='noopener noreferrer';links.append(replay);
- detail.append(links);
- detail.append(e('p','history-caveat','Paper-only FDV marks, not executable quotes. Partial exit legs and queued exit intents remain distinct observations; model-only evidence does not establish real fillability.'));
- return detail;
-}
-function renderTradeHistory(){
- const d=history.data;
- $('historyTotal').textContent=num(d?.total??0,0);
- const tabs=$('historyStrategyTabs');
- tabs.replaceChildren(...HISTORY_STRATEGIES.map(([key,label])=>{
-  const count=key==='all'?Object.values(d?.byStrategy??{}).reduce((n,b)=>n+b.total,0):
-   d?.byStrategy?.[key]?.total??0;
-  const btn=e('button','history-tab'+(history.strategy===key?' active':''),label+' · '+num(count,0));
-  btn.type='button';btn.setAttribute('aria-pressed',String(history.strategy===key));
-  btn.onclick=()=>{
-   if(history.strategy===key)return;
-   history.strategy=key;history.page=1;historyExpanded.clear();
-   renderTradeHistory();void refreshTradeHistory();
-  };
-  return btn;
- }));
- $('historyExport').href=historyQuery('csv');
- const body=$('historyRows');
- if(history.error){
-  const tr=e('tr');const td=historyCell(tr,history.error+' · Use Refresh history to retry','history-empty');
-  td.colSpan=8;body.replaceChildren(tr);
- }else if(!d){
-  const tr=e('tr');const td=historyCell(tr,'Loading complete saved trade ledgers…','history-empty');
-  td.colSpan=8;body.replaceChildren(tr);
- }else if(!d.rows?.length){
-  const tr=e('tr');const td=historyCell(tr,'No saved positions match this strategy and filter. New paper positions appear here automatically.','history-empty');
-  td.colSpan=8;body.replaceChildren(tr);
- }else{
-  const rows=[];
-  for(const r of d.rows){
-   const expanded=historyExpanded.has(historyId(r));
-   const tr=e('tr','history-position-row');
-   const first=e('td','history-identity');
-   const btn=e('button','history-toggle');
-   btn.type='button';
-   btn.setAttribute('aria-expanded',String(expanded));
-   btn.setAttribute('aria-label',(expanded?'Collapse':'Expand')+' '+r.strategyLabel+' '+r.mint);
-   const token=e('span','history-token',
-    r.name||r.symbol||r.mint.slice(0,6)+'…'+r.mint.slice(-5));
-   const sub=e('span','history-mint',r.strategyLabel+' · '+r.mint.slice(0,8)+'…'+r.mint.slice(-6));
-   btn.append(e('span','history-chevron',expanded?'▾':'▸'),token,sub);
-   btn.onclick=()=>{
-    const id=historyId(r);
-    if(historyExpanded.has(id))historyExpanded.delete(id);else historyExpanded.add(id);
-    renderTradeHistory();
-   };
-   first.append(btn);tr.append(first);
-   historyCell(tr,r.status.replaceAll('_',' '),'history-state history-state-'+r.status.toLowerCase());
-   historyCell(tr,historyTime(r.openedAt),'history-numeric');
-   historyCell(tr,historyCap(r.entryFdvUsd),'history-numeric');
-   historyCell(tr,historyCap(r.exitFdvUsd),'history-numeric');
-   const pnl=r.status==='CLOSED'||r.realizedProxyPnlUsd!==0?
-    historyMoney(r.realizedProxyPnlUsd):'—';
-   historyCell(tr,pnl,'history-numeric '+(Number.isFinite(r.realizedProxyPnlUsd)&&
-    (r.status==='CLOSED'||r.realizedProxyPnlUsd!==0)?
-    (r.realizedProxyPnlUsd>=0?'positive':'negative'):''));
-   historyCell(tr,num(r.exitCount,0)+(r.pendingExit?' + pending':''),
-    'history-numeric');
-   historyCell(tr,(r.executionStatus||'UNVERIFIED').replaceAll('_',' '),'history-quality');
-   rows.push(tr);
-   if(expanded){
-    const detailRow=e('tr','history-detail-row');
-    const cell=historyCell(detailRow,'');cell.colSpan=8;
-    cell.append(historyDetail(r));
-    rows.push(detailRow);
-   }
+// Three independent performance cards and complete, progressive observed activity.
+// Every position comes from its saved ledger. No synthetic orders or fills.
+const FOCUS_KEYS=['firstAlert','runnerHold','earlyCap'];
+const FOCUS_FEEDS={firstAlert:'focusFeedFirstAlert',runnerHold:'focusFeedRunnerHold',
+ earlyCap:'focusFeedEarlyCap'};
+const focusHistory=Object.fromEntries(FOCUS_KEYS.map(key=>[key,{
+ rows:[],page:0,total:0,pages:0,loading:false,requestId:0,updated:0,error:null
+}]));
+const focusExpanded=new Set();
+const focusTime=t=>Number.isFinite(t)?new Date(t).toLocaleTimeString('en-US',
+ {hour:'numeric',minute:'2-digit',second:'2-digit'}):'—';
+const focusCap=n=>Number.isFinite(n)?usd(n):'—';
+const focusSigned=n=>Number.isFinite(n)?(n>=0?'+':'')+usd(n):'—';
+const focusId=r=>r.strategy+':'+r.mint;
+function focusTradeCard(r){
+ const wrap=e('div','focus-trade');
+ const isOpen=focusExpanded.has(focusId(r));
+ const button=e('button','focus-trade-main');
+ button.type='button';button.setAttribute('aria-expanded',String(isOpen));
+ const identifier=e('span','focus-trade-identity');
+ identifier.append(e('strong',null,r.name||r.symbol||r.mint.slice(0,7)+'…'),
+  e('small',null,r.mint.slice(0,7)+'…'+r.mint.slice(-5)));
+ const right=e('span','focus-trade-right');
+ const state=e('span','focus-trade-status',r.status.replaceAll('_',' '));
+ state.dataset.status=r.status;
+ const profit=r.status==='CLOSED'||r.realizedProxyPnlUsd!==0?
+  focusSigned(r.realizedProxyPnlUsd):'—';
+ const pnl=e('strong','focus-trade-pnl',profit);
+ if(Number.isFinite(r.realizedProxyPnlUsd)&&
+  (r.status==='CLOSED'||r.realizedProxyPnlUsd!==0))
+  pnl.classList.add(r.realizedProxyPnlUsd>=0?'positive':'negative');
+ right.append(state,pnl);
+ const base=e('span','focus-trade-caps');
+ base.append(document.createTextNode('ENTRY '+focusCap(r.entryFdvUsd)+
+  ' · EXIT '+focusCap(r.exitFdvUsd)+' · '+focusTime(r.openedAt??r.signalAt)));
+ button.append(e('span','focus-chevron',isOpen?'▾':'▸'),identifier,right,base);
+ button.onclick=()=>{
+  const key=focusId(r);
+  if(focusExpanded.has(key))focusExpanded.delete(key);else focusExpanded.add(key);
+  renderFocusFeed(r.strategy);
+ };
+ wrap.append(button);
+ if(isOpen){
+  const detail=e('div','focus-trade-detail');
+  const safe=e('p',null,'Observed FDV paper proxy only · '+r.executionStatus.replaceAll('_',' '));
+  detail.append(safe,e('p',null,'Signal: '+focusCap(r.signalFdvUsd)+
+   ' · Entry: '+focusCap(r.entryFdvUsd)+
+   ' · Stake: '+focusCap(r.stakeUsd)));
+  if(r.reason)detail.append(e('p',null,r.reason));
+  for(const leg of r.exitDetails){
+   const row=e('div','focus-trade-leg');
+   row.append(e('strong',null,'EXIT '+leg.index),
+    e('span',null,focusTime(leg.at)+' · '+focusCap(leg.observedFdvUsd)),
+    e('span',null,(leg.reason||'OBSERVED')+' · '+focusSigned(leg.proxyPnlUsd)));
+   detail.append(row);
   }
-  body.replaceChildren(...rows);
+  if(r.pendingExit)detail.append(e('p','focus-pending','EXIT INTENT ONLY · '+
+   (r.pendingExit.reason||'PENDING')+' · trigger '+focusCap(r.pendingExit.triggerFdvUsd)+
+   ' · no sale observed yet'));
+  const links=e('div','focus-links');
+  const pump=e('a',null,'pump.fun ↗');pump.href='https://pump.fun/coin/'+encodeURIComponent(r.mint);
+  pump.target='_blank';pump.rel='noopener noreferrer';
+  const replay=e('a',null,'Replay ↗');replay.href='/api/replay?mint='+encodeURIComponent(r.mint);
+  replay.target='_blank';replay.rel='noopener noreferrer';
+  links.append(pump,replay);detail.append(links);
+  wrap.append(detail);
  }
- const start=d&&d.total>0?(d.page-1)*d.limit+1:0;
- const end=d?Math.min(d.total,d.page*d.limit):0;
- $('historyRange').textContent=d?
-  num(start,0)+'–'+num(end,0)+' of '+num(d.total,0)+' matched saved positions':
-  'Loading saved paper positions…';
- $('historyPage').textContent='Page '+num(d?.page??1,0)+' of '+
-  num(Math.max(1,d?.pages??1),0);
- $('historyPrev').disabled=!d||d.page<=1;
- $('historyNext').disabled=!d||d.page>=d.pages;
- $('historyRefresh').disabled=history.loading;
+ return wrap;
 }
-async function refreshTradeHistory(silent=false){
- const requestId=++history.requestId;
- if(!silent){history.loading=true;renderTradeHistory()}
+function renderFocusFeed(key){
+ const f=focusHistory[key],root=$(FOCUS_FEEDS[key]);
+ if(!root)return;
+ const prevScroll=root.scrollTop;
+ if(f.error)root.replaceChildren(e('p','focus-loading',f.error));
+ else if(!f.rows.length)root.replaceChildren(e('p','focus-loading',
+  f.loading?'Loading saved positions…':'No positions yet · waiting for confirmed trades'));
+ else root.replaceChildren(...f.rows.map(focusTradeCard));
+ root.scrollTop=prevScroll;
+ const count=document.querySelector('[data-count="'+key+'"]');
+ if(count)count.textContent=num(f.total,0)+' saved';
+ const more=document.querySelector('[data-more="'+key+'"]');
+ if(more){
+  more.disabled=f.loading||!f.pages||f.page>=f.pages;
+  more.textContent=f.loading?'Loading…':
+   f.page>=f.pages?'All saved positions shown':'Load older positions';
+ }
+}
+async function refreshFocusFeed(key,{older=false}={}){
+ const f=focusHistory[key];
+ if(f.loading)return;
+ f.loading=true;f.error=null;
+ renderFocusFeed(key);
+ const sequence=++f.requestId;
+ const page=older?f.page+1:1;
  try{
-  const response=await fetch(historyQuery(),{cache:'no-store'});
+  const response=await fetch('/api/trades?'+new URLSearchParams({
+   strategy:key,status:'ALL',page:String(page),limit:'25'
+  }),{cache:'no-store'});
   if(!response.ok)throw Error('HTTP '+response.status);
   const data=await response.json();
-  if(!Array.isArray(data.rows)||!data.byStrategy)throw Error('Invalid history response');
-  if(requestId!==history.requestId)return;
-  history.data=data;history.error=null;history.lastUpdatedAt=Date.now();
+  if(!Array.isArray(data.rows))throw Error('Invalid position history');
+  if(sequence!==f.requestId)return;
+  const merged=older?[...f.rows,...data.rows]:[
+   ...data.rows,...f.rows.slice(25)];
+  const distinct=new Map();
+  for(const r of merged)distinct.set(focusId(r),r);
+  f.rows=[...distinct.values()].sort((a,b)=>
+   (b.firstSeenAt??b.lastAt??0)-(a.firstSeenAt??a.lastAt??0));
+  f.page=Math.max(page,older?f.page:Math.ceil(f.rows.length/25));
+  f.total=data.total;f.pages=data.pages;
+  f.updated=Date.now();
  }catch(error){
-  if(requestId!==history.requestId)return;
-  history.error='Trade history unavailable ('+String(error?.message||error)+')';
+  f.error='Saved trade history unavailable: '+String(error?.message||error);
  }finally{
-  if(requestId===history.requestId){
-   history.loading=false;renderTradeHistory();
-  }
+  if(sequence===f.requestId){f.loading=false;renderFocusFeed(key)}
  }
 }
-function selectHistoryStrategy(key){
- if(!HISTORY_STRATEGIES.some(([name])=>name===key))return;
- history.strategy=key;history.page=1;historyExpanded.clear();
- renderTradeHistory();void refreshTradeHistory();
- $('tradeHistory').scrollIntoView({behavior:reduceMotion?'instant':'smooth',block:'start'});
-}
-function renderStrategyLab(){
- const lab=state.strategyLab||null;
- const body=$('strategyLabRows');
- if(!body)return;
- if(!lab?.rows?.length){
-  body.replaceChildren(e('tr',null));
-  body.firstChild.append(e('td',null,'No strategy performance data'));
-  body.firstChild.firstChild.colSpan=8;
-  $('strategyLabNote').textContent='Waiting for saved strategy positions.';
-  return;
+function renderFocusPortfolio(){
+ const focus=state.focus||{},lab=state.strategyLab||{};
+ $('focusBand').textContent=focusCap(focus.entryMinUsd??4000)+' – '+
+  focusCap(focus.entryMaxUsd??5500)+' FDV';
+ $('focusCoverage').textContent=
+  num(focus.inBandObserved??0,0)+' tracked tokens currently in band · '+
+  num(state.capacity?.discoverySelected??0,0)+' fresh discovery subscriptions';
+ $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
+  'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
+  'Three independent paper experiments · no verified orders or guaranteed exit prices.';
+ for(const key of FOCUS_KEYS){
+  const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
+  const result=lab.rows?.find(x=>x.key===key);
+  if(!card)continue;
+  const metric=(name)=>card.querySelector('[data-metric="'+name+'"]');
+  metric('pnl').textContent=focusSigned(result?.totalClosedProxyPnlUsd);
+  metric('pnl').classList.toggle('positive',Number(result?.totalClosedProxyPnlUsd)>=0);
+  metric('pnl').classList.toggle('negative',Number(result?.totalClosedProxyPnlUsd)<0);
+  metric('wins').textContent=num(result?.wins??0,0)+' / '+num(result?.closed??0,0);
+  metric('open').textContent=num(result?.open??0,0)+' / '+num(result?.pending??0,0);
+  metric('winrate').textContent=Number.isFinite(result?.winRatePct)?
+   num(result.winRatePct,1)+'%':'—';
  }
- const signed=v=>Number.isFinite(v)?(v>=0?'+':'')+usd(v):'—';
- const rows=lab.rows.map(result=>{
-  const tr=e('tr','strategy-lab-row');
-  const cells=[
-   result.label,
-   num(result.open??0,0)+' / '+num(result.pending??0,0),
-   num(result.closed??0,0),
-   Number.isFinite(result.winRatePct)?num(result.winRatePct,1)+'%':'—',
-   signed(result.totalClosedProxyPnlUsd),
-   num(result.modeledClosed??0,0)+'/'+num(result.closed??0,0)+
-    ' · UNVERIFIED '+num(result.unverifiedClosed??0,0),
-   Number.isFinite(result.medianHoldMs)?num(result.medianHoldMs/1000,2)+'s':'—',
-   result.matchedPair?.closedPairs?
-    signed(result.matchedPair.differenceUsd)+' / '+result.matchedPair.closedPairs+' pairs':'—'
-  ];
-  cells.forEach((value,i)=>{
-   const cell=e(i===0?'th':'td',null,value);
-   if(i===0){
-    cell.scope='row';
-    cell.replaceChildren();
-    const view=e('button','history-score-link',result.label+' · ALL TRADES');
-    view.type='button';view.title='Show all saved '+result.label+' positions';
-    view.onclick=()=>selectHistoryStrategy(result.key);
-    cell.append(view);
-   }
-   if(i===4&&Number.isFinite(result.totalClosedProxyPnlUsd))
-    cell.classList.add(result.totalClosedProxyPnlUsd>=0?'positive':'negative');
-   if(i===7&&result.matchedPair?.closedPairs){
-    cell.title=result.matchedPair.caveat;
-    cell.classList.add('strategy-lab-pair');
-   }
-   tr.append(cell);
-  });
-  tr.dataset.strategy=result.key;
-  return tr;
- });
- body.replaceChildren(...rows);
- $('strategyLabConfidence').textContent='NO VERIFIED EXECUTIONS · PROXY ONLY';
- const closed=lab.rows.reduce((n,r)=>n+r.closed,0);
- const modeled=lab.rows.reduce((n,r)=>n+r.modeledClosed,0);
- $('strategyLabNote').textContent=
-  'Closed trades '+num(closed,0)+' · hypothetical pool models '+num(modeled,0)+
-  ' · open risk excluded from realized proxy P&L · matched pairs are CLOSED/CLOSED only.';
- $('strategyLabIntegrity').textContent=state.journal?.hasKnownGaps?
-  'JOURNAL GAP · REPLAY INCOMPLETE':
-  state.feed?.status==='STALE'||state.feed?.status==='QUOTA_LIMITED'?
-   'TRADE COVERAGE INTERRUPTED':
-   'REPLAY IS OBSERVED-DATA ONLY';
 }
 function render(){
- renderStrategyLab();
+ renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
  $('connection').replaceChildren(e('span','dot'),document.createTextNode(online?'CONNECTED':'RECONNECTING'));
@@ -964,18 +729,6 @@ function render(){
  const runnerCount=currentSignals.filter(x=>x==='POTENTIAL_RUNNER').length;
  const riskCount=currentSignals.filter(x=>x==='EXIT_WARNING'||x==='MOMENTUM_WEAKENING').length;
  $('fastSignals').textContent='RUNNERS '+runnerCount+' · RISK '+riskCount;
- const paper=state.paper||{};
- $('paperStatus').textContent=paper.enabled?'PAPER OPEN '+num(paper.open??0,0)+
-  ' · CLOSED '+num(paper.closed??0,0)+
-  ' · PROXY '+(Number(paper.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(paper.totalClosedRealizedProxyPnlUsd??0)+
-  ' · MODEL ONLY '+num(paper.executionQuality?.modeledClosed??0,0)+
-   '/'+num(paper.closed??0,0):
-   'PAPER DISABLED';
- const shadow=state.shadow||{};
- $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
-  ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
-  ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
  const earlyCap=state.earlyCap||{};
  $('earlyCapStatus').textContent=earlyCap.enabled?
   'EARLY CAP OPEN '+num(earlyCap.open??0,0)+
@@ -985,16 +738,6 @@ function render(){
    usd(earlyCap.totalClosedRealizedProxyPnlUsd??0)+
   ' · 6K HITS '+num(earlyCap.reached6k??0,0):
    'EARLY CAP OFF';
- const firstRunner=state.firstRunner||{};
- $('firstRunnerStatus').textContent=firstRunner.enabled?
-  'FIRST RUNNER OPEN '+num(firstRunner.open??0,0)+
-  ' · PENDING '+num(firstRunner.pending??0,0)+
-  ' · CLOSED '+num(firstRunner.closed??0,0)+
-  ' · PROXY '+(Number(firstRunner.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(firstRunner.totalClosedRealizedProxyPnlUsd??0)+
-  ' · PAIRED '+num(firstRunner.pairedWithFirstAlert??0,0)+
-  ' · Δ '+(Number(firstRunner.pairedDifferenceUsd??0)>=0?'+':'')+
-   usd(firstRunner.pairedDifferenceUsd??0):'FIRST RUNNER OFF';
  const runnerHold=state.runnerHold||{};
  $('runnerHoldStatus').textContent=runnerHold.enabled?
   'RUNNER HOLD OPEN '+num(runnerHold.open??0,0)+
@@ -1012,7 +755,7 @@ function render(){
    usd(firstAlert.totalClosedRealizedProxyPnlUsd??0)+
   ' · MODEL ONLY '+num(firstAlert.executionQuality?.modeledClosed??0,0)+
    '/'+num(firstAlert.closed??0,0)+
-  ' · PAIRED '+num(firstAlert.pairedWithPaper??0,0):
+  ' · EARLY BAND '+$('focusBand').textContent:
   'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
@@ -1065,35 +808,17 @@ async function refresh(){
  finally{loading=false;if(needRefresh){needRefresh=false;setTimeout(refresh,220)}}
 }
 let debounce=null;
-let historySearchDebounce=null;
-$('historyStatus').addEventListener('change',event=>{
- history.status=event.target.value;history.page=1;
- historyExpanded.clear();void refreshTradeHistory();
-});
-$('historyPageSize').addEventListener('change',event=>{
- history.limit=Number(event.target.value);history.page=1;
- historyExpanded.clear();void refreshTradeHistory();
-});
-$('historySearch').addEventListener('input',event=>{
- history.search=event.target.value.trim();
- history.page=1;historyExpanded.clear();
- clearTimeout(historySearchDebounce);
- historySearchDebounce=setTimeout(()=>{void refreshTradeHistory()},320);
-});
-$('historyRefresh').addEventListener('click',()=>{void refreshTradeHistory()});
-$('historyPrev').addEventListener('click',()=>{
- if(history.page<=1)return;history.page--;historyExpanded.clear();void refreshTradeHistory();
-});
-$('historyNext').addEventListener('click',()=>{
- if(history.page>=(history.data?.pages??0))return;
- history.page++;historyExpanded.clear();void refreshTradeHistory();
-});
-renderTradeHistory();
-void refreshTradeHistory();
+document.querySelectorAll('[data-more]').forEach(button=>button.addEventListener('click',()=>{
+ void refreshFocusFeed(button.dataset.more,{older:true});
+}));
+for(const key of FOCUS_KEYS)void refreshFocusFeed(key);
 setInterval(()=>{
- if(document.visibilityState!=='hidden'&&!history.loading&&
-  Date.now()-history.lastUpdatedAt>=8000)void refreshTradeHistory(true);
-},8000);
+ if(document.visibilityState==='hidden')return;
+ for(const key of FOCUS_KEYS){
+  const f=focusHistory[key];
+  if(!f.loading&&Date.now()-f.updated>=8500)void refreshFocusFeed(key);
+ }
+},8500);
 function schedule(){if(debounce)return;debounce=setTimeout(()=>{debounce=null;void refresh()},330)}
 $('search').addEventListener('input',event=>{search=event.target.value.toLowerCase().trim();render()});
 document.querySelectorAll('[data-lane-tab]').forEach(button=>button.addEventListener('click',()=>{

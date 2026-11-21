@@ -452,3 +452,83 @@ footer{padding:13px 2px;opacity:.65}
  .history-footer{padding:12px}
  .history-pagination{width:100%;justify-content:space-between}
 }
+
+/* Focused three-strategy command center — no tabs and no trade tables. */
+.focus-engine{border:1px solid #344052;border-radius:18px;background:
+ linear-gradient(145deg,#141c2a,#0e121d 60%);overflow:hidden;margin:16px 0 21px;
+ box-shadow:0 18px 62px #0005}
+.focus-head{display:flex;justify-content:space-between;align-items:center;gap:25px;
+ padding:22px 25px;border-bottom:1px solid #293345}
+.focus-head h2{font-size:24px;letter-spacing:-1px;margin:5px 0 6px;color:#eef2ff}
+.focus-head p{color:#a0aac0;margin:0;font-size:11px;line-height:1.6;max-width:650px}
+.focus-band{background:#102637;border:1px solid #31576c;border-radius:11px;
+ display:flex;flex-direction:column;align-items:flex-end;gap:2px;padding:12px 16px;flex-shrink:0}
+.focus-band span{font-size:9px;font-weight:850;letter-spacing:1.2px;color:#7bc6ed}
+.focus-band strong{font-size:20px;letter-spacing:-.6px;color:#ecf9ff;font-variant-numeric:tabular-nums}
+.focus-band small{font-size:10px;color:#9abac9}
+.focus-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:0}
+.focus-card{min-width:0;padding:18px;border-right:1px solid #2a3447}
+.focus-card:last-child{border-right:none}
+.focus-card-top{display:flex;gap:9px;justify-content:space-between;align-items:flex-start;min-height:98px}
+.focus-kicker{font-size:9px;font-weight:850;letter-spacing:1.2px;color:#92c5e9}
+.focus-card h3{font-size:19px;letter-spacing:-.55px;margin:7px 0 4px;color:#f0f2ff}
+.focus-card-top p{max-width:260px;margin:0;font-size:10px;color:#93a0b8;line-height:1.6}
+.focus-live{border:1px solid #2f6558;background:#16362e;color:#92dbc4;
+ font-size:9px;font-weight:850;padding:4px 8px;border-radius:8px;letter-spacing:.5px}
+.focus-card-metrics{background:linear-gradient(135deg,#1d2c3c,#161e2d);
+ border:1px solid #304356;border-radius:12px;padding:17px 16px;margin:13px 0 19px}
+.focus-pnl{display:block;font-size:29px;line-height:1.2;letter-spacing:-1px;
+ font-weight:800;font-variant-numeric:tabular-nums;color:#eeeefa}
+.focus-proxy{font-size:9px;letter-spacing:.55px;color:#8899af;font-weight:800;display:block;margin:6px 0 15px}
+.focus-stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.focus-stats div{border-right:1px solid #344255;min-width:0}
+.focus-stats div:last-child{border-right:0}
+.focus-stats small{display:block;color:#8a9bb4;font-size:8px;letter-spacing:.4px;font-weight:850}
+.focus-stats b{display:block;margin-top:4px;color:#e4edf7;font-size:13px;font-variant-numeric:tabular-nums}
+.focus-feed-head{display:flex;justify-content:space-between;align-items:center;gap:8px;
+ border-bottom:1px solid #324054;padding-bottom:10px;color:#bdcbe2;letter-spacing:.5px;
+ font-weight:800;font-size:10px}
+.focus-feed-head span{font-size:10px;letter-spacing:0;color:#9bb6c6}
+.focus-feed{margin-top:7px;max-height:540px;overflow:auto;scrollbar-width:thin;
+ scrollbar-color:#4b617c transparent;min-height:120px}
+.focus-loading{padding:29px 10px;color:#9aa9c1;font-size:11px;text-align:center}
+.focus-trade{border-bottom:1px solid #2d3546}
+.focus-trade-main{width:100%;border:0;background:transparent;color:inherit;display:grid;
+ grid-template-columns:13px minmax(0,1fr) auto;grid-template-rows:auto auto;
+ gap:4px 9px;padding:12px 6px;text-align:left;align-items:center}
+.focus-trade-main:hover{background:#202b3b}
+.focus-chevron{grid-row:1/3;color:#85c9e9;font-size:14px}
+.focus-trade-identity{display:flex;flex-direction:column;gap:2px;min-width:0}
+.focus-trade-identity strong{color:#e6eaf5;font-size:11px;overflow:hidden;
+ text-overflow:ellipsis;white-space:nowrap}
+.focus-trade-identity small{color:#7c91b0;font-size:9px}
+.focus-trade-right{display:flex;align-items:end;flex-direction:column;gap:2px}
+.focus-trade-status{color:#c0c6d6;font-size:8px;letter-spacing:.6px;font-weight:850}
+.focus-trade-status[data-status="OPEN"]{color:#82ccec}
+.focus-trade-status[data-status="CLOSED"]{color:#83d4b0}
+.focus-trade-status[data-status="PENDING_ENTRY"]{color:#e9c48d}
+.focus-trade-status[data-status="CANCELLED"],.focus-trade-status[data-status="UNRESOLVED"]{color:#bba6a0}
+.focus-trade-pnl{font-size:13px;font-variant-numeric:tabular-nums}
+.focus-trade-caps{grid-column:2/4;color:#95a7bc;font-size:9px}
+.focus-trade-detail{border:1px solid #374759;border-radius:9px;background:#111a29;
+ margin:2px 4px 12px 18px;padding:11px;overflow-wrap:anywhere}
+.focus-trade-detail p{font-size:10px;color:#b7c8df;line-height:1.6;margin:5px 0}
+.focus-trade-leg{display:flex;gap:6px 10px;flex-wrap:wrap;border-top:1px solid #2c3b50;
+ padding:8px 0;font-size:10px;color:#adbed3}
+.focus-trade-leg strong{color:#d0e9fc}
+.focus-trade-detail p.focus-pending{color:#efc58c}
+.focus-links{display:flex;gap:14px;font-size:10px;margin-top:9px}
+.focus-more{width:100%;margin-top:12px;border-radius:9px;background:#222b3e;border:1px solid #3b4a5e;
+ color:#c5e1f6;padding:11px;font-size:10px;font-weight:850}
+.focus-more:hover:not(:disabled){background:#2c3c51}
+.focus-more:disabled{opacity:.48;cursor:default}
+.focus-foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:10px;
+ border-top:1px solid #2b3648;padding:13px 22px;color:#91a4b9;font-size:10px}
+.focus-foot a{color:#a9daf8;font-weight:750}
+@media(max-width:1200px){.focus-grid{grid-template-columns:1fr 1fr}.focus-card:nth-child(2){border-right:0}.focus-card:last-child{border-top:1px solid #2a3447;grid-column:1/-1;border-right:0}.focus-card-top{min-height:75px}}
+@media(max-width:700px){.focus-head{padding:17px;align-items:stretch;flex-direction:column}
+.focus-head h2{font-size:22px}.focus-band{align-items:flex-start}
+.focus-grid{grid-template-columns:1fr}.focus-card{grid-column:auto!important;
+ border-right:0;border-bottom:1px solid #2a3447;padding:15px}
+.focus-card:last-child{border-bottom:0}.focus-feed{max-height:430px}
+.focus-pnl{font-size:26px}.focus-foot{padding:13px}}

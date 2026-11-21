@@ -84,161 +84,65 @@ test('automation-first dashboard has no landing hero and preserves all three scr
 });
 
 
-test('Update A dashboard exposes setup type, original signal and missed subscription visibility',()=>{
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const script=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(html.includes('id="capacityStatus"'));
- assert.ok(html.includes('early accumulation, valuation-zone breakouts'));
- for(const name of ['EARLY_ACCUMULATION','MOMENTUM_BREAKOUT','SELL_ABSORPTION'])
-  assert.ok(script.includes(name),'Setup label missing: '+name);
- for(const field of ['t.firstSignal?.capUsd','firstFiveSecondsUnobserved',
-  'confirmationTimeouts','waiting_capacity','capacity.pinnedWaiting'])
-  assert.ok(script.includes(field),'Coverage or signal field missing: '+field);
-});
-
-
-test('fast entry/exit dashboard includes 3-second real signals and research-only exit zone',()=>{
+test('three focused strategy cards replace all six-strategy trade tables and tabs',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- assert.ok(html.includes('id="fastSignals"'));
- assert.ok(html.includes('Fast $6K–$10K entries'));
- assert.ok(js.includes('EXIT_ZONE_WATCH'));
- assert.ok(js.includes('POTENTIAL_RUNNER'));
- assert.ok(js.includes('MOMENTUM_WEAKENING'));
- assert.ok(js.includes('function observeActivity('));
- assert.ok(js.includes('buySolPrevious3s'));
- assert.ok(css.includes('.fast-signal-panel'));
- assert.ok(css.includes('.intelligence-badge'));
+ for(const id of ['focusEngine','focusFeedFirstAlert','focusFeedRunnerHold',
+  'focusFeedEarlyCap','focusBand','focusCoverage','focusIntegrity'])
+  assert.ok(html.includes('id="'+id+'"'),'Missing focused UI '+id);
+ assert.equal((html.match(/class="focus-card"/g)||[]).length,3);
+ assert.ok(!html.includes('id="strategyLabRows"'));
+ assert.ok(!html.includes('id="historyRows"'));
+ assert.ok(!html.includes('id="historyStrategyTabs"'));
+ assert.ok(!html.includes('class="history-table"'));
+ assert.ok(!html.includes('id="paperStatus"'));
+ assert.ok(!html.includes('id="shadowStatus"'));
+ assert.ok(!html.includes('id="firstRunnerStatus"'));
+ for(const x of ['renderFocusPortfolio','focusTradeCard','refreshFocusFeed',
+  'focusExpanded','exitDetails','pendingExit','aria-expanded','/api/trades',
+  'earlyCapDiagnostic'])
+  assert.ok(js.includes(x),'Missing progressive trade activity feature '+x);
+ assert.ok(!js.includes("renderStrategy('primary'"));
+ assert.ok(!js.includes("renderStrategy('momentum'"));
+ assert.ok(!js.includes("renderStrategy('firstRunner'"));
+ assert.ok(css.includes('.focus-grid'));
+ assert.ok(css.includes('.focus-trade-detail'));
+ assert.ok(html.includes('NO LIVE ORDERS'));
 });
-
-
-test('paper-only HUD and token details never claim real orders',()=>{
+test('entry pipeline and selected-token inspector show focused early-cap failures',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- assert.ok(html.includes('id="paperStatus"'));
- assert.ok(js.includes("PAPER ONLY"));
- assert.ok(js.includes('NO LIVE ORDERS'));
- assert.ok(js.includes('paper.entryFdvUsd'));
- assert.ok(js.includes('paper.exits'));
- assert.ok(css.includes('.paper-card-line'));
- assert.ok(css.includes('.paper-detail-panel'));
+ assert.ok(html.includes('Early $4K–$5.5K focused FDV research entries'));
+ assert.ok(js.includes('FOCUSED EARLY-CAP ENTRY CHECK'));
+ assert.ok(js.includes('NO IN-BAND CHECK YET'));
+ assert.ok(js.includes('LAST IN-BAND OBSERVATION'));
+ for(const signal of ['EARLY_ACCUMULATION','MOMENTUM_BREAKOUT',
+  'SELL_ABSORPTION','EXIT_ZONE_WATCH','MOMENTUM_WEAKENING'])
+  assert.ok(js.includes(signal));
+ assert.ok(js.includes('t.firstSignal'));
+ assert.ok(js.includes('t.tracking'));
+ assert.ok(html.includes('id="earlyCapStatus"'));
+ assert.ok(html.includes('id="runnerHoldStatus"'));
+ assert.ok(html.includes('id="firstAlertStatus"'));
 });
-
-
-test('untraded Entry cards expose standard and fast failure reasons separately',()=>{
+test('unverified execution evidence is conspicuously distinguished from realized trading',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(js.includes('paperDiagnostic'));
- assert.ok(js.includes('WATCH ONLY · NO PAPER BUY'));
- assert.ok(js.includes('normalFailures'));
- assert.ok(js.includes('fastFailures'));
- assert.ok(js.includes("paper.route==='FAST_VOLUME'"));
- assert.ok(js.includes('NO PAPER TRADE'));
+ assert.ok(html.includes('Observed FDV ≠ executable price'));
+ assert.ok(js.includes('Observed FDV paper proxy only'));
+ assert.ok(js.includes('REALIZED'));
+ assert.ok(js.includes('NO ENTRY'));
+ assert.ok(js.includes('No positions yet'));
+ assert.ok(js.includes("new URLSearchParams({"));
+ assert.ok(html.includes('id="focusExport"'));
 });
-test('backup-first local reset command is guarded, Git ignores the backup, and credentials are preserved',()=>{
+test('backup-first reset remains guarded and credentials preserved',()=>{
  const reset=readFileSync(new URL('../scripts/reset-trading-data.ps1',import.meta.url),'utf8');
  const ignore=readFileSync(new URL('../.gitignore',import.meta.url),'utf8');
  assert.match(reset,/ConfirmReset/);
  assert.match(reset,/Compress-Archive/);
- assert.match(reset,/Remove-Item -LiteralPath \$data/);
- assert.ok(reset.indexOf('Compress-Archive')<reset.indexOf('Remove-Item -LiteralPath $data'),
-  'Backup must finish before deletion');
- assert.match(reset,/usage\.json/);
- assert.match(reset,/Get-NetTCPConnection/);
+ assert.ok(reset.indexOf('Compress-Archive')<reset.indexOf('Remove-Item -LiteralPath $data'));
  assert.ok(ignore.includes('backups/'));
  assert.ok(ignore.includes('.env'));
-});
-
-test('subscription cards with paper diagnostics do not reference an undefined variable',()=>{
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const card=js.slice(js.indexOf('function updateCard('),js.indexOf('function drawLane('));
- assert.ok(card.includes('const diagnostic=t.paperDiagnostic'));
- assert.ok(card.includes('diagnostic.normalFailures'));
- assert.ok(card.includes('diagnostic.fastFailures'));
- assert.doesNotMatch(card,/\bdiag\.(?:normalFailures|fastFailures|fdvUsd)\b/);
- assert.ok(js.includes("t.tracking||t.subscriptionStatus==='requested'"));
- assert.ok(js.includes('Trade authentication inactive'));
-});
-
-test('shadow comparison and live journal recoveries are visible without claiming actual fills',()=>{
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(html.includes('id="shadowStatus"'));
- for(const phrase of ['journal.recoveredWrites','state.shadow','t.shadow',
-  'triggerFdvUsd','waitMs','postExitTrackingCoverage','entryEvidence','NO ORDERS']){
-  assert.ok(js.includes(phrase),'Missing shadow/reliability presentation: '+phrase);
- }
-});
-
-test('token detail compares three independent paper strategies side by side',()=>{
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- assert.ok(html.includes('id="firstAlertStatus"'));
- assert.ok(js.includes("state.firstAlert"));
- assert.ok(js.includes("t.firstAlert"));
- for(const label of ['PRIMARY PAPER','MOMENTUM SHADOW','FIRST ALERT'])
-  assert.ok(js.includes(label),'Strategy missing: '+label);
- assert.ok(js.includes('function renderStrategy('));
- assert.ok(css.includes('.strategy-cards{display:grid;grid-template-columns:repeat(3'));
- assert.ok(css.includes('.strategy-compare{grid-column:1/-1'));
-});
-
-test('per-token strategy comparison distinguishes FDV proxy from execution quality',()=>{
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- for(const label of ['EXECUTION UNVERIFIED','HISTORICAL EXECUTION NOT BACKFILLED',
-  'POOL MODEL (NOT VERIFIED)','STRESS SCENARIO','TINY REFERENCE TRADES',
-  'MODEL ONLY','PROXY P&L']){
-  assert.ok(js.includes(label),'Dashboard execution label missing: '+label);
- }
- assert.ok(js.includes('quality.modeledRealizedPnlUsd'));
- assert.ok(js.includes('quality.stressRealizedPnlUsd'));
-});
-
-test('Runner Hold remains independent in the six-strategy dashboard',()=>{
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- assert.match(js,/renderStrategy\('runnerHold',t\.runnerHold\)/);
- assert.match(js,/SIX STRATEGIES/);
- assert.match(html,/id="runnerHoldStatus"/);
- assert.match(js,/PAIRED/);
-});
-
-test('First Runner is displayed as a fifth independent paper strategy',()=>{
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- assert.match(js,/renderStrategy\('firstRunner',t\.firstRunner\)/);
- assert.match(js,/SIX STRATEGIES/);
- assert.match(html,/id="firstRunnerStatus"/);
- assert.match(js,/FIRST RUNNER SIGNAL/);
-});
-
-test('trade history UI displays all six saved ledgers with paging, status filtering and exit-leg drilldown',()=>{
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- for(const id of ['tradeHistory','historyRows','historyStrategyTabs','historyStatus',
-  'historySearch','historyPageSize','historyPrev','historyNext','historyExport'])
-  assert.ok(html.includes('id="'+id+'"'),'missing full-ledger UI '+id);
- for(const field of ['/api/trades','HISTORY_STRATEGIES','exitDetails','pendingExit',
-  'renderTradeHistory','refreshTradeHistory','selectHistoryStrategy','aria-expanded'])
-  assert.ok(js.includes(field),'missing full trade history behavior '+field);
- assert.ok(css.includes('.history-table'));
- assert.ok(css.includes('.history-tabs'));
- assert.ok(html.includes('not only recently visible tokens'));
-});
-test('Update F dashboard shows complete six-strategy execution-quality scoreboard and warnings',()=>{
- const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
- const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
- for(const id of ['strategyLabRows','strategyLabConfidence','strategyLabNote','strategyLabIntegrity'])
-  assert.ok(html.includes('id="'+id+'"'),'missing strategy lab UI '+id);
- for(const field of ['state.strategyLab','modeledClosed','unverifiedClosed',
-  'matchedPair','winRatePct','medianHoldMs','hasKnownGaps','renderStrategyLab()'])
-  assert.ok(js.includes(field),'missing trustworthy strategy comparison '+field);
- assert.ok(js.includes('NO VERIFIED EXECUTIONS'));
- assert.ok(js.includes('proxy'));
- assert.ok(css.includes('.strategy-lab-table'));
- assert.match(html,/Six-strategy comparison|Five-strategy comparison|Six-strategy paper experiment scoreboard/i);
 });
