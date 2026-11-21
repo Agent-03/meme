@@ -69,6 +69,7 @@ export function protectQuotaSubscriptions(tokens,activeMints,slots,{focused=fals
  // A pending sell intent remains part of an OPEN position.
  const important=t=>t&&(
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+  ['OPEN','PENDING_ENTRY'].includes(t.selectiveFirstAlertStatus)||
   t.runnerHoldStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
   (!focused&&(['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
@@ -94,6 +95,7 @@ export function chooseStaleRecoveryProbe(tokens,activeMints,plannedMints,{
  const byMint=new Map(tokens.map(t=>[t.mint,t]));
  const critical=t=>t&&(
   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+  ['OPEN','PENDING_ENTRY'].includes(t.selectiveFirstAlertStatus)||
   t.runnerHoldStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus)||
   (!focused&&['OPEN','PENDING_ENTRY'].includes(t.paperStatus)));
