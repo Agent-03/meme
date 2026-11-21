@@ -736,7 +736,8 @@ function create(event){
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
   candidate.shadowStatus!=='OPEN'&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.paperStatus)&&
-  !['PENDING_ENTRY','OPEN'].includes(candidate.firstRunnerStatus));
+  !['PENDING_ENTRY','OPEN'].includes(candidate.firstRunnerStatus)&&
+  !['PENDING_ENTRY','OPEN'].includes(candidate.earlyCapStatus));
  while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
  if(!demo)enqueueMetadata(t);else t.metadata='demo';
  emit();
