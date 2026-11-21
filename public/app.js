@@ -403,14 +403,15 @@ function makeInspector(t){
  replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
  source.append(replayLink);risks.append(source);
  const compare=e('section','strategy-compare');
- compare.append(e('div','detail-label','FOUR STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
+ compare.append(e('div','detail-label','FIVE STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
  const strategyCards={};
  const compareCards=e('div','strategy-cards');
  for(const [key,name,note]of [
   ['primary','PRIMARY PAPER','Confirmed momentum + target/stop rules'],
   ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
   ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
-  ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits']
+  ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
+  ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -546,7 +547,7 @@ function updateInspector(t){
   const trigger=position.pendingExit||exit;
   const bits=[
    'ENTRY '+(Number.isFinite(entry)?usd(entry):'AWAITING NEXT TRADE'),
-   position.alertFdvUsd!=null?'ALERT '+usd(position.alertFdvUsd):null,
+   position.alertFdvUsd!=null?(key==='firstRunner'?'FIRST RUNNER SIGNAL ':'ALERT ')+usd(position.alertFdvUsd):null,
    exit?'EXIT '+usd(exit.observedFdvUsd):null,
    trigger?'RULE '+(trigger.reason||'').replaceAll('_',' '):null,
    exit&&Number.isFinite(exit.triggerFdvUsd)?
@@ -584,6 +585,7 @@ function updateInspector(t){
  renderStrategy('momentum',shadow);
  renderStrategy('firstAlert',t.firstAlert);
  renderStrategy('runnerHold',t.runnerHold);
+ renderStrategy('firstRunner',t.firstRunner);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -713,6 +715,16 @@ function render(){
  $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
   ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
   ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
+ const firstRunner=state.firstRunner||{};
+ $('firstRunnerStatus').textContent=firstRunner.enabled?
+  'FIRST RUNNER OPEN '+num(firstRunner.open??0,0)+
+  ' · PENDING '+num(firstRunner.pending??0,0)+
+  ' · CLOSED '+num(firstRunner.closed??0,0)+
+  ' · PROXY '+(Number(firstRunner.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(firstRunner.totalClosedRealizedProxyPnlUsd??0)+
+  ' · PAIRED '+num(firstRunner.pairedWithFirstAlert??0,0)+
+  ' · Δ '+(Number(firstRunner.pairedDifferenceUsd??0)>=0?'+':'')+
+   usd(firstRunner.pairedDifferenceUsd??0):'FIRST RUNNER OFF';
  const runnerHold=state.runnerHold||{};
  $('runnerHoldStatus').textContent=runnerHold.enabled?
   'RUNNER HOLD OPEN '+num(runnerHold.open??0,0)+
