@@ -86,15 +86,18 @@ function computeSentimentEvidence(observations,now,sessionStartedAt,rules){
  const threeSamples=sampleWindow(observations,now,180000,sessionStartedAt);
  const breadthInfo=breadth(threeSamples);
  const risk=observedPriceRisk(threeSamples);
- const observedSince= [...observations.tokens.values()].filter(t=>
-  finite(t.lastTradeAt)&&t.lastTradeAt>=sessionStartedAt&&
-  t.lastTradeAt>=now-180000);
- const crossing=observedSince.filter(t=>finite(t.observedTenKCrossedAt)&&
-  t.observedTenKCrossedAt>=sessionStartedAt&&
-  t.observedTenKCrossedAt>=now-180000).length;
- const continuation=observedSince.filter(t=>finite(t.observedRunnerContinuedAt)&&
-  t.observedRunnerContinuedAt>=sessionStartedAt&&
-  t.observedRunnerContinuedAt>=now-180000).length;
+ // Bound every timestamp by NOW, not merely a lower cutoff. This is
+ // critical for synthetic replay, out-of-order test data and all future
+ // event sources: a later $10K/$20K crossing must not leak into an
+ // earlier sentiment classification. Never condition on lastTradeAt
+ // being recent: a crossing itself is the causal observation.
+ const from=Math.max(sessionStartedAt,now-180000);
+ const current=[...observations.tokens.values()];
+ const observedDuring=(t,key)=>finite(t[key])&&
+  t[key]>=from&&t[key]<=now;
+ const crossing=current.filter(t=>observedDuring(t,'observedTenKCrossedAt')).length;
+ const continuation=current.filter(t=>
+  observedDuring(t,'observedRunnerContinuedAt')).length;
  const mints=three.tokens;
  const crossingsFraction=mints>=3?Math.min(1,crossing/mints):null;
  const continuedFraction=crossing?Math.min(1,continuation/crossing):null;
@@ -137,7 +140,14 @@ function computeSentimentEvidence(observations,now,sessionStartedAt,rules){
   reasons.push('OBSERVATIONS_STALE');
  if(!finite(score))reasons.push('SCORING_FACTORS_INCOMPLETE');
  const qualifying=reasons.length===0;
- const gapTokens=phase.windows?.[180000]?.knownGapLaunches??0;
+ // Launch-only gap counters miss gaps on tokens launched BEFORE the
+ // 3-minute window that are still being actively traded. Audit all
+ // tokens contributing actual covered trade samples in this window.
+ const activeTokens=unique(threeSamples,'mint');
+ const activeGapTokens=[...activeTokens].filter(mint=>
+  (observations.tokens.get(mint)?.coverageGaps??0)>0).length;
+ const gapTokens=Math.max(phase.windows?.[180000]?.knownGapLaunches??0,
+  activeGapTokens);
  const confidence=qualifying?
   (three.trades>=50&&mints>=8&&three.buyers>=12&&gapTokens===0?
    'HIGH':'MEDIUM'):(reasons.some(x=>x==='TRADE_FEED_NOT_HEALTHY'||
@@ -156,7 +166,8 @@ function computeSentimentEvidence(observations,now,sessionStartedAt,rules){
    trackedLaunchOutcomes:phase.trackedLaunchOutcomes,
    observedTokens3m:mints,coveredTrades3m:three.trades,
    recentTradeAgeMs:finite(three.latestAt)?now-three.latestAt:null,
-   knownGapLaunches3m:gapTokens,
+   knownGapLaunches3m:phase.windows?.[180000]?.knownGapLaunches??0,
+   activeTokensWithRecordedGaps3m:activeGapTokens,
    providerCompletenessVerified:false,
    journalTailIncomplete:!!phase.journalRecovery?.tailIncomplete,
    knownTruncation:!!phase.windows?.[180000]?.knownTruncation},
