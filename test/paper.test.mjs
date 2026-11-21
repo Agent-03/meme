@@ -100,3 +100,25 @@ test('paper signal cannot be reused to open a second position for the same token
  assert.equal(closed.status,'CLOSED');
  assert.equal(stepPaper(closed,tick(4,6450),r).events.length,0);
 });
+
+
+test('stale SOL/USD valuation cannot manufacture a take-profit or a protective stop fill',()=>{
+ let p=stepPaper(null,tick(1,6500),r).position;
+ p=stepPaper(p,tick(2,6600),r).position;
+ const oldQuote=stepPaper(p,tick(3,15000,T+2200,{
+  quoteAt:T-180000}),r);
+ assert.equal(oldQuote.position.status,'OPEN');
+ assert.equal(oldQuote.position.exits.length,0);
+ assert.equal(oldQuote.events.length,0);
+ const restored=stepPaper(oldQuote.position,tick(4,15100,T+2400),r);
+ assert.equal(restored.position.status,'CLOSED');
+ assert.equal(restored.position.exits[0].reason,'FINAL_TARGET');
+});
+test('an incomplete paper entry cancels on stream disconnect without a fabricated buy',()=>{
+ const pending=stepPaper(null,tick(1,6500),r).position;
+ const after=stepPaper(pending,tick(2,7000,T+850,{
+  tracking:false,isNewTrade:false}),r);
+ assert.equal(after.position.status,'CANCELLED');
+ assert.equal(after.events[0].action,'CANCEL');
+ assert.equal(after.position.entryFdvUsd,null);
+});
