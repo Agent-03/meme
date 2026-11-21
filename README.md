@@ -22,21 +22,21 @@ For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run
 
 The scanner can now **automatically simulate an entry on the first qualified early-volume signal**. It never interacts with a wallet, signs a blockchain transaction, or sends a buy/sell order. A launch event alone never opens a position: the engine requires a confirmed, current trade subscription; a fresh SOL/USD quote; a valid estimated FDV in the configured entry range; 3-second buying SOL volume of at least 0.6 SOL; at least three distinct buying wallets; positive net SOL buying; at least 1 SOL purchased in the last five seconds; and no excessive single-wallet buy concentration. These are unvalidated paper-research heuristics, not proof that buyers are independent or that a token is safe.
 
-**To avoid look-ahead bias, the detecting transaction does not fill the paper trade.** The scanner first writes \`SIGNAL / PENDING_ENTRY\`, then checks the *next separately observed trade*. It opens the simulated position only if the new quote still passes the entry rules (default $6K–$8.5K estimated FDV) within 3.5 seconds. Otherwise it cancels. Each mint receives at most one paper-entry attempt unless a future feature explicitly enables a retry.
+**To avoid look-ahead bias, the detecting transaction does not fill the paper trade.** The scanner first writes \`SIGNAL / PENDING_ENTRY\`, then checks the *next separately observed trade*. It waits at least **three seconds** after the signal, requires **at least two separate eligible trade observations** and buying across adjacent three-second windows (including at least 0.15 SOL in the earlier window), then uses the next qualifying observed trade as the paper-entry proxy. The signal expires after **nine seconds** or cancels earlier if the FDV races beyond the configured $6K–$8.5K entry band. No trade is opened simply because a timer expired. Each mint receives at most one paper-entry attempt unless a future feature explicitly enables a retry.
 
 The default trade is a **$100 simulated stake** (not real dollars invested):
 
 - At **$10K FDV**, the paper model takes 70% of the original position off.
 - At **$15K FDV**, it closes the remaining 30%, if not already exited.
 - If observed FDV **returns to entry after moving at least 1% in favor**, it exits any remainder at the *next observed value*. If it falls more than 0.5% below entry without first rising, it triggers the protective exit at the next observed value instead.
-- A strong **EXIT_WARNING** can close the entire paper position early, and **VOLUME DOWN** after first profit can close the remainder. After a 60-second holding period, the position closes on the next received price observation, not on a made-up candle.
+- **EXIT_WARNING** only closes a paper position when corroborated by actual adverse five-second SOL flow or a meaningful fall from the position's observed peak. After the first take-profit, a short **VOLUME DOWN** badge alone will not close the remainder; a meaningful pullback plus weakening demand or a 12% observed trailing drop is required. At 60 seconds, a *soft* time review exits only with adverse flow or drawdown. An absolute 180-second limit can close at the next fresh observed trade. The original return-to-entry stop and $10K/$15K targets remain.
 - If the stream disconnects or stops reporting trades, **no theoretical stop-loss or profit fill is invented**. A pending order can cancel, while an open paper position remains unpriced until the next trade. Dismissing a token with an open paper position marks it **UNRESOLVED**, not a profitable exit.
 
 On a first **OPEN**, the qualifying token automatically joins **Entries**, stays pinned even after the paper trade closes, and is only removed on manual dismissal. Open paper positions get subscription priority over inactive pins; if provider capacity still prevents monitoring, the API displays an explicit **unmonitored open-paper** warning.
 
 The simulator uses the **ratio of observed estimated FDVs** to calculate a *proxy* paper P&L with assumed 1% adverse slippage and 0.3% fees per side. That is **not a modeled real fill**, because no token-level depth, spread, pool state, token quantity or price-impact validation is available. The displayed proxy profit/loss is **not realized or executable profit**, even when labeled CLOSED. This is particularly important for thinly traded or bundled Pump.fun launches.
 
-Paper actions are journaled as \`paper_trade\` events, and \`npm.cmd run replay -- YOUR_TOKEN_MINT\` includes a \`paperSimulation\` section listing the original signal, next observed entry, take-profit portions, return-to-entry stop, estimated fees/slippage and net proxy P&L. The durable local ledger \`.data/paper-positions.json\` preserves all attempts and closed results across restarts. The terminal shows paper open/closed counts and proxy totals, plus each token's complete paper state and alert history.
+Each paper close now records its exact exit reason and observed exit FDV; the card also shows the latest observed FDV separately so an exit can be audited if the token keeps moving. Paper actions are journaled as \`paper_trade\` events, and \`npm.cmd run replay -- YOUR_TOKEN_MINT\` includes a \`paperSimulation\` section listing the original signal, next observed entry, take-profit portions, return-to-entry stop, estimated fees/slippage and net proxy P&L. The durable local ledger \`.data/paper-positions.json\` preserves all attempts and closed results across restarts. The terminal shows paper open/closed counts and proxy totals, plus each token's complete paper state and alert history.
 
 Optional \`.env\` settings (defaults shown):
 
@@ -52,6 +52,11 @@ PAPER_ENTRY_SLIPPAGE_BPS=100
 PAPER_EXIT_SLIPPAGE_BPS=100
 PAPER_FEE_BPS=30
 PAPER_MAX_HOLD_MS=60000
+PAPER_CONFIRM_MS=3000
+PAPER_ENTRY_TIMEOUT_MS=9000
+PAPER_MIN_PREVIOUS_3S_BUY_SOL=0.15
+PAPER_ABSOLUTE_MAX_HOLD_MS=180000
+PAPER_POST_TP_TRAIL_PCT=0.12
 MAX_OPEN_PAPER_POSITIONS=20
 ~~~
 
