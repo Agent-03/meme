@@ -1,3 +1,7 @@
+import {createReadStream} from 'node:fs';
+import {readdir} from 'node:fs/promises';
+import {join} from 'node:path';
+import {createInterface} from 'node:readline';
 // PHASE A — descriptive market observation foundation, NOT a trading signal.
 // Every measurement is based only on received launch/trade/subscription events.
 // A first observed price above a threshold is NEVER counted as a crossing.
@@ -414,4 +418,39 @@ export function applyHistoricalMarketEvent(ledger,e){
   solUsd:e.solUsd,solUsdAt:e.solUsdAt,wallet:e.wallet,
   confirmed:true,feedHealthy:ledger.feedStatus==='HEALTHY'});
  return [];
+}
+
+// Important: the generic per-mint replay API filters global events.
+// This independent tail reader must also consume feed_health_transition,
+// which has no mint, or post-checkpoint trades could be misclassified.
+export async function* streamMarketObservationJournal({
+ directory='.data/journal',fromAt=0
+}={}){
+ const startDay=new Date(Math.max(0,fromAt)).toISOString().slice(0,10);
+ const names=(await readdir(directory).catch(e=>{
+  if(e.code==='ENOENT')return [];
+  throw e;
+ })).filter(name=>/^\d{4}-\d{2}-\d{2}\.ndjson$/.test(name)&&
+  name.slice(0,10)>=startDay).sort();
+ const seen=new Set();
+ for(const name of names){
+  const read=createInterface({input:createReadStream(join(directory,name),
+   {encoding:'utf8'}),crlfDelay:Infinity});
+  try{
+   for await(const line of read){
+    if(!line.trim())continue;
+    let e;
+    try{e=JSON.parse(line)}catch{
+     throw Error('Malformed NDJSON observation journal tail: '+name);
+    }
+    if(e?.schema!==1||!finite(e.at)||e.at<fromAt||
+     typeof e.type!=='string')continue;
+    const key=typeof e.runId==='string'&&Number.isSafeInteger(e.seq)?
+     e.runId+':'+e.seq:null;
+    if(key&&seen.has(key))continue;
+    if(key)seen.add(key);
+    yield e;
+   }
+  }finally{read.close()}
+ }
 }
