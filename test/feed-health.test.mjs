@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions}
+import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe}
  from '../feed-health.mjs';
 const t=200000;
 const base={now:t,connected:true,authed:true,confirmed:3,
@@ -80,4 +80,39 @@ test('paper coverage must not be declared healthy in a demo-unauthed scenario',(
  const s=assessTradeFeed({now:t,demo:true,connected:false,authed:false});
  assert.equal(s.status,'HEALTHY');
  assert.equal(s.source,'demo');
+});
+
+test('stale-feed canary replaces an idle monitor but preserves open paper subscriptions',()=>{
+ const tokens=[
+  {mint:'open',paperStatus:'OPEN',entryPinnedAt:100,launched:500},
+  {mint:'idle',stage:'MONITORING',entryPinnedAt:null,launched:t-100000},
+  {mint:'pin',stage:'ENTRY_WATCH',entryPinnedAt:200,launched:t-100000},
+  {mint:'new',stage:'QUEUED',entryPinnedAt:null,launched:t-2000}
+ ];
+ const first=chooseStaleRecoveryProbe(tokens,
+  new Set(['open','idle','pin']),['new'],{now:t,lastProbeAt:null,slots:3,intervalMs:60000});
+ assert.equal(first.probeMint,'new');
+ assert.deepEqual(first.mints,['open','pin','new']);
+ const throttled=chooseStaleRecoveryProbe(tokens,
+  new Set(first.mints),['idle'],{now:t+500,lastProbeAt:t,slots:3,intervalMs:60000});
+ assert.equal(throttled.probeMint,null);
+ assert.deepEqual(throttled.mints,first.mints);
+});
+test('stale recovery probes can rotate an idle pin, but never all-critical positions',()=>{
+ const tokens=[
+  {mint:'open',paperStatus:'OPEN',entryPinnedAt:100,launched:500},
+  {mint:'idle-pin',entryPinnedAt:150,stage:'ENTRY_WATCH',launched:600},
+  {mint:'fresh',entryPinnedAt:null,stage:'QUEUED',launched:t-100}
+ ];
+ const probe=chooseStaleRecoveryProbe(tokens,
+  ['open','idle-pin'],['fresh'],{now:t,slots:2});
+ assert.deepEqual(probe.mints,['open','fresh']);
+ assert.equal(probe.probeMint,'fresh');
+ const critical=[{mint:'open',paperStatus:'OPEN',entryPinnedAt:100},
+  {mint:'pending',firstAlertStatus:'PENDING_ENTRY',entryPinnedAt:110},
+  {mint:'fresh',stage:'QUEUED',entryPinnedAt:null,launched:t-100}];
+ const noEviction=chooseStaleRecoveryProbe(critical,
+  ['open','pending'],['fresh'],{now:t,slots:2});
+ assert.deepEqual(noEviction.mints,['open','pending']);
+ assert.equal(noEviction.probeMint,null);
 });
