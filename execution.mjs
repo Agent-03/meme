@@ -198,3 +198,20 @@ export function summarizeExecution(position){
    'Model-only results are NOT verified fills. Unverified observations cannot support an execution-adjusted profit number. Stress uses half the observed reserve and 300 additional bps cost per side.'
  };
 }
+
+export function summarizeExecutionCohort(positions){
+ const closed=[...positions].filter(p=>p.status==='CLOSED');
+ const assessed=closed.map(summarizeExecution);
+ const modeled=assessed.filter(x=>x.status==='MODEL_ONLY');
+ const unverified=assessed.filter(x=>x.status==='UNVERIFIED');
+ const legacy=assessed.filter(x=>x.status==='LEGACY_UNASSESSED');
+ const sum=(a,key)=>rounded(a.reduce((t,x)=>t+(x[key]||0),0));
+ return {
+  closed:closed.length,modeledClosed:modeled.length,
+  unverifiedClosed:unverified.length,legacyUnassessedClosed:legacy.length,
+  tinyReferenceExitObservations:assessed.reduce((n,x)=>n+x.tinyReferenceExitCount,0),
+  modeledSubsetPnlUsd:sum(modeled,'modeledRealizedPnlUsd'),
+  stressSubsetPnlUsd:sum(modeled,'stressRealizedPnlUsd'),
+  note:'Modeled subset P&L is NOT full-strategy P&L: excludes unverified and legacy trades. Reserve impact is hypothetical and no fill is verified.'
+ };
+}
