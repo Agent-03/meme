@@ -22,7 +22,8 @@ test('all five strategies retain mandatory open/pending trade-coverage slots',()
  assert.equal(plan.protectedTotal,5);
  assert.equal(plan.protectedSelected,5);
  assert.equal(plan.protectedWaiting.length,0);
- assert.equal(plan.capacityConflict,false);
+ assert.equal(plan.protectedConflict,false);
+ assert.equal(plan.capacityConflict,true,'Optional pinned watchlist capacity still reports an overflow');
  assert.equal(plan.reservedForFreshLaunches,1);
  assert.equal(plan.mints.length,6);
  for(const p of mandatory)assert.ok(plan.mints.includes(p.mint),p.mint);
