@@ -476,6 +476,9 @@ function updateInspector(t){
    ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
    ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
    ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+pendingExit+postExit+observedPeak+
+   (paper.monitoring?.status==='INTERRUPTED'?
+    ' · STOP MONITORING INTERRUPTED':paper.monitoring?.status==='ENDED_UNRESOLVED'?
+    ' · UNSOLD · MONITORING ENDED':'')+
    ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
     usd(paper.realizedProxyPnlUsd??0)+
    (paper.unrealizedProxyPnlUsd!=null?
@@ -487,7 +490,8 @@ function updateInspector(t){
     ' · legacy exit: decision-to-fill gap unavailable';
    return e('div','paper-exit-row',x.reason+' · '+num(x.fraction*100,0)+'% @ '+
     usd(x.observedFdvUsd)+' FDV · PROXY '+(x.proxyPnlUsd>=0?'+':'')+
-    usd(x.proxyPnlUsd)+trigger);
+    usd(x.proxyPnlUsd)+trigger+
+   (x.coverageGapAfterTrigger?' · GAP BETWEEN TRIGGER AND OBSERVED FILL':'');
   }));
   const evidence=paper.entryEvidence;
   if(evidence)o.paperDetails.textContent+=' · ENTRY FLOW 3S '+num(evidence.buySol3s,2)+
@@ -549,6 +553,16 @@ function updateInspector(t){
     ' · '+num(exit.waitMs,0)+'ms':null,
    position.status==='OPEN'&&!position.pendingExit?'AWAITING SELL / STOP':null,
    position.pendingExit?'WAITING FOR NEXT OBSERVED FILL PROXY':null,
+   position.monitoring?.status==='INTERRUPTED'?
+    'MONITORING INTERRUPTED · STOP CANNOT BE OBSERVED':null,
+   position.monitoring?.status==='ENDED_UNRESOLVED'?
+    'MONITORING ENDED · UNSOLD PAPER POSITION':null,
+   position.monitoring?.status==='OBSERVING'?
+    'LIVE TRADE OBSERVATIONS · NOT EXECUTABLE GUARANTEE':null,
+   position.monitoring?.gaps>0?
+    'HISTORICAL COVERAGE GAPS '+position.monitoring.gaps:null,
+   exit?.coverageGapAfterTrigger?
+    'TRIGGER-TO-FILL COVERAGE GAP · EXIT NOT CONTIGUOUS':null,
    quality?.status==='MODEL_ONLY'&&Number.isFinite(quality.modeledRealizedPnlUsd)?
     'POOL MODEL (NOT VERIFIED) '+(quality.modeledRealizedPnlUsd>=0?'+':'')+
      usd(quality.modeledRealizedPnlUsd):null,
