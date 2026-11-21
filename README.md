@@ -1,4 +1,4 @@
-# MEME RADAR · Autonomous Token Intelligence v3.3
+# MEME RADAR · Autonomous Token Intelligence — Update A
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
@@ -18,6 +18,40 @@ npm.cmd start
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
 
+## Update A — diversified entry screening and protected discovery
+
+MEME RADAR no longer requires a coin to print exactly **$9K–$10K** while every five-second signal aligns. That remains the **preferred** valuation area, not an absolute filter. The decision engine now recognizes three experimental **research candidate** setups:
+
+| Setup | How it qualifies | Default valuation |
+|---|---|---|
+| **EARLY_ACCUMULATION** | Multiple distinct buying wallets, positive SOL flow and a recent buy | $6.5K–$10K indicative USD FDV |
+| **MOMENTUM_BREAKOUT** | Same trade-flow checks, plus observed valuation growth of at least 8% from a previously observed FDV at/below $10K within the first 60 seconds | Above $10K up to $25K USD FDV |
+| **SELL_ABSORPTION** | Direct creator sale followed by multiple buyers and an observed valuation recovery of at least 3% since the sale | $6.5K–$18K indicative USD FDV |
+
+Each setup requires positive economic buy pressure (by observed SOL, not only trade count), multiple distinct buying wallets, and at least one recent buy. Wallet independence/beneficial ownership cannot be inferred merely from different addresses. A direct developer sale is risk context, not an automatic rejection. A severe sell-driven observed collapse still disqualifies a **new** token, while a **previously pinned Entry** stays pinned and shows a risk warning.
+
+Original setup, signal time, estimated USD FDV and qualifying 15-second trade-flow metrics are saved to `.data/entries.json` and separately in the rolling token snapshot. Older pinned entries will not have a historical first signal retroactively invented.
+
+### Coverage-aware subscription scheduling
+
+The server protects up to `DISCOVERY_SLOT_RESERVE=3` of the `MAX_TRACKED_TOKENS` slots when fresh eligible launches are awaiting their initial trade sample. If there are no fresh candidates, pinned Entries can use the unused capacity. When there are more pinned Entries than slots, **not all can remain continuously streamed**; the API and terminal explicitly show pinned entries waiting for capacity. Dismissing old Entries or upgrading the provider's subscription allowance is necessary for uninterrupted monitoring of every pin. For one configured slot, pins retain that slot; a fresh launch cannot be sampled simultaneously.
+
+Subscriptions that are requested but not acknowledged within 10 seconds are counted as unconfirmed; pinned tokens retry with bounded backoff. The terminal shows explicit **REQUESTED / CONFIRMED / LATE / GAP / RETRY / NO SLOT** statuses. The first-confirmation delay is measured from receipt of the launch event, **not authoritative Solana block time**. A prompt subscription does not guarantee every launch-slot sniper buy was seen. This update does **not** backfill missed transactions; historical backfill and wallet tracing belong to later updates.
+
+Configure in your `.env` (existing settings aren't overwritten by git pull):
+
+```env
+MAX_TRACKED_TOKENS=12
+DISCOVERY_SLOT_RESERVE=3
+ENTRY_WATCH_MIN_USD=9000
+ENTRY_WATCH_MAX_USD=10000
+EARLY_ENTRY_MIN_USD=6500
+BREAKOUT_MAX_USD=25000
+ABSORPTION_MAX_USD=18000
+```
+
+These thresholds are **unvalidated research heuristics**; they are not an automated trading strategy or a guarantee of finding all runners. Trading feasibility, bundle/insider ownership, slippage and execution remain unverified. No wallet or order execution exists in this project.
+
 ## Workspace-first automated terminal
 
 The large landing hero and oversized summary cards have been removed. The dashboard opens on a compact automation status strip, **live data-backed terminal activity log**, and three immediately accessible scrolling token lists. Activity lines are derived from new launch messages, live trade-message counts, confirmed subscriptions and pinned entries; they are **not synthetic signals** in live mode. Token cards are compact and rounded, with FDV, selected rolling buy/sell counts, cumulative buy/sell counts, and current risk labels. Values animate in roughly **105ms**, new rows in 105ms and removed rows in 90ms; reduced-motion settings disable these effects.
@@ -28,7 +62,7 @@ Subscriptions and other lanes preserve their DOM rows across refreshes, preventi
 
 ## List navigation and counters
 
-On wide screens the lists are side by side. **On narrower screens use the visible `01 Launches` / `02 Subscriptions` / `03 Entries` tabs** directly above the lists. `Entries` is shown even if it has no qualified candidates; an empty Entries list does not mean the UI failed to render. Click the Entries tab to see its eligibility explanation. A token only appears as an entry-watch candidate after passing all configured checks. No buy orders are placed.
+On wide screens the lists are side by side. **On narrower screens use the visible `01 Launches` / `02 Subscriptions` / `03 Entries` tabs** directly above the lists. `Entries` is shown even if it has no qualified candidates; an empty Entries list does not mean the UI failed to render. Click the Entries tab to see its eligibility explanation. A token appears in Entries when one of the configured setup types qualifies; it remains pinned until dismissal. No buy orders are placed.
 
 Each token now shows **TOTAL BUY / SELL**, which accumulates over all trades observed by MEME RADAR while subscribed, and a separate **selected-window BUY / SELL**, which intentionally decays as old messages age out of 1s–5m windows. These are different measurements.
 
@@ -40,7 +74,7 @@ The latest 240 token records and their lifetime counters are saved every 2 secon
 |---|---|---|
 | **01 Launches** | Every recently detected token, including queued, subscribed, rejected and expired launches. | On PumpDev `create` events |
 | **02 Subscriptions** | Tokens whose trade-stream subscription has been confirmed by PumpDev or whose subscribed trades have actually arrived. Displays `SAMPLING`, `MONITORING`, `ENTRY WATCH`. | Provider `subscribed` acknowledgements, trade messages and subscription rotation |
-| **03 Entries** | **Entry-watch candidates only**, **not orders**: observed USD FDV within the selected zone plus sustained SOL buy flow, unique buyers, and fast-window confirmation. | On live trade events; candidates disappear when conditions fail |
+| **03 Entries** | Pinned research candidates from any of the three setup types; shows original signal and current risk separately, **not orders**. | Persists until you explicitly dismiss a token; coverage may pause when slots are full |
 
 Click any token in any list to open the detailed inspector showing its mint, metadata, valuation curve, selected-window trade metrics, developer wallet and direct sales, early buying cohort, independent social references and the **specific subscription decision reason**.
 
@@ -49,7 +83,7 @@ Click any token in any list to open the detailed inspector showing its mint, met
 - **QUEUED**: A new token awaits a sampling slot. Priority favors promising valuation areas, fresh tokens and currently strong subscriptions. Launches far above the configurable early-entry cap are not prioritized for initial subscription.
 - **SAMPLING**: Subscription accepted; sample raw buy/sell events over several seconds. Count distinct buyer wallets and **actual SOL trade volume**, not merely transaction count.
 - **MONITORING**: Sustained buying activity and enough distinct buyers merit continued attention. Developer selling is a **risk flag, not an automatic disqualification**.
-- **ENTRY_WATCH**: Indicative USD fully diluted market valuation (FDV) is **$9,000–$10,000** by default, with at least four buys, three distinct buyers, `0.35 SOL` of buy volume in 15 seconds, buy-share `>= 57%`, positive net SOL volume, and recent five-second buying. If a direct creator sale occurred, subsequent independent observed buyers must absorb enough volume before promotion. This is **not a buy recommendation or order**.
+- **ENTRY_WATCH**: Any of the three configurable setups qualifies with multiple distinct buyers, 0.35 SOL of observed 15-second buying volume, positive net trade flow and a fresh five-second buy. A developer sale is assessed for subsequent buying response; it does not automatically reject the token. **No trade order is placed**.
 - **REJECTED**: An experimental disqualification rule observes a fall of `>= 40%` from observed peak FDV **along with** at least three recent sells and high selling volume relative to buying. The engine labels this a **suspected rug-like collapse**, not confirmed fraud. Rejected mints are persisted locally in `.data/rejections.json` and won't automatically resubscribe.
 - **EXPIRED**: An unproductive sample, stale trading activity, unconfirmed provider subscription, or elapsed monitoring period frees the slot. Expiration is not the same as a confirmed rug.
 - If a watched token loses its entry conditions but remains active, it moves back to **MONITORING**.
