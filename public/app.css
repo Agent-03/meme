@@ -335,3 +335,15 @@ footer{padding:13px 2px;opacity:.65}
  .strategy-card-pnl{font-size:19px}
  .strategy-compare{grid-column:1/-1}
 }
+
+/* Independent trade-delivery health: transport CONNECTED does not imply trades. */
+#feedHealthStatus{font-weight:850;letter-spacing:.28px}
+#feedHealthStatus[data-status="HEALTHY"]{color:#81c8b5}
+#feedHealthStatus[data-status="STALE"],
+#feedHealthStatus[data-status="QUOTA_LIMITED"]{color:#ffbf78}
+#feedHealthStatus[data-status="DISCONNECTED"]{color:#ef9ba6}
+#feedHealthStatus[data-status="QUIET"],
+#feedHealthStatus[data-status="AWAITING_TRADES"],
+#feedHealthStatus[data-status="AWAITING_COVERAGE"]{color:#a1a6bd}
+#streamStatus[data-feed-status="STALE"],
+#streamStatus[data-feed-status="QUOTA_LIMITED"]{color:#ffbf78}

@@ -44,6 +44,19 @@ class MockProviderSocket{
     if(i===1)this.message({...e}); // Provider retransmission must NOT count twice.
    },i*240);
   });
+  if(process.env.TEST_MOCK_FEED_STALL==='1'){
+   // Synthetic launch-only period after trade messages stop.
+   ['B','C','D'].forEach((letter,i)=>setTimeout(()=>{
+    this.message({txType:'create',mint:letter.repeat(40)+'pump',
+     name:'Launch While Trades Stalled',symbol:'STALL',
+     marketCapSol:62,signature:'StallLaunch'+i});
+   },4400+i*100));
+   if(process.env.TEST_MOCK_FEED_RECOVER==='1')setTimeout(()=>{
+    this.message({mint:MINT,txType:'buy',traderPublicKey:'RecoveredWallet',
+     solAmount:.33,tokenAmount:550000,marketCapSol:67,
+     signature:'RecoveredTradeSignature'});
+   },6500);
+  }
  }
  close(){if(this.readyState===3)return;this.readyState=3;this.emit('close')}
 }

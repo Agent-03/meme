@@ -11,6 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -37,6 +38,13 @@ const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
+const feedStaleMs=Number(process.env.TRADE_FEED_STALE_MS??45000);
+const feedMinimumLaunches=Number(process.env.TRADE_FEED_MIN_LAUNCHES??3);
+const feedProbeIntervalMs=Number(process.env.TRADE_FEED_PROBE_INTERVAL_MS??60000);
+if(!Number.isFinite(feedStaleMs)||feedStaleMs<1000||feedStaleMs>3600000||
+ !Number.isInteger(feedMinimumLaunches)||feedMinimumLaunches<1||feedMinimumLaunches>1000||
+ !Number.isFinite(feedProbeIntervalMs)||feedProbeIntervalMs<1000||feedProbeIntervalMs>3600000)
+ throw Error('Invalid trade-feed watchdog configuration');
 const discoveryReserve=Math.max(0,Math.min(100,Math.floor(Number(process.env.DISCOVERY_SLOT_RESERVE??3))));
 const trackingMs=Math.max(5000,Math.min(300000,Number(process.env.TRACK_DURATION_SECONDS||120)*1000));
 const rules={...DEFAULT_RULES,
@@ -280,6 +288,8 @@ function saveRejections(){
  }catch{}
 }
 let ws,connected=false,authed=false,retry=1000,launches=0,totalTrades=0,notice='';
+let lastTradeMessageAt=null,lastLaunchMessageAt=null,launchesSinceLastTrade=0,
+ feedFirstConfirmedAt=null,providerQuotaNotice=false,lastFeedStatus=null,lastFeedProbeAt=null;
 let solUsd=Number(process.env.SOL_USD_PRICE)||null,solUsdTime=solUsd?Date.now():null,solUsdSource=solUsd?'manual':'unavailable';
 let usage={cycleResetAt:resetAt,count:0,startedAt:new Date().toISOString()};
 const usageFile='.data/usage.json';
@@ -313,6 +323,28 @@ function available(){
 }
 function countTradeMessage(){
  rollCycle();usage.count++;totalTrades++;queueUsageWrite();
+ lastTradeMessageAt=Date.now();launchesSinceLastTrade=0;
+ if(providerQuotaNotice)providerQuotaNotice=false; // Real received trades disprove continued delivery halt.
+}
+function feedHealth(now=Date.now()){
+ return assessTradeFeed({
+  now,demo,connected,authed,confirmed:confirmed.size,
+  lastTradeAt:lastTradeMessageAt,firstConfirmedAt:feedFirstConfirmedAt,
+  lastLaunchAt:lastLaunchMessageAt,launchesSinceTrade:launchesSinceLastTrade,
+  localRemaining:available(),enforceLocalQuota,providerQuotaNotice,
+  staleMs:feedStaleMs,minimumLaunches:feedMinimumLaunches
+ });
+}
+function observeFeedState(now=Date.now()){
+ const health=feedHealth(now);
+ if(health.status!==lastFeedStatus){
+  record({type:'feed_health_transition',at:now,from:lastFeedStatus,
+   to:health.status,source:health.source,reason:health.reason,
+   lastTradeAt:health.lastTradeAt,lastLaunchAt:health.lastLaunchAt,
+   launchesSinceTrade:health.launchesSinceTrade,quotaEstimateReached:health.quotaEstimateReached});
+  lastFeedStatus=health.status;emit();
+ }
+ return health;
 }
 async function shutdown(){
  if(shuttingDown)return;
@@ -507,6 +539,7 @@ function restoreSnapshot(){
 function create(event){
  if(!event||typeof event.mint!=='string'||event.mint.length<30||items.has(event.mint))return;
  const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
+ lastLaunchMessageAt=t.launched;launchesSinceLastTrade++;
  record(launchRecord(event,t.launched,solUsd));
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
@@ -563,6 +596,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  if(!paperRules.enabled)return false;
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
+ if(!prior&&feedHealth(now).newEntriesPaused)return false;
  if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
  // Require a cap from the SAME observed trade for a paper fill.
@@ -665,7 +699,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
- if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
+ if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
   t.entryPinnedAt=now;
   t.firstSignal={
    at:now,setupType:result.setupType,capUsd:result.capUsd,capSol:t.capSol,
@@ -717,6 +751,7 @@ function coverageGap(t,at,reason){
 function markConfirmed(t,mint,now,via){
  if(confirmed.has(mint))return;
  confirmed.add(mint);
+ if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
   if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
   t.lastConfirmedAt=now;t.retryAfter=0;
@@ -782,8 +817,32 @@ function sync(){
   }
  }
  for(const t of items.values())assess(t,now);
- const plan=(!enforceLocalQuota||available()>0)?desiredPlan(now):{mints:[]};
- const want=new Set(plan.mints);
+ const health=observeFeedState(now);
+ const plan=desiredPlan(now);
+ let selection=plan.mints;
+ if(health.status==='QUOTA_LIMITED'){
+  // Do NOT wipe active OPEN paper positions on an estimated or confirmed quota stop.
+  // Pause discovery and only retain/request active or pending strategy positions.
+  selection=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
+ }else if(health.status==='STALE'){
+  // Keep monitored positions subscribed, but periodically test one fresh launch
+  // for resumed trade delivery. A complete freeze can otherwise deadlock forever
+  // if the only retained subscriptions belong to inactive older tokens.
+  const probe=chooseStaleRecoveryProbe([...items.values()],active,plan.mints,{
+   now,lastProbeAt:lastFeedProbeAt,intervalMs:feedProbeIntervalMs,slots:maxSubscriptions
+  });
+  selection=probe.mints;
+  if(probe.probeMint){
+   lastFeedProbeAt=now;
+   record({type:'feed_recovery_probe',at:now,mint:probe.probeMint,
+    previousTradeAt:health.lastTradeAt,intervalMs:feedProbeIntervalMs,
+    note:'One rate-limited fresh-launch subscription to detect recovery of the trade feed'});
+  }
+  const important=protectQuotaSubscriptions([...items.values()],active,maxSubscriptions);
+  for(const mint of important)if(!selection.includes(mint)&&selection.length<maxSubscriptions)
+   selection.push(mint);
+ }
+ const want=new Set(selection);
  const remove=[...active].filter(m=>!want.has(m));
  const add=[...want].filter(m=>!active.has(m));
  if(remove.length)send('unsubscribeTokenTrade',remove);
@@ -857,7 +916,15 @@ function handleMessage(raw){
   else notice='';
   send('subscribeNewToken');sync();emit();return;
  }
- if(e.type==='error'||e.type==='notice'){notice=safe(e.message||e.code,220);emit();return}
+ if(e.type==='error'||e.type==='notice'){
+  if(explicitProviderQuotaNotice(e)){
+   providerQuotaNotice=true;
+   record({type:'provider_quota_notice',at:Date.now(),reason:safe(e.message||e.code,220),
+    source:'explicit_provider_message'});
+  }
+  notice=safe(e.message||e.code,220);
+  sync();observeFeedState();emit();return
+ }
  if(e.type)return;
  if(e.txType==='create'){create(e);sync();return}
  if(e.txType==='buy'||e.txType==='sell'){
@@ -903,7 +970,8 @@ function connect(){
  ws.addEventListener('message',handleMessage);
  ws.addEventListener('error',()=>{notice='PumpDev WebSocket transport issue';emit()});
  ws.addEventListener('close',()=>{
-  connected=false;authed=false;
+  connected=false;authed=false;feedFirstConfirmedAt=null;
+  launchesSinceLastTrade=0;
   for(const t of items.values()){
    if(t.tracking)coverageGap(t,Date.now(),'websocket_disconnected');
    t.tracking=false;
@@ -1049,9 +1117,9 @@ else{
   emit();
  },270).unref?.();
 }
-setInterval(()=>{sync();writeOutcomeCheckpoints();emit()},1000).unref?.();
+setInterval(()=>{observeFeedState();sync();writeOutcomeCheckpoints();emit()},1000).unref?.();
 function state(){
- const now=Date.now();
+ const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
  const allPinned=[...items.values()].filter(isPinned);
  const pinnedWaiting=allPinned.filter(t=>!desired.has(t.mint));
@@ -1059,7 +1127,10 @@ function state(){
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
  const capacityInfo={
-  slots:maxSubscriptions,discoveryReserveConfigured:discoveryReserve,
+  slots:maxSubscriptions,discoveryPaused:health.discoveryPaused||health.status==='STALE',
+  discoveryPauseReason:health.discoveryPaused||health.status==='STALE'?health.reason:null,
+  recoveryProbeIntervalMs:feedProbeIntervalMs,lastRecoveryProbeAt:lastFeedProbeAt,
+  discoveryReserveConfigured:discoveryReserve,
   discoveryReserveActive:plan.reservedForFreshLaunches,
   discoverySelected:plan.discoveryActive,
   discoveryWaiting:plan.discoveryWaiting,
@@ -1071,6 +1142,7 @@ function state(){
   unmonitoredOpenPaper:uncoveredPaper.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
   warning:[
+   health.status==='STALE'||health.status==='QUOTA_LIMITED'?health.reason:null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
    uncoveredPaper.length?uncoveredPaper.length+
@@ -1137,10 +1209,13 @@ function state(){
   quota:{
    tier:process.env.PUMPDEV_TIER||'configured',limit:quota,localUsed:usage.count,localRemaining:Math.max(0,quota-usage.count),
    available:available(),reserve,resetAt:usage.cycleResetAt,
+   enforcementEnabled:enforceLocalQuota,
+   localQuotaReached:health.quotaEstimateReached,
+   providerQuotaConfirmed:health.providerQuotaConfirmed,
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
+  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   tradeQuality:tradeDedup.status(),
@@ -1175,7 +1250,7 @@ createServer(async(req,res)=>{
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
  if(req.method==='GET'&&u.pathname==='/api/health')
-  return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,journal:journalState(),tradeQuality:tradeDedup.status()});
+  return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
  if(req.method==='GET'&&u.pathname==='/api/replay'){
   const mint=u.searchParams.get('mint');
