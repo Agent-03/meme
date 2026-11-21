@@ -1957,7 +1957,7 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
  if(req.method==='GET'&&u.pathname==='/api/trades'){
   const maps={primary:paperPositions,shadow:shadowPositions,
-   firstAlert:firstAlertPositions,selectiveFirstAlert:selectivePositions,runnerHold:runnerHoldPositions,
+   firstAlert:firstAlertPositions,selectiveFirstAlert:selectivePositions,selectiveV21:v21Positions,runnerHold:runnerHoldPositions,
    firstRunner:firstRunnerPositions,earlyCap:earlyCapPositions};
   const query=Object.fromEntries(u.searchParams);
   try{
