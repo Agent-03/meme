@@ -22,7 +22,9 @@ const demo=process.argv.includes('--demo');
 const journalEnabled=!demo||process.env.JOURNAL_RECORD_DEMO==='1';
 const journal=journalEnabled?new EventJournal({
  directory:process.env.JOURNAL_DIR||'.data/journal',
- flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125)
+ flushMs:Math.max(25,Number(process.env.JOURNAL_FLUSH_MS)||125),
+ retryLimit:Math.max(0,Math.min(8,Math.floor(Number(process.env.JOURNAL_WRITE_RETRIES??4)))),
+ retryBaseMs:Math.max(5,Math.min(1000,Number(process.env.JOURNAL_RETRY_BASE_MS??35)))
 }):null;
 let shuttingDown=false;
 function record(event){if(journal&&!shuttingDown)journal.append(event)}
@@ -93,6 +95,26 @@ const paperRules={...DEFAULT_PAPER_RULES,
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 const shadowEnabled=process.env.PAPER_SHADOW_ENABLED!=='0';
+const shadowRules={...paperRules,
+ shadowEarlyExitFromMs:Number(process.env.PAPER_SHADOW_EARLIEST_MS??10000),
+ shadowEarlyExitUntilMs:Number(process.env.PAPER_SHADOW_LATEST_MS??25000),
+ shadowEarlyExitSamples:Number(process.env.PAPER_SHADOW_MIN_SAMPLES??2),
+ shadowEarlyExitSpacingMs:Number(process.env.PAPER_SHADOW_SAMPLE_SPACING_MS??1500),
+ shadowEarlyExitMaxBuySol3s:Number(process.env.PAPER_SHADOW_MAX_BUY_SOL_3S??0.30),
+ shadowEarlyExitFadeRatio:Number(process.env.PAPER_SHADOW_FADE_RATIO??0.45),
+ shadowEarlyExitMaxPeakGainPct:Number(process.env.PAPER_SHADOW_MAX_PEAK_GAIN_PCT??0.06)
+};
+if(!Number.isFinite(shadowRules.shadowEarlyExitFromMs)||shadowRules.shadowEarlyExitFromMs<0||
+ !Number.isFinite(shadowRules.shadowEarlyExitUntilMs)||
+ shadowRules.shadowEarlyExitUntilMs<=shadowRules.shadowEarlyExitFromMs||
+ !Number.isInteger(shadowRules.shadowEarlyExitSamples)||shadowRules.shadowEarlyExitSamples<2||
+ !Number.isFinite(shadowRules.shadowEarlyExitSpacingMs)||shadowRules.shadowEarlyExitSpacingMs<100||
+ !Number.isFinite(shadowRules.shadowEarlyExitMaxBuySol3s)||shadowRules.shadowEarlyExitMaxBuySol3s<0||
+ !Number.isFinite(shadowRules.shadowEarlyExitFadeRatio)||shadowRules.shadowEarlyExitFadeRatio<0||
+ shadowRules.shadowEarlyExitFadeRatio>1||
+ !Number.isFinite(shadowRules.shadowEarlyExitMaxPeakGainPct)||
+ shadowRules.shadowEarlyExitMaxPeakGainPct<0||shadowRules.shadowEarlyExitMaxPeakGainPct>1)
+ throw Error('Invalid shadow momentum failure configuration');
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
  'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration','exitExecutionDelayMs']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
@@ -513,7 +535,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
   {...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
  const shadow=advanceShadowLedger(shadowPositions,position,current,
-  {...paperRules,...(prior?.ruleSnapshot||{})},{
+  {...shadowRules,...(prior?.ruleSnapshot||{})},{
    enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
   });
  if(shadow.changed){
