@@ -54,6 +54,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const changes=unique.filter(e=>e.type==='stage_transition');
  const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
  const paperEvents=unique.filter(e=>e.type==='paper_trade'&&e.paperOnly===true);
+ const paperDiagnostics=unique.filter(e=>e.type==='paper_entry_diagnostic');
  const paperSignal=paperEvents.find(e=>e.action==='SIGNAL')||null;
  const paperOpen=paperEvents.find(e=>e.action==='OPEN')||null;
  const paperExits=paperEvents.filter(e=>e.action==='EXIT'&&e.exit);
@@ -158,6 +159,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
   paperSimulation:{
    available:paperEvents.length>0,paperOnly:true,
    status:paperLast?.status??'NO_RECORDED_PAPER_ACTION',
+   route:paperSignal?.route??paperOpen?.route??'UNKNOWN',
    signalAt:paperSignal?.at??null,
    signalObservedFdvUsd:paperSignal?.signalFdvUsd??null,
    openedAt:paperOpen?.at??null,entryObservedFdvUsd:paperOpen?.entryFdvUsd??null,
@@ -170,6 +172,35 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     reason:e.reason??e.exit?.reason??null,
     remainingFraction:e.remainingFraction??null})),
    caveat:'Only PAPER simulated proxy transactions. FDV is not an executable token price; no actual trades or verified fills occurred.'
+  },
+  noPaperEntryAudit:{
+   hasPinnedEntry:!!pinned,
+   paperOpened:!!paperOpen,
+   entryAt:pinned?.at??null,
+   entryFdvUsd:number(pinned?.signal?.capUsd),
+   diagnosticEvents:paperDiagnostics.length,
+   firstDiagnosticAt:paperDiagnostics[0]?.at??null,
+   lastDiagnostic:paperDiagnostics.at(-1)?{
+    at:paperDiagnostics.at(-1).at,
+    status:paperDiagnostics.at(-1).status,
+    mode:paperDiagnostics.at(-1).mode??null,
+    normalFailures:paperDiagnostics.at(-1).normalFailures??[],
+    fastFailures:paperDiagnostics.at(-1).fastFailures??[],
+    fdvUsd:paperDiagnostics.at(-1).fdvUsd??null
+   }:null,
+   postAlertObserved:(()=>{
+    if(!pinned)return {observations:0,peakUsd:null,lowUsd:null,hit10kAt:null,hit15kAt:null};
+    const after=tradeEvents.filter(e=>e.at>pinned.at).map(e=>({at:e.at,fdv:val(e.capSol,e.solUsd)}))
+     .filter(e=>e.fdv!==null);
+    const firstHit=threshold=>after.find(e=>e.fdv>=threshold)?.at??null;
+    return {observations:after.length,
+     firstObservedAt:after[0]?.at??null,
+     peakUsd:after.length?after.reduce((n,e)=>Math.max(n,e.fdv),-Infinity):null,
+     lowUsd:after.length?after.reduce((n,e)=>Math.min(n,e.fdv),Infinity):null,
+     hit10kAt:firstHit(10000),hit15kAt:firstHit(15000),
+     gapEventsAfterAlert:gaps.filter(e=>e.at>=pinned.at).length};
+   })(),
+   note:'Historical observed valuation milestones are not executable trades. No backfilled ticks or proof that a token could be sold at these FDVs.'
   },
   signalHistory:{
    firstPotentialRunnerAt:firstSignalOf('POTENTIAL_RUNNER')?.at??null,
