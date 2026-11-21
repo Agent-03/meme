@@ -1,6 +1,7 @@
 // Independent, research-only counterfactual. No orders, no actual paper rule changes.
 // Both strategies start from the SAME simulated entry and observe the SAME stream.
 import {advancePaperLedger,paperSummary,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {summarizeExecutionCohort} from './execution.mjs';
 const rounded=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
 const tag=e=>({...e,type:'shadow_trade',strategy:'FAST_MOMENTUM_FAILURE',
  shadowOnly:true,paperOnly:true});
@@ -55,6 +56,7 @@ export function summarizeShadowComparison(actualPositions,shadowPositions,enable
    earlyFailureExits++;
  }
  return {enabled,strategy:'FAST_MOMENTUM_FAILURE',paired,
+  executionQuality:summarizeExecutionCohort(shadowPositions.values()),
   fastPaired,incomplete,earlyFailureExits,
   baselinePnlUsd:rounded(baselinePnl),shadowPnlUsd:rounded(shadowPnl),
   pnlDifferenceUsd:rounded(shadowPnl-baselinePnl),
