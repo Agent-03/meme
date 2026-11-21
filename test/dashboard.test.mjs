@@ -184,3 +184,14 @@ test('token detail compares three independent paper strategies side by side',()=
  assert.ok(css.includes('.strategy-cards{display:grid;grid-template-columns:repeat(3'));
  assert.ok(css.includes('.strategy-compare{grid-column:1/-1'));
 });
+
+test('per-token strategy comparison distinguishes FDV proxy from execution quality',()=>{
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ for(const label of ['EXECUTION UNVERIFIED','HISTORICAL EXECUTION NOT BACKFILLED',
+  'POOL MODEL (NOT VERIFIED)','STRESS SCENARIO','TINY REFERENCE TRADES',
+  'MODEL ONLY','PROXY P&L']){
+  assert.ok(js.includes(label),'Dashboard execution label missing: '+label);
+ }
+ assert.ok(js.includes('quality.modeledRealizedPnlUsd'));
+ assert.ok(js.includes('quality.stressRealizedPnlUsd'));
+});

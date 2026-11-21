@@ -39,7 +39,11 @@ class MockProviderSocket{
    setTimeout(()=>{
     const e={mint:MINT,txType:'buy',traderPublicKey:wallets[i],
       solAmount:1.15,tokenAmount:1000000-i*1000,
-      marketCapSol:cap,signature:'TestSignature'+i};
+      marketCapSol:cap,signature:'TestSignature'+i,
+      quoteMint:'So11111111111111111111111111111111111111112',
+      quoteContextResolved:true,isCanonicalPool:true,
+      canonicalPool:'TEST_CANONICAL_POOL',poolQuoteReservesUi:20,
+      poolBaseReservesUi:1200000};
     this.message(e);
     if(i===1)this.message({...e}); // Provider retransmission must NOT count twice.
    },i*240);

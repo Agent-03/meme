@@ -1,4 +1,5 @@
 // Paper-only event-driven simulator. Never sends wallet actions or real orders.
+import {assessEntryExecution,assessExitExecution,summarizeExecution} from './execution.mjs';
 // FDV is a proxy for token-price movement, not a verified executable quote.
 export const DEFAULT_PAPER_RULES=Object.freeze({
  enabled:true,stakeUsd:100,entryMinUsd:6000,entryMaxUsd:8500,
@@ -145,7 +146,12 @@ function exitPosition(p,x,r,fraction,reason){
  const gain=received-cost;
  const exit={at:x.now,observedFdvUsd:x.fdvUsd,proxyFdvUsd:proxySellPrice,
   fraction:rounded(f),proceedsUsd:rounded(received),costBasisUsd:rounded(cost),
-  proxyPnlUsd:rounded(gain),reason,observedSequence:x.seq};
+  proxyPnlUsd:rounded(gain),reason,observedSequence:x.seq,
+  execution:assessExitExecution({
+   entryExecution:p.entryExecution,stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,
+   fraction:f,evidence:x.executionEvidence,
+   exitSlippageBps:r.exitSlippageBps,feeBpsPerSide:r.feeBpsPerSide
+  })};
  p.exits.push(exit);
  p.realizedProxyPnlUsd=rounded(p.realizedProxyPnlUsd+gain);
  p.remainingFraction=rounded(Math.max(0,p.remainingFraction-f));
@@ -200,7 +206,8 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   entrySignalFdvUsd:p.signalFdvUsd??null,observedFdvUsd:good(fdv)?fdv:null,
   stakeUsd:p.stakeUsd??null,remainingFraction:p.remainingFraction??null,
   realizedProxyPnlUsd:p.realizedProxyPnlUsd??0,unrealizedProxyPnlUsd:unrealized,
-  exits:p.exits??[],entryEvidence:p.entryEvidence??null,reason:p.reason||null,
+  exits:p.exits??[],entryEvidence:p.entryEvidence??null,
+  execution:summarizeExecution(p),reason:p.reason||null,
   lastExitReason:p.lastExitReason??p.exits?.at(-1)?.reason??null,
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null,
   lastExitAt:p.lastExitAt??p.exits?.at(-1)?.at??null,
@@ -293,12 +300,17 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
     p.units=p.stakeUsd/(x.fdvUsd*(1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
     p.remainingFraction=1;p.lastObservedFdvUsd=x.fdvUsd;
     p.entryEvidence={...(x.intelligence?.metrics||{}),observedAt:x.now,side:x.tradeSide};
+    p.entryExecution=assessEntryExecution({
+     stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,evidence:x.executionEvidence,
+     entrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide
+    });
     p.bestObservedFdvUsd=x.fdvUsd;
     p.reason='Paper opened after timed multi-observation confirmation; next live trade proxy';
     events.push(makeEvent('OPEN',p,x.now,{observedSequence:x.seq,
      waitedMs:x.now-p.signalAt,qualifiedSamples:p.qualifiedSamples,route:p.route,
      observedPrevious3sBuySol:x.intelligence.metrics.buySolPrevious3s??null,
-     assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide}));
+     assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide,
+     entryExecution:p.entryExecution,stakeUsd:p.stakeUsd}));
   }
   return {position:p,events};
  }

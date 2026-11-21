@@ -1,6 +1,7 @@
 // Independent, research-only counterfactual. No orders, no actual paper rule changes.
 // Both strategies start from the SAME simulated entry and observe the SAME stream.
 import {advancePaperLedger,paperSummary,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {summarizeExecutionCohort} from './execution.mjs';
 const rounded=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
 const tag=e=>({...e,type:'shadow_trade',strategy:'FAST_MOMENTUM_FAILURE',
  shadowOnly:true,paperOnly:true});
@@ -22,7 +23,9 @@ export function advanceShadowLedger(shadows,actual,x,rules=DEFAULT_PAPER_RULES,{
    type:'paper_trade',action:'OPEN',at:x.now,mint:x.mint,
    status:initial.status,entryFdvUsd:initial.entryFdvUsd,
    entrySequence:initial.entrySequence,route:initial.route,
-   note:'Shadow copies the same observed paper entry; no additional simulated purchase'})]};
+   entryExecution:initial.entryExecution??null,
+   stakeUsd:initial.stakeUsd,
+   note:'Shadow copies the same observed paper entry and execution evidence; no additional simulated purchase'})]};
  }
  const {position,events,changed}=advancePaperLedger(shadows,x,{
   ...rules,...(prior.shadowRuleSnapshot||{}),
@@ -54,6 +57,7 @@ export function summarizeShadowComparison(actualPositions,shadowPositions,enable
    earlyFailureExits++;
  }
  return {enabled,strategy:'FAST_MOMENTUM_FAILURE',paired,
+  executionQuality:summarizeExecutionCohort(shadowPositions.values()),
   fastPaired,incomplete,earlyFailureExits,
   baselinePnlUsd:rounded(baselinePnl),shadowPnlUsd:rounded(shadowPnl),
   pnlDifferenceUsd:rounded(shadowPnl-baselinePnl),

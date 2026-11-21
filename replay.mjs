@@ -4,6 +4,7 @@ import {readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {createInterface} from 'node:readline';
 import {isValidMint} from './journal.mjs';
+import {summarizeExecution} from './execution.mjs';
 
 const number=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
 const val=(cap,usd)=>number(cap)!==null&&number(usd)!==null&&usd>0?cap*usd:null;
@@ -142,6 +143,14 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  }
  const candles=[...candleMap.values()].sort((a,b)=>a.at-b.at);
  const chosen=candles.length>maxCandles?candles.slice(-maxCandles):candles;
+ // Only contemporaneous evidence. Old historical records remain unassessed.
+ const recordedExecution=(opened,exits,last)=>{
+  if(!opened)return null;
+  return summarizeExecution({
+   status:last?.status??'OPEN',stakeUsd:opened.stakeUsd??null,
+   entryExecution:opened.entryExecution??null,exits:exits.map(e=>e.exit)
+  });
+ };
  return {
   version:1,mint:mint||first?.mint||pinned?.mint||tradeEvents[0]?.mint||null,
   launch:first?{at:first.at,name:first.name,symbol:first.symbol,creator:first.creator,
@@ -174,6 +183,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    openedAt:paperOpen?.at??null,entryObservedFdvUsd:paperOpen?.entryFdvUsd??null,
    closedAt:paperExits.findLast(e=>e.status==='CLOSED')?.at??null,
    exits:paperExits.map(e=>({...e.exit})),
+   execution:recordedExecution(paperOpen,paperExits,paperLast),
    realizedProxyPnlUsd:paperLast?.realizedProxyPnlUsd??null,
    events:paperEvents.map(e=>({at:e.at,action:e.action,status:e.status,
     entryFdvUsd:e.entryFdvUsd??null,lastObservedFdvUsd:e.lastObservedFdvUsd??null,
@@ -188,6 +198,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    openedAt:shadowOpen?.at??null,entryObservedFdvUsd:shadowOpen?.entryFdvUsd??null,
    closedAt:shadowExits.findLast(e=>e.status==='CLOSED')?.at??null,
    exits:shadowExits.map(e=>({...e.exit})),
+   execution:recordedExecution(shadowOpen,shadowExits,shadowLast),
    realizedProxyPnlUsd:shadowLast?.realizedProxyPnlUsd??null,
    pairedPnlDifferenceUsd:
     shadowLast?.status==='CLOSED'&&paperLast?.status==='CLOSED'&&
@@ -209,6 +220,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    entryObservedFdvUsd:firstAlertOpen?.entryFdvUsd??null,
    closedAt:firstAlertExits.findLast(e=>e.status==='CLOSED')?.at??null,
    exits:firstAlertExits.map(e=>({...e.exit})),
+   execution:recordedExecution(firstAlertOpen,firstAlertExits,firstAlertLast),
    realizedProxyPnlUsd:firstAlertLast?.realizedProxyPnlUsd??null,
    pairedWithPaper:firstAlertLast?.status==='CLOSED'&&paperLast?.status==='CLOSED',
    pairedPnlDifferenceUsd:

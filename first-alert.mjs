@@ -1,4 +1,5 @@
 // Independent, observation-driven first-alert paper strategy.
+import {assessEntryExecution,assessExitExecution,summarizeExecution,summarizeExecutionCohort} from './execution.mjs';
 // No wallet, transaction submission or executable-order route.
 const valid=x=>typeof x==='number'&&Number.isFinite(x);
 const good=x=>valid(x)&&x>0;
@@ -51,6 +52,10 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
    // filter, so this experiment measures the actual first-alert hypothesis.
    p.status='OPEN';p.openedAt=x.now;p.entrySequence=x.seq;
    p.entryFdvUsd=x.fdvUsd;
+   p.entryExecution=assessEntryExecution({
+    stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,evidence:x.executionEvidence,
+    entrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide
+   });
    p.entryProxyFdvUsd=x.fdvUsd*(1+r.entrySlippageBps/10000);
    p.units=p.stakeUsd/(x.fdvUsd*
     (1+(r.entrySlippageBps+r.feeBpsPerSide)/10000));
@@ -62,7 +67,8 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
    events.push(event(p,'OPEN',x.now,{
     observedSequence:x.seq,waitedMs:p.entryLagMs,
     tradeSide:x.tradeSide??null,
-    assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide}));
+    assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide,
+    entryExecution:p.entryExecution,stakeUsd:p.stakeUsd}));
    // If the first post-alert trade is itself a SELL, we can only learn that
    // after our proxy entry observation. React immediately, but do not fill on
    // that same trade. The following trade is the earliest possible exit proxy.
@@ -100,6 +106,11 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
      observedFdvUsd:x.fdvUsd,proxyFdvUsd:x.fdvUsd*(1-r.exitSlippageBps/10000),
      proceedsUsd:round(proceeds),costBasisUsd:p.stakeUsd,
      proxyPnlUsd:round(pnl),observedSequence:x.seq,
+     execution:assessExitExecution({
+      entryExecution:p.entryExecution,stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,
+      fraction:1,evidence:x.executionEvidence,
+      exitSlippageBps:r.exitSlippageBps,feeBpsPerSide:r.feeBpsPerSide
+     }),
      triggerAt:intent.triggerAt,triggerSequence:intent.triggerSequence,
      triggerFdvUsd:intent.triggerFdvUsd,triggerTradeSide:intent.triggerTradeSide,
      waitMs:x.now-intent.triggerAt
@@ -167,6 +178,7 @@ export function firstAlertSummary(p){
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??null,
   lastExitReason:p.lastExitReason??null,
   pendingExit:p.pendingExit??null,exits:p.exits??[],
+  execution:summarizeExecution(p),
   stakeUsd:p.stakeUsd,remainingFraction:p.remainingFraction,
   realizedProxyPnlUsd:p.realizedProxyPnlUsd,
   unrealizedProxyPnlUsd,
@@ -193,6 +205,7 @@ export function summarizeFirstAlert(firstAlerts,paperPositions,enabled=true){
   pendingExits:all.filter(p=>p.status==='OPEN'&&p.pendingExit).length,
   winners:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
   totalClosedRealizedProxyPnlUsd:sum(closed),
+  executionQuality:summarizeExecutionCohort(all),
   firstSellExits:closed.filter(p=>p.lastExitReason==='FIRST_OBSERVED_SELL').length,
   belowEntryExits:closed.filter(p=>p.lastExitReason==='FDV_BELOW_ENTRY').length,
   pairedWithPaper:paired.length,pairedFirstAlertPnlUsd:sum(paired),

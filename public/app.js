@@ -495,6 +495,11 @@ function updateInspector(t){
    usd(paper.postExitPeakObservedFdvUsd);
   if(paper.postExitTrackingCoverage==='LEGACY_PARTIAL')
    o.paperDetails.textContent+=' · LEGACY POST-EXIT HISTORY PARTIAL (EARLIER LOWS UNKNOWN)';
+  if(paper.execution?.status==='UNVERIFIED')
+   o.paperDetails.textContent+=' · EXECUTION UNVERIFIED (FDV PROXY ONLY)';
+  if(paper.execution?.status==='MODEL_ONLY')
+   o.paperDetails.textContent+=' · HYPOTHETICAL POOL MODEL '+usd(paper.execution.modeledRealizedPnlUsd)+
+    ' · STRESS '+usd(paper.execution.stressRealizedPnlUsd)+' · NOT A VERIFIED SALE';
  }else if(diag){
   o.paperDetails.textContent='FDV '+(diag.fdvUsd!=null?usd(diag.fdvUsd):'—')+
    ' · LAST CHECK '+new Date(diag.at).toLocaleTimeString()+
@@ -518,11 +523,14 @@ function updateInspector(t){
  }else o.shadowPanel.textContent='No shadow trade for this token. Historical paper entries are intentionally not backfilled.';
  function renderStrategy(key,position){
   const card=o.strategyCards[key];
-  card.status.textContent=position?.status||'NO TRADE';
+  const quality=position?.execution??null;
+  const qualityStatus=quality?.status??'LEGACY_UNASSESSED';
+  card.status.textContent=(position?.status||'NO TRADE')+
+   (position?' · EXECUTION '+qualityStatus.replaceAll('_',' '):'');
   card.surface.dataset.status=position?.status||'NONE';
   const pnl=position?.realizedProxyPnlUsd;
   const hasRealized=position?.status==='CLOSED'&&Number.isFinite(pnl);
-  card.pnl.textContent=hasRealized?(pnl>=0?'+':'')+usd(pnl):
+  card.pnl.textContent=hasRealized?'PROXY '+(pnl>=0?'+':'')+usd(pnl):
    position?.status==='OPEN'&&Number.isFinite(position?.unrealizedProxyPnlUsd)?
     'UNREALIZED '+(position.unrealizedProxyPnlUsd>=0?'+':'')+
     usd(position.unrealizedProxyPnlUsd):'—';
@@ -540,7 +548,18 @@ function updateInspector(t){
     'TRIGGER '+usd(exit.triggerFdvUsd)+' → NEXT '+usd(exit.observedFdvUsd)+
     ' · '+num(exit.waitMs,0)+'ms':null,
    position.status==='OPEN'&&!position.pendingExit?'AWAITING SELL / STOP':null,
-   position.pendingExit?'WAITING FOR EXECUTABLE OBSERVATION':null
+   position.pendingExit?'WAITING FOR NEXT OBSERVED FILL PROXY':null,
+   quality?.status==='MODEL_ONLY'&&Number.isFinite(quality.modeledRealizedPnlUsd)?
+    'POOL MODEL (NOT VERIFIED) '+(quality.modeledRealizedPnlUsd>=0?'+':'')+
+     usd(quality.modeledRealizedPnlUsd):null,
+   quality?.status==='MODEL_ONLY'&&Number.isFinite(quality.stressRealizedPnlUsd)?
+    'STRESS SCENARIO '+(quality.stressRealizedPnlUsd>=0?'+':'')+
+     usd(quality.stressRealizedPnlUsd):null,
+   quality?.status==='UNVERIFIED'?'EXECUTION UNVERIFIED · NO ADJUSTED P&L':null,
+   quality?.status==='LEGACY_UNASSESSED'?'HISTORICAL EXECUTION NOT BACKFILLED':null,
+   quality?.tinyReferenceExitCount?'TINY REFERENCE TRADES '+quality.tinyReferenceExitCount:null,
+   exit?.execution?.reason&&exit.execution.status!=='MODEL_ONLY'?
+    'EXIT EVIDENCE '+exit.execution.reason.replaceAll('_',' '):null
   ].filter(Boolean);
   card.detail.textContent=bits.join(' · ');
  }
@@ -668,7 +687,9 @@ function render(){
  $('paperStatus').textContent=paper.enabled?'PAPER OPEN '+num(paper.open??0,0)+
   ' · CLOSED '+num(paper.closed??0,0)+
   ' · PROXY '+(Number(paper.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(paper.totalClosedRealizedProxyPnlUsd??0):
+   usd(paper.totalClosedRealizedProxyPnlUsd??0)+
+  ' · MODEL ONLY '+num(paper.executionQuality?.modeledClosed??0,0)+
+   '/'+num(paper.closed??0,0):
    'PAPER DISABLED';
  const shadow=state.shadow||{};
  $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
@@ -678,8 +699,10 @@ function render(){
  $('firstAlertStatus').textContent=firstAlert.enabled?
   'FIRST ALERT OPEN '+num(firstAlert.open??0,0)+
   ' · CLOSED '+num(firstAlert.closed??0,0)+
-  ' · P&L '+(Number(firstAlert.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+  ' · PROXY P&L '+(Number(firstAlert.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
    usd(firstAlert.totalClosedRealizedProxyPnlUsd??0)+
+  ' · MODEL ONLY '+num(firstAlert.executionQuality?.modeledClosed??0,0)+
+   '/'+num(firstAlert.closed??0,0)+
   ' · PAIRED '+num(firstAlert.pairedWithPaper??0,0):
   'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
