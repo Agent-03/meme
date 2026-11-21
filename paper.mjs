@@ -29,6 +29,9 @@ const own=(o,k)=>Object.prototype.hasOwnProperty.call(o,k);
 // cancel a time-confirmed pending signal; an expired wait or unsafe quote does.
 export function paperEntryFailures(x,r=DEFAULT_PAPER_RULES){
  const m=x.intelligence?.metrics||{},reasons=[];
+ if(x.isNewTrade&&x.tradeSide!=='buy')reasons.push('STANDARD_REQUIRES_NEW_BUY_TRADE');
+ if(m.volumeComplete3s===false||m.volumeComplete5s===false)
+  reasons.push('STANDARD_INCOMPLETE_VOLUME');
  if(x.tracking!==true||m.coverageConfirmed!==true)reasons.push('TRADE_STREAM_UNVERIFIED');
  if(!['POTENTIAL_RUNNER','ENTRY_OPPORTUNITY','PINNED_MONITORING'].includes(x.intelligence?.state))
   reasons.push('NO_ACTIVE_BUYING_SETUP');
@@ -63,6 +66,8 @@ export function paperEntryFailures(x,r=DEFAULT_PAPER_RULES){
 export function fastVolumeFailures(x,r=DEFAULT_PAPER_RULES){
  const m=x.intelligence?.metrics||{},reasons=[];
  if(!r.fastVolumeEnabled)return ['FAST_VOLUME_DISABLED'];
+ if(m.volumeComplete3s===false||m.volumeComplete5s===false)
+  reasons.push('FAST_INCOMPLETE_VOLUME');
  if(x.tradeSide!=='buy')reasons.push('FAST_REQUIRES_NEW_BUY_TRADE');
  if(x.tracking!==true||m.coverageConfirmed!==true)reasons.push('FAST_STREAM_UNVERIFIED');
  if(['EXIT_WARNING','MOMENTUM_WEAKENING','DATA_GAP','DATA_STALE','NOT_MONITORED'].includes(x.intelligence?.state))
@@ -274,7 +279,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
  const drawdownFromTradePeak=p.bestObservedFdvUsd>0?
   (p.bestObservedFdvUsd-x.fdvUsd)/p.bestObservedFdvUsd:0;
  const warningConfirmed=risk==='EXIT_WARNING'&&
-  (sellDominant||drawdownFromTradePeak>=0.10&&sell5>buy5);
+  (sellDominant||volumeKnown&&drawdownFromTradePeak>=0.10&&sell5>buy5);
  const afterEntry=x.fdvUsd<=p.entryFdvUsd&&p.advanced;
  const immediateLoss=x.fdvUsd<p.entryFdvUsd*(1-r.hardStopBufferPct);
  const heldTooLong=x.now-p.openedAt>=r.maxHoldMs;
