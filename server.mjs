@@ -8,7 +8,7 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
-import {stepPaper,paperSummary,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {stepPaper,paperSummary,paperEntryAssessment,DEFAULT_PAPER_RULES} from './paper.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -81,11 +81,16 @@ const paperRules={...DEFAULT_PAPER_RULES,
  minSignalConfirmMs:Number(process.env.PAPER_CONFIRM_MS||3000),
  maxEntryWaitMs:Number(process.env.PAPER_ENTRY_TIMEOUT_MS||9000),
  minPreviousBuySol3s:Number(process.env.PAPER_MIN_PREVIOUS_3S_BUY_SOL||0.15),
- postTakeProfitTrailPct:Number(process.env.PAPER_POST_TP_TRAIL_PCT||0.12)
+ postTakeProfitTrailPct:Number(process.env.PAPER_POST_TP_TRAIL_PCT||0.12),
+ fastVolumeEnabled:process.env.PAPER_FAST_VOLUME_ENABLED!=='0',
+ fastConfirmMs:Number(process.env.PAPER_FAST_CONFIRM_MS??650),
+ fastMinBuySol5s:Number(process.env.PAPER_FAST_MIN_BUY_SOL_5S??3.0),
+ fastBuySellRatio5s:Number(process.env.PAPER_FAST_BUY_SELL_RATIO??1.5),
+ fastMaxConcentration:Number(process.env.PAPER_FAST_MAX_WALLET_SHARE??0.85)
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
- 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct']){
+ 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
   throw Error('Invalid paper configuration '+key);
 }
@@ -130,6 +135,8 @@ function paperStats(){
   closedWithPositiveProxy:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
   totalClosedRealizedProxyPnlUsd:Math.round(closed.reduce((n,p)=>n+(p.realizedProxyPnlUsd||0),0)*100)/100,
   stakeUsd:paperRules.stakeUsd,confirmationMs:paperRules.minSignalConfirmMs,
+   fastVolume:{enabled:paperRules.fastVolumeEnabled,confirmationMs:paperRules.fastConfirmMs,
+    minFiveSecondBuySol:paperRules.fastMinBuySol5s,minimumBuySellRatio:paperRules.fastBuySellRatio5s},
   entryRange:[paperRules.entryMinUsd,paperRules.entryMaxUsd],
   targetRange:[paperRules.firstTargetUsd,paperRules.finalTargetUsd],
   maxConcurrentPositions:maxPaperPositions,
@@ -257,6 +264,7 @@ function normalizeMetadataToken(x){
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
+  paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:Math.max(
    paperPositions.get(x.mint)?.entrySequence||0,
    paperPositions.get(x.mint)?.signalSequence||0,
@@ -310,6 +318,7 @@ function saveSnapshot(){
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
    coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
    paperSeq:t.paperSeq,
+   paperDiagnostic:t.paperDiagnostic,
    intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
     since:t.intelligence.since,lastChangeAt:t.intelligence.lastChangeAt,
     firstRunnerAt:t.intelligence.firstRunnerAt,firstExitWarningAt:t.intelligence.firstExitWarningAt,
@@ -353,6 +362,8 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
+   t.paperDiagnostic=saved.paperDiagnostic&&typeof saved.paperDiagnostic==='object'?
+    saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
     paperPositions.get(t.mint)?.entrySequence||0,
     paperPositions.get(t.mint)?.signalSequence||0,
@@ -410,11 +421,36 @@ function updateSignal(t,now=Date.now()){
  }
  return next.changed;
 }
+function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
+ if(!isPinned(t)||paperPositions.has(t.mint)||!paperRules.enabled)return;
+ const assessment=paperEntryAssessment(x,paperRules);
+ const status=capacityBlocked?'PAPER_CAPACITY_FULL':
+  assessment.eligible?'ELIGIBLE_AWAITING_PAPER_TICK':'NO_QUALIFYING_PAPER_SETUP';
+ const report={
+  at:now,status,mode:assessment.mode||null,
+  normalFailures:assessment.normalFailures.slice(0,18),
+  fastFailures:assessment.fastFailures.slice(0,18),
+  fdvUsd:x.fdvUsd,liveConfirmed:x.tracking===true,
+  buySol5s:x.intelligence?.metrics?.buySol5s??null,
+  sellSol5s:x.intelligence?.metrics?.sellSol5s??null,
+  buyers3s:x.intelligence?.metrics?.uniqueBuyers3s??null,
+  buyers5s:x.intelligence?.metrics?.uniqueBuyers5s??null,
+  firstAlertAt:t.firstSignal?.at??null,
+  note:'Snapshot of secondary entry checks; not proof of future performance or fraud.'
+ };
+ t.paperDiagnostic=report;
+ const signature=status+'|'+assessment.mode+'|'+assessment.normalFailures.join(',')+'|'+
+  assessment.fastFailures.join(',');
+ if(signature!==t.paperDiagnosticLogKey||now-(t.paperDiagnosticLoggedAt||0)>=5000){
+  t.paperDiagnosticLogKey=signature;t.paperDiagnosticLoggedAt=now;
+  record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
+ }
+}
 function updatePaper(t,now=Date.now(),isNewTrade=false){
  if(!paperRules.enabled)return false;
  const prior=paperPositions.get(t.mint)||null;
- if(!prior&&!isNewTrade)return false;
- if(!prior&&paperStats().active>=maxPaperPositions)return false;
+ const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
+ if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
  const quotedFdv=Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
   t.capSol*solUsd:null;
@@ -424,6 +460,10 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
   stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
   lastTradeAt:lastTrade,intelligence:t.intelligence
  };
+ if(!prior){
+  updatePaperDiagnostic(t,current,now,capacityBlocked);
+  if(!isNewTrade||capacityBlocked)return false;
+ }
  const {position,events}=stepPaper(prior,current,{...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
  if(events.length){
@@ -813,6 +853,7 @@ function state(){
    paper:paperSummary(paperPositions.get(t.mint)||null,
     t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
     paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
+   paperDiagnostic:t.paperDiagnostic,
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
    firstSignal:t.firstSignal||null,
