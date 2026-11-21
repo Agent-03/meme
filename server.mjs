@@ -8,7 +8,8 @@ import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
 import {EventJournal,launchRecord,tradeRecord,isValidMint,extractChainOrder} from './journal.mjs';
 import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
-import {advancePaperLedger,paperSummary,paperEntryAssessment,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
+import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -91,6 +92,7 @@ const paperRules={...DEFAULT_PAPER_RULES,
  postExitMonitorEnabled:process.env.PAPER_POST_EXIT_MONITOR_ENABLED!=='0'
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
+const shadowEnabled=process.env.PAPER_SHADOW_ENABLED!=='0';
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
  'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration','exitExecutionDelayMs']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
@@ -114,9 +116,33 @@ if(!demo)try{
  if(saved.version===1&&Array.isArray(saved.positions))
   for(const p of saved.positions){
    if(typeof p?.mint==='string'&&['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
-    paperPositions.set(p.mint,p);
+    paperPositions.set(p.mint,migrateLegacyPaperPosition(p));
   }
 }catch{}
+const shadowPath='.data/shadow-positions.json',shadowPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(shadowPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions){
+   if(typeof p?.mint==='string'&&['OPEN','CLOSED','UNRESOLVED'].includes(p.status))
+    shadowPositions.set(p.mint,p);
+  }
+}catch{}
+let shadowSaveTimer=null;
+function queueShadowSave(){
+ if(demo||shadowSaveTimer)return;
+ shadowSaveTimer=setTimeout(()=>{shadowSaveTimer=null;saveShadowPositions()},300);
+ shadowSaveTimer.unref?.();
+}
+function saveShadowPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=shadowPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...shadowPositions.values()]}));
+  renameSync(temp,shadowPath);
+ }catch(error){notice='Shadow position persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let paperSaveTimer=null;
 function queuePaperSave(){
  if(demo||paperSaveTimer)return;
@@ -229,7 +255,7 @@ function countTradeMessage(){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -237,7 +263,11 @@ async function shutdown(){
     reason:'collector_shutdown',lastTradeAt:t.totals.lastObservedAt});
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
-  if(journal)await journal.close();
+  const finalJournal=journal?await journal.close():null;
+  if(finalJournal&&(finalJournal.queued||finalJournal.inflight||finalJournal.dropped||finalJournal.lastError)){
+   console.error('Unflushed journal records or observed data gaps:',JSON.stringify(finalJournal));
+   process.exit(1);
+  }
   process.exit(0);
  }catch(error){
   console.error('Shutdown journal flush failed:',String(error?.message||error));
@@ -329,6 +359,7 @@ function saveSnapshot(){
    confirmationTimeouts:t.confirmationTimeouts,subscriptionAttempts:t.subscriptionAttempts,
    coverageGaps:t.coverageGaps,firstSignal:t.firstSignal,checkpointDone:t.checkpointDone,
    paperSeq:t.paperSeq,
+   shadow:shadowSummary(shadowPositions.get(t.mint)||null,paperRules),
    paperDiagnostic:t.paperDiagnostic,
    intelligence:t.intelligence?{state:t.intelligence.state,reason:t.intelligence.reason,
     since:t.intelligence.since,lastChangeAt:t.intelligence.lastChangeAt,
@@ -481,6 +512,15 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  const {position,events,changed}=advancePaperLedger(paperPositions,current,
   {...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
+ const shadow=advanceShadowLedger(shadowPositions,position,current,
+  {...paperRules,...(prior?.ruleSnapshot||{})},{
+   enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
+  });
+ if(shadow.changed){
+  if(shadow.events.length)saveShadowPositions();
+  else queueShadowSave();
+ }
+ for(const event of shadow.events)record(event);
  if(changed){
   t.paperStatus=position.status;
   if(!events.length)queuePaperSave();
@@ -951,7 +991,8 @@ function state(){
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
-  paper:paperStats(),tradeQuality:tradeDedup.status(),
+  paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
+  tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
