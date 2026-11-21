@@ -43,6 +43,42 @@ if needed. Every status change is journaled as
 a `feed_health_transition` for future audit ZIPs. No account reset, real
 orders, or historical backfill.
 
+## Update D — first confirmed POTENTIAL_RUNNER entry experiment
+
+The fifth strategy **First Runner Signal** is a new paper-only, independently
+persisted counterfactual in `first-runner.mjs`. Its qualifying signal is the
+first **confirmed** `POTENTIAL_RUNNER` state transition from the existing
+research intelligence engine, not a new Entries/watchlist alert and not
+an unconfirmed candidate. The engine's 400 ms runner transition dwell,
+buying-flow, wallet-breadth and observed FDV checks are unchanged.
+
+The confirmed transition records a `PENDING_ENTRY` research attempt at
+the latest observation sequence. **Only a later distinct received trade**
+can supply the simulated entry proxy. A signal does not create a same-tick buy;
+if no later trade arrives within ten seconds, the attempt cancels. A trade
+stream outage or restart never retroactively purchases the token. Historic
+runner states from before installation are **never backfilled**.
+
+To isolate whether signal timing helps, First Runner uses the same next-sell
+or below-entry exit rules, quote freshness, fees and slippage as First Alert.
+Unlike Runner Hold, it intentionally does not add a new holding algorithm.
+Results are kept separately in `.data/first-runner-positions.json` with
+`first_runner_trade` journal entries and `firstRunnerSimulation` replay.
+The dashboard has a fifth strategy card and a matched-token comparison to
+First Alert, with unverified execution-model warnings from Update A.
+
+Pending and OPEN First Runner attempts have protected subscription priority
+independent of the Entries watchlist. Existing OPEN positions and pending
+exit intents persist over restarts with observation-gap flags; pending entries
+cancel on restart. The new strategy never changes Primary, Shadow,
+First Alert or Runner Hold thresholds/ledgers. No real order routing, historical
+P&L recalculation or reset is involved.
+
+Optional settings: `FIRST_RUNNER_ENABLED=1`,
+`FIRST_RUNNER_STAKE_USD=100`,
+`FIRST_RUNNER_ENTRY_TIMEOUT_MS=10000`. Include
+`first-runner-positions.json` in your next trading-audit ZIP.
+
 ## Update C — independent Runner Hold experiment
 
 Runner Hold is a fourth paper-only strategy that **copies the exact new First
