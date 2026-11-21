@@ -14,6 +14,8 @@ const ago=t=>t?Math.max(0,Math.floor((Date.now()-t)/1000))+'s ago':'Not observed
 const age=t=>{const s=Math.max(0,Math.floor((Date.now()-Number(t))/1000));return s<60?s+'s':s<3600?Math.floor(s/60)+'m':Math.floor(s/3600)+'h'};
 const safeUrl=url=>{try{const u=new URL(url);return u.protocol==='https:'?u.href:null}catch{return null}};
 const STATUS={QUEUED:'QUEUED',SAMPLING:'SAMPLING',MONITORING:'MONITORING',ENTRY_WATCH:'ENTRY WATCH',REJECTED:'REJECTED',EXPIRED:'EXPIRED'};
+const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY'};
+const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
@@ -113,7 +115,7 @@ function makeCard(t,lane){
  const totalBuy=e('span','positive animated-number','0'),totalSell=e('span','negative animated-number','0');
  scoreValue.append(totalBuy,document.createTextNode(' / '),totalSell);
  score.append(scoreKey,scoreValue);metrics.append(cap,activity,score);
- const status=e('div','status-row'),tag=e('span','pill'),other=e('span','status-secondary');status.append(tag,other);
+ const status=e('div','status-row'),tag=e('span','pill'),setupBadge=e('span','setup-label'),other=e('span','status-secondary');status.append(tag,setupBadge,other);
  const reason=e('p','token-reason');
  const risk=e('div','risk-flag');
  const bar=e('div','flow-track'),fill=e('span');bar.append(fill);
@@ -127,7 +129,7 @@ function makeCard(t,lane){
   dismiss.onclick=event=>{event.stopPropagation();void dismissEntry(t.mint)};
   wrapper.append(row,dismiss);root=wrapper;
  }
- return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,other,reason,risk,fill,lastImage:t.image||null};
+ return {root,select:row,art,name,symbol,ageLabel,capValue,activityKey,activityValue,flowBuy,flowSell,totalBuy,totalSell,scoreValue,tag,setupBadge,other,reason,risk,fill,lastImage:t.image||null};
 }
 function updateCard(ref,t,lane){
  ref.select.classList.toggle('selected',selected===t.mint);
@@ -144,9 +146,22 @@ function updateCard(ref,t,lane){
  updateNumber(ref.totalBuy,num(total.buys??0,0));
  updateNumber(ref.totalSell,num(total.sells??0,0));
  ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
- ref.other.textContent=t.tracking?(t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED'):t.subscriptionStatus==='requested'?'◌ REQUESTED':'○ IDLE';
+ const firstSetup=t.firstSignal?.setupType,showSetup=lane==='entry'?
+  firstSetup:t.decision?.setupType;
+ ref.setupBadge.textContent=SETUP_LABELS[showSetup]||'';
+ ref.setupBadge.hidden=!SETUP_LABELS[showSetup];
+ ref.other.textContent=t.tracking?
+  (t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED')+
+   (t.coverage?.firstFiveSecondsUnobserved?' · LATE':'')+
+   (t.coverage?.gaps?' · GAP':''):
+  t.subscriptionStatus==='requested'?'◌ REQUESTED':
+  t.subscriptionStatus==='retrying'?'↻ RETRY':
+  t.subscriptionStatus==='waiting_capacity'?'⚠ NO SLOT':
+  t.subscriptionStatus==='queued'?'◌ QUEUED':'○ IDLE';
  ref.reason.textContent=lane==='entry'?
-  ((t.entryStatus||'PINNED')+' · '+(t.decisionReason||'Long-term monitoring until dismissed')):
+  ((t.entryStatus||'PINNED')+' · FIRST ALERT '+
+   (t.firstSignal?.capUsd!=null?usd(t.firstSignal.capUsd):'not recorded')+
+   ' · '+(SETUP_NAMES[firstSetup]||'Legacy entry')):
   (t.decisionReason||'Awaiting assessment');
  const directSales=creator.sells||0;
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
@@ -273,7 +288,8 @@ function makeInspector(t){
  const lifetimeNote=e('p','detail-muted');metrics.append(lifetimeNote);
  const risks=e('section','detail-section');risks.append(e('div','detail-label','DEVELOPER & EARLY BUYER ANALYSIS'));
  const facts={};
- for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale buy response'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status']]){
+ for(const[key,label]of [['creator','Creator wallet'],['sales','Direct creator sells'],['absorbed','Post-sale buy response'],['early','Early buying cohort'],['ownership','Linked-wallet ownership'],['score','Flow strength score'],['last','Last received trade'],['state','Monitoring state'],['metadata','Metadata status'],
+  ['firstSignal','First qualifying setup'],['firstPrice','First alert FDV'],['startLag','Launch → first confirmation'],['firstWindow','First five seconds'],['gaps','Subscription interruptions'],['timeouts','Unconfirmed requests']]){
   facts[key]=kv(risks,label,'—');
  }
  risks.append(e('div','detail-label','ENTRY WATCH RULES'));
@@ -326,6 +342,16 @@ function updateInspector(t){
  o.facts.last.textContent=ago(t.market?.lastTradeAt);
  o.facts.state.textContent=t.tracking?(t.subscriptionStatus==='observed'?'CONFIRMED · TRADES OBSERVED':'CONFIRMED · AWAITING TRADES'):t.subscriptionStatus==='requested'?'SUBSCRIPTION REQUESTED':'NO ACTIVE SUBSCRIPTION';
  o.facts.metadata.textContent=t.metadata||'Pending';
+ const coverage=t.coverage||{},original=t.firstSignal||null;
+ o.facts.firstSignal.textContent=SETUP_NAMES[original?.setupType]||'Not recorded (older pin or no entry)';
+ o.facts.firstPrice.textContent=original?.capUsd!=null?usd(original.capUsd):'Not recorded';
+ o.facts.startLag.textContent=coverage.launchToConfirmationMs==null?'Not confirmed':
+  (coverage.launchToConfirmationMs/1000).toFixed(2)+'s after detected launch';
+ o.facts.firstWindow.textContent=coverage.firstFiveSecondsUnobserved===null?
+  'Unknown / no confirmation':coverage.firstFiveSecondsUnobserved?
+  'Not fully observed (late subscription)':'Subscribed within 5s (earlier buys may still be missed)';
+ o.facts.gaps.textContent=num(coverage.gaps??0,0);
+ o.facts.timeouts.textContent=num(coverage.confirmationTimeouts??0,0);
  const zone=usd(state.rules?.entryMinUsd??9000)+'–'+usd(state.rules?.entryMaxUsd??10000);
  o.entryText.textContent=Number.isFinite(t.entryPinnedAt)?
   ('Pinned '+new Date(t.entryPinnedAt).toLocaleString()+
@@ -336,8 +362,10 @@ function updateInspector(t){
    'No orders are placed.'):
   d.qualified?
   'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
-  d.inZone?'Valuation is in the zone; waiting for buying breadth, economic volume, and creator-sale absorption checks.':
-  'Entry watch requires confirmed '+zone+' indicative USD FDV, sustained volume and distinct buyer wallets. Wallet ownership is not verified; creator selling alone does not reject a token.';
+  d.inZone?'In your preferred '+zone+' FDV area; verifying volume, distinct wallet participation and fast buying flow.':
+  'Update A recognizes Early Accumulation (from '+usd(state.rules?.earlyMinUsd??6500)+
+  ' FDV), Momentum Breakout (up to '+usd(state.rules?.breakoutMaxUsd??25000)+
+  ') and Sell Absorption. All require observed buying pressure and wallet breadth. Creator selling alone does not reject a token.';
  const linkHash=JSON.stringify(t.links||{});
  if(linkHash!==o.linksHash){o.linksHash=linkHash;addLinks(o.links,t.links)}
  const evidence=t.social?.evidence||[],evidenceHash=JSON.stringify(evidence);
@@ -361,10 +389,15 @@ function render(){
  updateNumber($('rejectedCount'),num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0));
  updateNumber($('tradeMessages'),num(state.trades??0,0));
  $('remaining').textContent=num(state.quota?.localRemaining,0)+' / '+num(state.quota?.limit,0);
+ const capacity=state.capacity||{};
+ $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
+  '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
+  (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
  $('quotaNote').textContent=state.quota?.source||'Local usage is an estimate; provider usage is authoritative';
- $('notice').hidden=!state.notice;$('notice').textContent=state.notice||'';
+ const warnings=[state.notice,capacity.warning].filter(Boolean);
+ $('notice').hidden=!warnings.length;$('notice').textContent=warnings.join(' · ');
  const match=t=>(t.name+' '+t.symbol+' '+t.mint).toLowerCase().includes(search);
  const launches=tokens.filter(match).slice(0,130);
  const live=active.filter(match).sort((a,b)=>
