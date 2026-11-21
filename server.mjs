@@ -822,6 +822,7 @@ function feedHealth(now=Date.now()){
 function observeFeedState(now=Date.now()){
  const health=feedHealth(now);
  if(health.status!==lastFeedStatus){
+  marketObservations.feed({at:now,status:health.status});
   record({type:'feed_health_transition',at:now,from:lastFeedStatus,
    to:health.status,source:health.source,reason:health.reason,
    lastTradeAt:health.lastTradeAt,lastLaunchAt:health.lastLaunchAt,
@@ -836,9 +837,13 @@ async function shutdown(){
   writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();saveSelectivePositions();saveV21Positions();saveRunnerHoldPositions();saveFirstRunnerPositions();saveEarlyCapPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
-  for(const t of items.values())if(t.tracking)
+  for(const t of items.values())if(t.tracking){
+   marketObservations.coverage({mint:t.mint,at,kind:'GAP',
+    reason:'collector_shutdown'});
    record({type:'coverage_gap',mint:t.mint,at,
     reason:'collector_shutdown',lastTradeAt:t.totals.lastObservedAt});
+  }
+  saveMarketObservations();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -1049,6 +1054,7 @@ function create(event){
  const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
  lastLaunchMessageAt=t.launched;launchesSinceLastTrade++;
  record(launchRecord(event,t.launched,solUsd));
+ recordMarketEvents(marketObservations.launch({mint:t.mint,at:t.launched}));
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstAlertStatus)&&
@@ -1489,6 +1495,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
  t.lastObservedFdvUsd=null; // no crossing from one side of a gap to the other
  interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
@@ -1498,6 +1505,7 @@ function coverageGap(t,at,reason){
 function markConfirmed(t,mint,now,via){
  if(confirmed.has(mint))return;
  confirmed.add(mint);
+ marketObservations.coverage({mint,at:now,kind:'CONFIRMED'});
  if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
   resumeMonitoring(mint,now);
@@ -1558,6 +1566,8 @@ function sync(){
       to:'EXPIRED',reason:t.decisionReason});
     }
    }
+   marketObservations.coverage({mint,at:now,kind:'TIMEOUT',
+    reason:'subscription_timeout'});
    record({type:'subscription_timeout',mint,at:now,
     requestedAt:started,waitMs:now-started,
     pinned:!!t&&isPinned(t),error:'No provider acknowledgement'});
@@ -1597,6 +1607,8 @@ function sync(){
  if(add.length)send('subscribeTokenTrade',add);
  for(const mint of remove){
   const t=items.get(mint);
+  if(t&&!t.tracking)marketObservations.coverage({mint,at:now,kind:'CLOSED',
+   reason:'subscription_rotation'});
   record({type:'subscription_closed',mint,at:now,
    reason:t?.entryDismissed?'manually_dismissed':
     isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
@@ -1606,6 +1618,7 @@ function sync(){
  }
  for(const mint of add){
   active.add(mint);requestedAt.set(mint,now);
+  marketObservations.coverage({mint,at:now,kind:'REQUESTED'});
   const t=items.get(mint);if(t)t.subscriptionAttempts++;
   record({type:'subscription_requested',mint,at:now,
    attempt:t?.subscriptionAttempts??null,stage:t?.stage??null,
@@ -1694,6 +1707,12 @@ function handleMessage(raw){
      quoteContextResolved:e.quoteContextResolved!==false});
     appendTrade(t.trades,trade,now);
     recordLedger(t.totals,trade);
+    recordMarketEvents(marketObservations.trade({
+     mint:t.mint,at:now,side:trade.side,sol:trade.sol,
+     capSol:trade.capSol,solUsd,solUsdAt:solUsdTime,
+     wallet:trade.wallet,confirmed:confirmed.has(t.mint)&&t.tracking,
+     feedHealthy:feedHealth(now).status==='HEALTHY'
+    }));
     if(trade.capSol!==null){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
@@ -1886,7 +1905,13 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol,null,x.sol);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);
+   // Demo is explicitly synthetic and has no provider-confirmed coverage.
+   marketObservations.coverage({mint:t.mint,at:now,kind:'CONFIRMED'});
+   recordMarketEvents(marketObservations.trade({mint:t.mint,at:now,
+    side:x.side,sol:x.sol,capSol:x.capSol,solUsd,solUsdAt:solUsdTime,
+    wallet:x.wallet,confirmed:true,feedHealthy:true}));
+   t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol,null,x.sol);
   }
   emit();
  },270).unref?.();
@@ -2055,7 +2080,11 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},marketPulse,capacity:capacityInfo,
+  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},marketPulse,
+  marketObservations:{...marketObservations.summary(now),
+   source:demo?'SYNTHETIC_DEMO':'RECEIVED_PUMPDEV_TRADE_SAMPLE',
+   checkpointWarning:marketObservationRestoreWarning},
+  capacity:capacityInfo,
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
@@ -2159,6 +2188,17 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
+ if(req.method==='GET'&&u.pathname==='/api/market-observations'){
+  const rawLimit=u.searchParams.get('limit');
+  const parsed=rawLimit===null?50:Number(rawLimit);
+  if(!Number.isSafeInteger(parsed)||parsed<1||parsed>200)
+   return reply(res,400,{error:'limit must be an integer from 1 to 200'});
+  return reply(res,200,{
+   ...marketObservations.summary(),source:demo?'SYNTHETIC_DEMO':'RECEIVED_PUMPDEV_TRADE_SAMPLE',
+   checkpointWarning:marketObservationRestoreWarning,
+   recentLaunches:marketObservations.recentTokens({limit:parsed})
+  });
+ }
  if(req.method==='GET'&&u.pathname==='/api/trades'){
   const maps={primary:paperPositions,shadow:shadowPositions,
    firstAlert:firstAlertPositions,selectiveFirstAlert:selectivePositions,selectiveV21:v21Positions,runnerHold:runnerHoldPositions,
