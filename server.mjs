@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
-import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity} from './market.mjs';
+import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {createLedger,recordLedger,publicLedger,saveLedger} from './ledger.mjs';
@@ -105,6 +105,7 @@ const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
 const resetTimestamp=Date.parse(resetAt);
 const items=new Map(),listeners=new Set(),active=new Set(),confirmed=new Set(),requestedAt=new Map();
+const tradeDedup=new TradeDeduplicator();
 const paperPath='.data/paper-positions.json',paperPositions=new Map();
 if(!demo)try{
  const saved=JSON.parse(readFileSync(paperPath,'utf8'));
@@ -114,6 +115,12 @@ if(!demo)try{
     paperPositions.set(p.mint,p);
   }
 }catch{}
+let paperSaveTimer=null;
+function queuePaperSave(){
+ if(demo||paperSaveTimer)return;
+ paperSaveTimer=setTimeout(()=>{paperSaveTimer=null;savePaperPositions()},300);
+ paperSaveTimer.unref?.();
+}
 function savePaperPositions(){
  if(demo)return;
  try{
@@ -447,14 +454,16 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
  }
 }
-function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null){
+function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
  if(!paperRules.enabled)return false;
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
  if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
- const quotedFdv=Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
-  t.capSol*solUsd:null;
+ // Require a cap from the SAME observed trade for a paper fill.
+ const candidateCap=isNewTrade?tradeCapSol:t.capSol;
+ const quotedFdv=Number.isFinite(candidateCap)&&Number.isFinite(solUsd)&&solUsd>0?
+  candidateCap*solUsd:null;
  const current={
   mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd:quotedFdv,
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
@@ -467,9 +476,14 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null){
  }
  const {position,events}=stepPaper(prior,current,{...paperRules,...(prior?.ruleSnapshot||{})});
  if(!position)return false;
- if(events.length){
+ const changedState=!prior||JSON.stringify(prior)!==JSON.stringify(position);
+ // Persist every paper-state evolution, including trailing peaks and qualifying samples.
+ if(changedState){
   paperPositions.set(t.mint,position);
   t.paperStatus=position.status;
+  if(!events.length)queuePaperSave();
+ }
+ if(events.length){
   for(const event of events)record(event);
   // The first actual simulated fill promotes a verified early runner into the
   // durable Entries watchlist. The paper trade can close; the Entry remains pinned.
@@ -504,7 +518,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null){
  }
  return false;
 }
-function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null){
+function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
@@ -542,7 +556,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null){
   saveRejections();
  }
  updateSignal(t,now);
- const paperChange=updatePaper(t,now,isNewTrade,tradeSide);
+ const paperChange=updatePaper(t,now,isNewTrade,tradeSide,tradeCapSol);
  return oldStage!==t.stage||paperChange;
 }
 function coverageGap(t,at,reason){
@@ -710,7 +724,7 @@ function handleMessage(raw){
     if(t.startedTrackingAt===null)t.startedTrackingAt=confirmedAt;
    }
    const now=Date.now(),trade=normalizeTrade(e,now);
-   if(trade){
+   if(trade&&!tradeDedup.isDuplicate(t.mint,trade,e,now)){
     record({...tradeRecord(e,trade,t.mint,now,solUsd),
      solUsdAt:solUsdTime,solUsdSource,
      quoteContextResolved:e.quoteContextResolved!==false});
@@ -721,7 +735,7 @@ function handleMessage(raw){
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
     }
     t.paperSeq=(t.paperSeq??0)+1;
-    const changed=assess(t,now,true,trade.side);
+    const changed=assess(t,now,true,trade.side,trade.capSol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
@@ -802,7 +816,7 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol);
   }
   emit();
  },270).unref?.();
@@ -889,7 +903,7 @@ function state(){
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
-  paper:paperStats(),
+  paper:paperStats(),tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
@@ -921,7 +935,7 @@ createServer(async(req,res)=>{
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
  if(req.method==='GET'&&u.pathname==='/api/health')
-  return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,journal:journalState()});
+  return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
  if(req.method==='GET'&&u.pathname==='/api/replay'){
   const mint=u.searchParams.get('mint');
