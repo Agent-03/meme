@@ -1780,9 +1780,21 @@ function state(){
    firstAlert:{enabled:firstAlertRules.enabled},runnerHold:{enabled:runnerHoldRules.enabled},
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
-   activeStrategies:['firstAlert','selectiveFirstAlert','runnerHold',
-    ...(!focusEnabled?['primary','shadow','firstRunner']:[])],
-   inactiveStrategies:['earlyCap',...(focusEnabled?['primary','shadow','firstRunner']:[])],
+   activeStrategies:[
+    ...(firstAlertRules.enabled?['firstAlert']:[]),
+    ...(selectiveRules.enabled?['selectiveFirstAlert']:[]),
+    ...(runnerHoldRules.enabled?['runnerHold']:[]),
+    ...(!focusEnabled&&paperRules.enabled?['primary']:[]),
+    ...(!focusEnabled&&shadowEnabled?['shadow']:[]),
+    ...(!focusEnabled&&firstRunnerRules.enabled?['firstRunner']:[])
+   ],
+   inactiveStrategies:['earlyCap',
+    ...(!firstAlertRules.enabled?['firstAlert']:[]),
+    ...(!selectiveRules.enabled?['selectiveFirstAlert']:[]),
+    ...(!runnerHoldRules.enabled?['runnerHold']:[]),
+    ...(focusEnabled||!paperRules.enabled?['primary']:[]),
+    ...(focusEnabled||!shadowEnabled?['shadow']:[]),
+    ...(focusEnabled||!firstRunnerRules.enabled?['firstRunner']:[])],
    inBandObserved:[...items.values()].filter(t=>t.tracking&&
     Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&
     t.capSol*solUsd>=rules.earlyMinUsd&&t.capSol*solUsd<=rules.entryMaxUsd).length,
