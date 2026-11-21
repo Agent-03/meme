@@ -298,10 +298,14 @@ function makeInspector(t){
  dismissButton.type='button';
  dismissButton.onclick=()=>{void dismissEntry(t.mint)};
  overview.append(dismissButton);
- const source=e('div','links');addLinks(source,{ 'pump.fun': 'https://pump.fun/coin/'+encodeURIComponent(t.mint)});risks.append(source);
+ const source=e('div','links');addLinks(source,{ 'pump.fun': 'https://pump.fun/coin/'+encodeURIComponent(t.mint)});
+ const replayLink=e('a','recording-link','REPLAY OBSERVED HISTORY ↗');
+ replayLink.target='_blank';replayLink.rel='noopener noreferrer';
+ replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
+ source.append(replayLink);risks.append(source);
  grid.append(overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -314,6 +318,7 @@ function updateInspector(t){
   ': '+(t.decisionReason||'Pending decision');
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
+ o.replayLink.hidden=!state.journal?.enabled;
  o.warnings.hidden=!d.warnings?.length;o.warnings.textContent=d.warnings?.join(' · ')||'';
  o.fdv.replaceChildren(document.createTextNode(t.capUsd!==null&&t.capUsd!==undefined?usd(t.capUsd):'—'),e('small','',t.capSol!==null&&t.capSol!==undefined?' · '+num(t.capSol,3)+' SOL FDV':' · FDV unavailable'));
  const ticks=t.market?.chart||[],sig=ticks.length?ticks.length+'-'+ticks.at(-1).at+'-'+ticks.at(-1).capSol:'none';
@@ -379,6 +384,13 @@ function render(){
  $('streamStatus').textContent=offline?'Local dashboard offline':online?'PumpDev stream connected':'Reconnecting…';
  $('streamNote').textContent=state.mode==='DEMO'?'SYNTHETIC DATA':state.authed?'Authenticated trade monitoring':'Launch only · waiting for trade authentication';
  $('streamType').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':state.authed?'AUTHENTICATED':'LAUNCH-ONLY';
+ const journal=state.journal||{};
+ const recLabel=journal.enabled?
+  journal.dropped||journal.lastError?'REC DEGRADED':
+  'REC '+num(journal.written??0,0)+' EVENTS':
+  'REC OFF'+(state.mode==='DEMO'?' · DEMO':'');
+ $('journalStatus').textContent=recLabel;
+ $('journalStatus').classList.toggle('negative',!!(journal.dropped||journal.lastError));
  updateNumber($('launches'),num(state.launches??0,0));
  updateNumber($('tracked'),num(state.subscriptions??0,0));
  const tokens=state.tokens||[];
@@ -396,7 +408,10 @@ function render(){
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
  $('quotaNote').textContent=state.quota?.source||'Local usage is an estimate; provider usage is authoritative';
- const warnings=[state.notice,capacity.warning].filter(Boolean);
+ const warnings=[state.notice,capacity.warning,
+  state.journal?.lastError,
+  state.journal?.dropped?state.journal.dropped+' observations NOT recorded: storage queue overflow':null
+ ].filter(Boolean);
  $('notice').hidden=!warnings.length;$('notice').textContent=warnings.join(' · ');
  const match=t=>(t.name+' '+t.symbol+' '+t.mint).toLowerCase().includes(search);
  const launches=tokens.filter(match).slice(0,130);
