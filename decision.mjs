@@ -71,7 +71,7 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   MOMENTUM_BREAKOUT:'momentum breakout',SELL_ABSORPTION:'sell absorption/recovery'};
  const observedSampleMs=t.startedTrackingAt==null?0:now-t.startedTrackingAt;
  const warnings=[];
- if(creatorSales.length)warnings.push('Direct creator sale seen; verify continued demand and other early wallets');
+ if(creatorSales.length)warnings.push('Creator wallet sold; verify continued demand and other early wallets');
  if(earlyWallets.size>=4)warnings.push('Multiple early buyers; shared ownership remains unverified');
  if(t.startedTrackingAt!=null&&t.startedTrackingAt>t.launched+5000)
   warnings.push('First five seconds missed before subscription confirmation');
@@ -93,7 +93,7 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
  }else if(stage==='REJECTED'||stage==='EXPIRED'){
   // Terminal states cannot be reactivated by a historical late arriving event.
  }else if(collapse){
-  stage='REJECTED';reason='Suspected rug-like collapse: observed >=40% FDV fall and heavy sales (not proof of fraud)';
+  stage='REJECTED';reason='Rug-like collapse suspected: observed >=40% FDV fall and heavy sales (not proof of fraud)';
  }else if(t.startedTrackingAt!=null&&t.tracking){
   if(qualified){
    stage='ENTRY_WATCH';reason='Qualified '+setupLabel[setupType]+' with distinct buyers and positive observed SOL flow';
