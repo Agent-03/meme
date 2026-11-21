@@ -10,6 +10,7 @@ import {replayMint} from './replay.mjs';
 import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './intelligence.mjs';
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
+import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
 try{
@@ -95,6 +96,19 @@ const paperRules={...DEFAULT_PAPER_RULES,
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 const shadowEnabled=process.env.PAPER_SHADOW_ENABLED!=='0';
+const firstAlertRules={...DEFAULT_FIRST_ALERT_RULES,
+ enabled:process.env.FIRST_ALERT_PAPER_ENABLED!=='0',
+ stakeUsd:Number(process.env.FIRST_ALERT_PAPER_STAKE_USD??paperRules.stakeUsd),
+ entrySlippageBps:paperRules.entrySlippageBps,
+ exitSlippageBps:paperRules.exitSlippageBps,
+ feeBpsPerSide:paperRules.feeBpsPerSide,
+ quoteMaxAgeMs:paperRules.quoteMaxAgeMs,
+ maxEntryWaitMs:Number(process.env.FIRST_ALERT_ENTRY_TIMEOUT_MS??10000)
+};
+if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
+ !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
+ firstAlertRules.maxEntryWaitMs>300000)
+ throw Error('Invalid FIRST_ALERT strategy settings');
 const shadowRules={...paperRules,
  shadowEarlyExitFromMs:Number(process.env.PAPER_SHADOW_EARLIEST_MS??10000),
  shadowEarlyExitUntilMs:Number(process.env.PAPER_SHADOW_LATEST_MS??25000),
@@ -150,6 +164,32 @@ if(!demo)try{
     shadowPositions.set(p.mint,p);
   }
 }catch{}
+// An independent ledger: first watchlist alert => next observed trade proxy BUY.
+// On first observed sell, or valuation below entry, queue exit for the next trade.
+const firstAlertPath='.data/first-alert-positions.json',firstAlertPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(firstAlertPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    firstAlertPositions.set(p.mint,p);
+}catch{}
+let firstAlertSaveTimer=null;
+function queueFirstAlertSave(){
+ if(demo||firstAlertSaveTimer)return;
+ firstAlertSaveTimer=setTimeout(()=>{firstAlertSaveTimer=null;saveFirstAlertPositions()},300);
+ firstAlertSaveTimer.unref?.();
+}
+function saveFirstAlertPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=firstAlertPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...firstAlertPositions.values()]}));
+  renameSync(temp,firstAlertPath);
+ }catch(error){notice='First-alert position persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let shadowSaveTimer=null;
 function queueShadowSave(){
  if(demo||shadowSaveTimer)return;
@@ -277,7 +317,7 @@ function countTradeMessage(){
 async function shutdown(){
  if(shuttingDown)return;
  try{
-  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();
+  writeUsage();saveSnapshot();saveEntries();savePaperPositions();saveShadowPositions();saveFirstAlertPositions();
   // Record loss of live observation explicitly and flush all pending journal rows.
   const at=Date.now();
   for(const t of items.values())if(t.tracking)
@@ -325,8 +365,13 @@ function normalizeMetadataToken(x){
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
+  firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:Math.max(
+   firstAlertPositions.get(x.mint)?.alertSequence||0,
+   firstAlertPositions.get(x.mint)?.entrySequence||0,
+   firstAlertPositions.get(x.mint)?.lastExitSequence||0,
+   firstAlertPositions.get(x.mint)?.pendingExit?.triggerSequence||0,
    paperPositions.get(x.mint)?.entrySequence||0,
    paperPositions.get(x.mint)?.signalSequence||0,
    paperPositions.get(x.mint)?.lastExitSequence||0),
@@ -369,7 +414,8 @@ function saveSnapshot(){
  try{
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
-  const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus));
+  const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
   const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
@@ -428,6 +474,9 @@ function restoreSnapshot(){
    t.paperDiagnostic=saved.paperDiagnostic&&typeof saved.paperDiagnostic==='object'?
     saved.paperDiagnostic:null;
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
+    firstAlertPositions.get(t.mint)?.alertSequence||0,
+    firstAlertPositions.get(t.mint)?.entrySequence||0,
+    firstAlertPositions.get(t.mint)?.lastExitSequence||0,
     paperPositions.get(t.mint)?.entrySequence||0,
     paperPositions.get(t.mint)?.signalSequence||0,
     paperPositions.get(t.mint)?.lastExitSequence||0);
