@@ -180,6 +180,14 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    entryFdvUsd:number(pinned?.signal?.capUsd),
    diagnosticEvents:paperDiagnostics.length,
    firstDiagnosticAt:paperDiagnostics[0]?.at??null,
+   firstDiagnostic:paperDiagnostics[0]?{
+    at:paperDiagnostics[0].at,
+    status:paperDiagnostics[0].status,
+    mode:paperDiagnostics[0].mode??null,
+    normalFailures:paperDiagnostics[0].normalFailures??[],
+    fastFailures:paperDiagnostics[0].fastFailures??[],
+    fdvUsd:paperDiagnostics[0].fdvUsd??null
+   }:null,
    lastDiagnostic:paperDiagnostics.at(-1)?{
     at:paperDiagnostics.at(-1).at,
     status:paperDiagnostics.at(-1).status,
