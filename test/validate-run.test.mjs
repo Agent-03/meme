@@ -7,7 +7,7 @@ import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 const script=fileURLToPath(new URL('../scripts/validate-run.mjs',import.meta.url));
 const mint='So11111111111111111111111111111111111111112';
-const names=['paper','shadow','first-alert','runner-hold','first-runner'];
+const names=['paper','shadow','first-alert','runner-hold','first-runner','early-cap'];
 async function fixture(){
  const dir=await mkdtemp(join(tmpdir(),'meme-update-f-'));
  await mkdir(join(dir,'journal'),{recursive:true});
@@ -65,7 +65,7 @@ test('missing files and zero journal observations are reported incomplete, not i
   assert.equal(result.status,0);
   const report=JSON.parse(result.stdout);
   assert.equal(report.verdict,'INCOMPLETE');
-  assert.ok(report.warningCount>=5);
+  assert.ok(report.warningCount>=6);
   assert.equal(report.journal.observedJournalEvents,0);
  }finally{await rm(dir,{recursive:true,force:true})}
 });
