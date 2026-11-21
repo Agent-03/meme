@@ -79,7 +79,7 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   else if(sustained){stage='MONITORING';reason=creatorSales.length?'Buying pressure continues despite observed direct creator sale':'Multiple distinct wallets and positive observed trade flow';}
   else{stage='SAMPLING';reason=creatorSales.length?'Developer sale observed; waiting to measure buyer absorption':'Sampling volume and independent buyers';}
  }else if(stage==='NEW'){stage='QUEUED';reason='Waiting for available subscription capacity'}
- if(stage==='ENTRY_WATCH'&&!qualified){stage='MONITORING';reason='Entry conditions weakened; subscription continues for risk review'}
+ if(!pinned&&stage==='ENTRY_WATCH'&&!qualified){stage='MONITORING';reason='Entry conditions weakened; subscription continues for risk review'}
  return {stage,reason,strength,capUsd,inZone,qualified:stage==='ENTRY_WATCH'&&qualified,warnings,
   creator:{wallet:creator||null,sells:creatorSales.length,sellSol:total(creatorSales,'sol'),
    initialBuySol:t.creatorInitialBuySol??null,absorbed:creatorAbsorbed,postSaleBuyers:new Set(postCreatorSell.map(x=>x.wallet).filter(Boolean)).size},
