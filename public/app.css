@@ -282,3 +282,30 @@ footer{padding:13px 2px;opacity:.65}
 .fast-signal-panel[data-signal="EXIT_ZONE_WATCH"] .fast-signal-state{color:#b5eca1}
 .fast-signal-metrics{font:600 10px/1.65 ui-monospace,Consolas,monospace;
  color:#a8b3c6;white-space:normal;font-variant-numeric:tabular-nums;margin-top:7px}
+
+
+/* Low-latency, clearly non-executable paper-trading telemetry. */
+.automation-tech #paperStatus{color:#b9e5ce;font-weight:850;font-variant-numeric:tabular-nums}
+.paper-card-line{display:block;color:#c5edcb;background:#122821;border:1px solid #285341;
+ padding:5px 7px;border-radius:6px;margin-top:7px;font-size:9px;font-weight:750;
+ line-height:1.25;font-variant-numeric:tabular-nums;white-space:nowrap;
+ overflow:hidden;text-overflow:ellipsis}
+.paper-card-line[hidden]{display:none}
+.paper-card-line[data-status="PENDING_ENTRY"]{background:#222b3c;border-color:#47648a;color:#add4ff}
+.paper-card-line[data-status="CANCELLED"],.paper-card-line[data-status="UNRESOLVED"]{
+ background:#302927;border-color:#746052;color:#e7c49d}
+.paper-card-line[data-status="CLOSED"][data-positive="no"]{
+ background:#332127;border-color:#8c4353;color:#ffb4c3}
+.paper-detail-panel{background:#0f1d1b;border:1px solid #355b51;border-radius:10px;
+ padding:11px 12px;margin:7px 0 13px}
+.paper-detail-heading{display:block;color:#a0e6c4;font-size:12px;font-weight:850;letter-spacing:.4px}
+.paper-detail-panel[data-status="PENDING_ENTRY"]{border-color:#46678d;background:#172031}
+.paper-detail-panel[data-status="CLOSED"]{border-color:#556749}
+.paper-detail-panel[data-status="UNRESOLVED"]{border-color:#866650;background:#30251e}
+.paper-detail-stats{margin-top:7px;color:#d8e3df;
+ font:600 10px/1.6 ui-monospace,Consolas,monospace;
+ font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.paper-exits{display:grid;gap:4px;margin-top:6px}
+.paper-exit-row{font:600 9px/1.45 ui-monospace,Consolas,monospace;
+ border-top:1px solid #345147;padding-top:5px;color:#bad7c4}
+@media(prefers-reduced-motion:reduce){.paper-card-line,.paper-detail-panel{transition:none!important}}
