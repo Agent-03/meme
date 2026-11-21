@@ -48,6 +48,8 @@ test('demo recording writes launches/trades to disk and serves actual observed r
   assert.equal(replay.mint,mint);
   assert.ok(replay.observations.trades>=1);
   assert.ok(replay.candles.rows.length>=1);
+  assert.ok(replay.signalHistory.events.length>=1,'Observed demo signal changes must be recorded for replay');
+  assert.ok(replay.signalHistory.events.every(e=>typeof e.to==='string'));
   assert.ok(replay.coverage.slotMissingOnTrades>0,'Demo does not pretend on-chain slots exist');
   const health=await (await fetch(base+'/api/health')).json();
   assert.equal(health.journal.enabled,true);
