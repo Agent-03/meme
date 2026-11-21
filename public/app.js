@@ -369,7 +369,7 @@ function makeInspector(t){
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
   ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
-  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','$3K–$6K early confirmation / old defensive fallback; $50 paper']
+  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','RESTORED ORIGINAL: First Alert -> two confirmed buys, pullback/reclaim; $50 paper']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -727,12 +727,11 @@ function renderPaperAccount(){
 }
 function renderFocusPortfolio(){
  renderPaperAccount();
- const early=state.focus?.selectiveV21?.early;
- const earlyLabel=$('focusEarly');
- if(earlyLabel)earlyLabel.textContent=early?.enabled?
-  '2.1 EARLY SCOUT '+focusCap(early.entryRangeUsd?.[0])+' – '+
-  focusCap(early.entryRangeUsd?.[1])+' FDV · strong buying + 2 later BUYs':
-  '2.1 early scout off';
+ const original=state.focus?.selectiveV21;
+ const profileLabel=$('focusEarly');
+ if(profileLabel)profileLabel.textContent=original?.originalDirectAndPullback?
+  '2.1 ORIGINAL RESTORED · First Alert signals only · 12% chase cap · 2 BUY confirmations':
+  '2.1 PROFILE NOT VERIFIED';
  const focus=state.focus||{},lab=state.strategyLab||{};
  $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
   focusCap(focus.entryMaxUsd??10000)+' FDV';
@@ -743,7 +742,7 @@ function renderFocusPortfolio(){
   ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'Two independent $1,000 accounts: new First Alert entries allocate $50, 2.1 scouts $3K–$6K. Earlier First Alert comparisons are excluded from the funded account. No verified fills.';
+  'Two independent $1,000 paper accounts. Selective 2.1 original entry rules restored from the profitable audit-era baseline: no early $3K–$6K scout or $8K–$11K continuation. Previous positions remain in history; no verified fills.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);

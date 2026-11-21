@@ -9,9 +9,9 @@ const provider=fileURLToPath(new URL('./mock-early-cap-provider.mjs',import.meta
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 
-test('2.1 enters at $3K-$6K before untouched First Alert; $50 cash reconciles after restart',
+test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env flags',
  {timeout:20000},async()=>{
- const cwd=await mkdtemp(join(tmpdir(),'meme-early-v21-'));
+ const cwd=await mkdtemp(join(tmpdir(),'meme-restored-v21-'));
  const child=spawn(process.execPath,['--import',provider,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',
@@ -40,38 +40,43 @@ test('2.1 enters at $3K-$6K before untouched First Alert; $50 cash reconciles af
    await new Promise(resolve=>setTimeout(resolve,100));
    data=await(await fetch(url+'/api/state')).json();
    token=data.tokens.find(t=>t.mint===MINT);
-   if(token?.selectiveV21?.openedAt)break;
+   if(data.trades>=11&&token?.firstAlert)break;
   }
-  assert.ok(token?.selectiveV21?.openedAt,'No early 2.1 entry '+JSON.stringify({
-   firstAlert:token?.firstAlert,selectiveV21:token?.selectiveV21,
-   feed:data.feed,stderr
-  }));
-  const v=token.selectiveV21;
-  assert.equal(v.mode,'EARLY_FLOW_CONFIRMATION');
-  assert.ok(v.entryFdvUsd>=3000&&v.entryFdvUsd<=6000);
-  assert.equal(v.alertSource,'EARLY_SCOUT');
-  assert.equal(v.earlyScoutFdvUsd>=3000,true);
-  assert.equal(v.stakeUsd,50);
-  assert.ok(!token.firstAlert||token.firstAlert.entryFdvUsd===null||
-   token.firstAlert.entryFdvUsd>=6000,
-   'First Alert must keep original 6K band');
+  assert.ok(data.trades>=9,'Mock token trades not received '+JSON.stringify({
+   trades:data.trades,feed:data.feed,stderr}));
   assert.equal(data.focus.entryMinUsd,6000);
   assert.equal(data.focus.entryMaxUsd,10000);
-  assert.equal(data.focus.selectiveV21.early.enabled,true);
-  assert.equal(data.focus.selectiveV21.continuation.enabled,false);
+  assert.equal(data.focus.selectiveV21.profile,'ORIGINAL_2_1_RESTORED');
+  assert.equal(data.focus.selectiveV21.source,'FIRST_ALERT_ONLY');
+  assert.equal(data.focus.selectiveV21.early.enabled,false,
+   'Old SELECTIVE_V21_EARLY_ENABLED=1 must not enable scout');
+  assert.equal(data.focus.selectiveV21.continuation.enabled,false,
+   'Old SELECTIVE_V21_CONTINUATION_ENABLED=1 must not enable late chasing');
   assert.equal(data.paperAccountV21.startingBalanceUsd,1000);
-  assert.ok(data.paperAccountV21.cashUsd<=950,
-   'Exactly $50 reserved for early OPEN; exits can later credit proceeds');
-  const history=await(await fetch(url+'/api/trades?strategy=selectiveV21')).json();
-  const row=history.rows.find(r=>r.mint===MINT);
-  assert.equal(row.entryMode,'EARLY_FLOW_CONFIRMATION');
-  assert.equal(row.alertSource,'EARLY_SCOUT');
-  assert.ok(row.entryEarlyEvidence?.evidence?.buySol3s>=.75);
+  assert.equal(data.paperAccountV21.stakeUsd,50);
+  assert.equal(data.paperAccountFirstAlert.startingBalanceUsd,1000);
+  assert.equal(data.paperAccountFirstAlert.stakeUsd,50);
+  assert.ok(token?.firstAlert,'Baseline First Alert did not occur on $6K-$10K mock trade');
+  assert.ok(token.firstAlert.alertFdvUsd>=6000,
+   'First Alert must remain inside focused band');
+  assert.ok(token.selectiveV21,'Original 2.1 must start from real First Alert');
+  assert.equal(token.selectiveV21.alertSource,'FIRST_ALERT');
+  assert.ok(token.selectiveV21.alertFdvUsd>=6000);
+  assert.notEqual(token.selectiveV21.mode,'EARLY_FLOW_CONFIRMATION');
+  assert.notEqual(token.selectiveV21.mode,'STRONG_CONTINUATION');
+  const rows=(await(await fetch(url+'/api/trades?strategy=selectiveV21')).json()).rows;
+  const row=rows.find(r=>r.mint===MINT);
+  assert.ok(row);
+  assert.equal(row.alertSource,'FIRST_ALERT');
+  assert.ok(['DIRECT_CONFIRMATION','PULLBACK_RECLAIM',null]
+   .includes(row.entryMode??null));
+  assert.equal(row.entryEarlyEvidence,null);
   const saved=JSON.parse(await readFile(join(cwd,'.data/selective-v21-positions.json'),'utf8'));
   const position=saved.positions.find(p=>p.mint===MINT);
-  assert.equal(position?.mode,'EARLY_FLOW_CONFIRMATION');
-  assert.equal(position?.stakeUsd,50);
-  assert.ok(position.entrySequence>position.alertSequence);
+  assert.ok(position);
+  assert.equal(position.ruleSnapshot.earlyEnabled,false);
+  assert.equal(position.ruleSnapshot.continuationEnabled,false);
+  assert.equal(position.rulesetVersion,'2.1-original-restored-v1');
   assert.equal((await fetch(url+'/api/trades?strategy=selectiveV21&format=csv')).status,200);
  }finally{
   if(child.exitCode===null){

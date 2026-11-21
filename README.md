@@ -2,6 +2,71 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## CURRENT: Selective 2.1 original rules restored (before PR #17/#18)
+
+At the user's request, **new Selective 2.1 signals now use the original
+pre-continuation / pre-early-scout behavior** from the version deployed
+before PR #17. That earlier audit recorded 16 closed 2.1 paper trades
+with +$23.79 observed-FDV proxy P&L on the dedicated $1,000 account;
+that small historical sample is **not proof of a repeatable edge**.
+
+- **First Alert signals only:** new Selective 2.1 watches start from a
+  genuine First Alert signal in the original focused
+  `FOCUS_ENTRY_MIN_USD=6000` to `FOCUS_ENTRY_MAX_USD=10000` band.
+  Neither $3K-$6K independent early scouts nor $8K-$11K strong
+  continuation signals can start new trades. The runtime **forces
+  both lanes off**, even when an old local `.env` says `=1`.
+- **Original direct setup:** after the alert, observe two different
+  qualifying BUY trades separated by at least 350ms, within the
+  original 5-second direct window and 12% observed FDV chase ceiling.
+  Require fresh confirmed trade coverage, ≥0.75 SOL buying in three
+  seconds, ≥0.2 SOL net buying, valid 3s price-history evidence,
+  quality score ≥60, and no extreme ≥80% 3-second price spike.
+- **Original second-chance recovery:** if direct entry is invalid,
+  monitor a genuine 8%-35% observed decline and subsequent 4%-15%
+  recovery from the recorded trough, with another pair of qualifying
+  future BUY trades, within 25 seconds of the alert. No retroactive
+  fill at a better earlier market cap.
+- **Same account and exits:** the *existing*, independent Selective
+  2.1 $1,000 / $50 funded virtual ledger remains intact. Five-percent
+  protective triggers, partial at +20%, trail and max hold are
+  unchanged. The trigger does **not** guarantee a fill or cap losses.
+- **Historical/in-flight handling:** closed positions and OPEN
+  positions retain saved histories and entry/exit snapshots. Any
+  unfilled old independent early-scout WATCH/PENDING is cancelled
+  without spending cash; a *later, genuine* First Alert can rearm
+  its original defensive rules. Unfilled FIRST_ALERT candidates
+  from the continuation era have their entry rules explicitly
+  restored with a journal event. No reset or fabricated closes.
+- The separately funded First Alert $1,000 / $50 account introduced
+  in PR #19 is **unchanged**. Original Selective 2.0 and Runner Hold
+  comparisons are unchanged.
+
+```ini
+FOCUS_MODE=1
+FOCUS_ENTRY_MIN_USD=6000
+FOCUS_ENTRY_MAX_USD=10000
+SELECTIVE_V21_ENABLED=1
+SELECTIVE_V21_MIN_BUY_SOL_3S=0.75
+SELECTIVE_V21_MIN_QUALITY_SCORE=60
+SELECTIVE_V21_DIRECT_WINDOW_MS=5000
+SELECTIVE_V21_RECOVERY_WINDOW_MS=25000
+SELECTIVE_V21_HARD_STOP_PCT=0.05
+SELECTIVE_V21_FIRST_PROFIT_PCT=0.20
+SELECTIVE_V21_FIRST_PROFIT_FRACTION=0.50
+SELECTIVE_V21_EARLY_ENABLED=0
+SELECTIVE_V21_CONTINUATION_ENABLED=0
+PAPER_ACCOUNT_STARTING_USD=1000
+PAPER_ACCOUNT_ENTRY_USD=50
+```
+
+Read the actual effective runtime mode from
+`GET /api/state` → `focus.selectiveV21.profile =
+"ORIGINAL_2_1_RESTORED"`, `focus.selectiveV21.early.enabled =
+false`, and `focus.selectiveV21.continuation.enabled = false`.
+Changing only `.env` without restarting does not change an active
+engine. Account balances are preserved, not reinitialized.
+
 ## CURRENT: Independent First Alert $1,000 / $50 paper account
 
 New First Alert entries allocate **exactly $50** from their own
@@ -69,7 +134,10 @@ market order might have a different price, large impact, or no executable
 route at all. Pool impact models are **separate diagnostics** and cannot
 prove that any entry or exit would actually have filled.
 
-## CURRENT: Selective 2.1 early-scout experiment ($3K–$6K FDV)
+## HISTORICAL (INACTIVE): Selective 2.1 early-scout experiment ($3K–$6K FDV)
+
+The following section documents an earlier superseded experiment.
+The $3K-$6K scout is now **inactive** for new signals.
 
 The previous $8K–$11K high-valuation STRONG_CONTINUATION entry is **retired
 for new positions** in this release, even when a local `.env` still contains

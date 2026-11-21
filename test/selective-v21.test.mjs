@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {stepSelectiveV21,scoreV21Runner,entryFailuresV21,assessV21Continuation,assessV21EarlyScout,
- DEFAULT_SELECTIVE_V21_RULES as R} from '../selective-first-alert-v21.mjs';
+ DEFAULT_SELECTIVE_V21_RULES as ORIGINAL} from '../selective-first-alert-v21.mjs';
 import {v21PaperAccount} from '../selective-v21-account.mjs';
+// The tests below preserve coverage of historical experimental snapshots.
+const R={...ORIGINAL,earlyEnabled:true,continuationEnabled:true};
 const mint='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const metrics={coverageConfirmed:true,volumeComplete3s:true,lastTradeAgeMs:0,
  buySol3s:1.5,sellSol3s:.10,netSol3s:1.4,buys3s:5,sells3s:1,
@@ -235,7 +237,7 @@ const earlyAlert=()=>stepSelectiveV21(null,earlyTick(3,3500),R,{
  newAlert:true,firstSignal:earlySignal}).position;
 test('early scout starts at $3.5K without any First Alert and buys on two LATER observations',()=>{
  const x=earlyTick(3,3500);
- assert.equal(assessV21EarlyScout(x).eligible,true);
+ assert.equal(assessV21EarlyScout(x,R).eligible,true);
  let p=earlyAlert();
  assert.equal(p.status,'WATCHING');
  assert.equal(p.alertSource,'EARLY_SCOUT');
@@ -267,7 +269,7 @@ test('early scout refuses incomplete subscriptions, creator sells, concentration
   {stage:'EXPIRED'},
   {fdvUsd:6800}
  ]){
-  const scout=assessV21EarlyScout(earlyTick(4,3600,changes));
+  const scout=assessV21EarlyScout(earlyTick(4,3600,changes),R);
   assert.equal(scout.eligible,false,JSON.stringify(changes));
  }
 });
@@ -335,4 +337,97 @@ test('weak flow resets early buy confirmation and available account cash still g
  p=stepSelectiveV21(p,earlyTick(7,4000),R,{canFund:false}).position;
  assert.equal(p.status,'CANCELLED');
  assert.equal(p.reason,'INSUFFICIENT_PAPER_ACCOUNT_CASH');
+});
+
+test('original 2.1 defaults disable BOTH later experiments without weakening original gates',()=>{
+ assert.equal(ORIGINAL.earlyEnabled,false);
+ assert.equal(ORIGINAL.continuationEnabled,false);
+ assert.equal(ORIGINAL.minBuySol3s,.75);
+ assert.equal(ORIGINAL.minimumQualityScore,60);
+ assert.equal(ORIGINAL.maxChasePct,.12);
+ assert.equal(ORIGINAL.minimumConfirmSpacingMs,350);
+ assert.equal(ORIGINAL.directWindowMs,5000);
+ assert.equal(ORIGINAL.recoveryWindowMs,25000);
+ assert.equal(ORIGINAL.hardStopPct,.05);
+ assert.equal(ORIGINAL.firstProfitPct,.20);
+ assert.equal(ORIGINAL.firstProfitFraction,.50);
+});
+test('restored original gets a $50 trade on two valid future BUY observations',()=>{
+ let p=stepSelectiveV21(null,tick(1,{now:100000}),ORIGINAL,
+  {newAlert:true,firstSignal:signal}).position;
+ assert.equal(p.rulesetVersion,'2.1-original-restored-v1');
+ assert.equal(p.status,'WATCHING');
+ p=stepSelectiveV21(p,tick(2),ORIGINAL).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,tick(3),ORIGINAL).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.mode,'DIRECT_CONFIRMATION');
+ assert.equal(p.stakeUsd,50);
+ assert.equal(v21PaperAccount([p]).availableCashUsd,950);
+});
+test('restored original cannot chase an $8K–$11K momentum runner without pullback',()=>{
+ const first=stepSelectiveV21(null,tick(1,{now:100000}),ORIGINAL,
+  {newAlert:true,firstSignal:signal}).position;
+ let p=stepSelectiveV21(first,fastTick(2,9500),ORIGINAL).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.continuationScreen,null);
+ p=stepSelectiveV21(p,fastTick(3,10100),ORIGINAL).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.entryFdvUsd,null);
+ assert.equal(p.mode,null);
+});
+test('restored mode retires an unfilled early scout WITHOUT a virtual cash purchase',()=>{
+ let p=earlyAlert();
+ assert.equal(p.alertSource,'EARLY_SCOUT');
+ p=stepSelectiveV21(p,earlyTick(4,3900),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ const result=stepSelectiveV21(p,earlyTick(5,4100),R,{
+  restoreOriginalBaseline:true});
+ assert.equal(result.position.status,'CANCELLED');
+ assert.equal(result.position.reason,'ORIGINAL_2_1_RESTORE_CANCELLED_UNFILLED_EARLY_SCOUT');
+ assert.equal(result.position.entryFdvUsd,null);
+ assert.equal(result.position.openedAt,null);
+ assert.equal(result.events[0].action,'CANCEL');
+ assert.equal(v21PaperAccount([result.position]).cashUsd,1000);
+});
+test('previously cancelled early scout may later rearm only on a REAL first alert',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,3900),R,
+  {restoreOriginalBaseline:true}).position;
+ assert.equal(p.status,'CANCELLED');
+ const x=earlyTick(5,6500);
+ p=stepSelectiveV21(p,x,R,{restoreOriginalBaseline:true,baselineAlert:true,
+  baselineSignal:{at:x.now,capUsd:6500,setupType:'EARLY_ACCUMULATION'}}).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.alertSource,'FIRST_ALERT');
+ assert.equal(p.entryFdvUsd,null);
+ assert.equal(p.ruleSnapshot.earlyEnabled,false);
+ assert.equal(p.ruleSnapshot.continuationEnabled,false);
+ assert.equal(p.alertSequence,5);
+});
+test('saved continuation-era baseline signal cannot make a NEW strong continuation entry after rollback',()=>{
+ let p=alert();
+ assert.equal(p.ruleSnapshot.continuationEnabled,true);
+ const restored=stepSelectiveV21(p,fastTick(2,9500),R,
+  {restoreOriginalBaseline:true});
+ p=restored.position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.ruleSnapshot.continuationEnabled,false);
+ assert.equal(p.ruleSnapshot.earlyEnabled,false);
+ assert.ok(restored.events.some(e=>e.action==='RESTORE_ORIGINAL_ENTRY_RULES'));
+ assert.equal(p.entryFdvUsd,null);
+});
+test('existing OPEN positions preserve old rule snapshot and simulate distinct observed exits',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,3600),R).position;
+ p=stepSelectiveV21(p,earlyTick(5,3800),R).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.ruleSnapshot.earlyEnabled,true);
+ const outcome=stepSelectiveV21(p,earlyTick(6,3500,{tradeSide:'sell'}),R,
+  {restoreOriginalBaseline:true});
+ assert.equal(outcome.position.status,'OPEN');
+ assert.equal(outcome.position.ruleSnapshot.earlyEnabled,true);
+ assert.equal(outcome.position.entryFdvUsd,3800);
+ assert.ok(outcome.position.pendingExit);
+ assert.equal(v21PaperAccount([outcome.position]).availableCashUsd,950);
 });
