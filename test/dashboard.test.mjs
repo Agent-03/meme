@@ -192,6 +192,6 @@ test('per-token strategy comparison distinguishes FDV proxy from execution quali
   'MODEL ONLY','PROXY P&L']){
   assert.ok(js.includes(label),'Dashboard execution label missing: '+label);
  }
- assert.ok(js.includes('quality?.modeledRealizedPnlUsd'));
- assert.ok(js.includes('quality?.stressRealizedPnlUsd'));
+ assert.ok(js.includes('quality.modeledRealizedPnlUsd'));
+ assert.ok(js.includes('quality.stressRealizedPnlUsd'));
 });
