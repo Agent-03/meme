@@ -53,6 +53,15 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const timeouts=unique.filter(e=>e.type==='subscription_timeout');
  const changes=unique.filter(e=>e.type==='stage_transition');
  const checkpoints=unique.filter(e=>e.type==='outcome_checkpoint');
+ const researchSignals=unique.filter(e=>e.type==='research_signal');
+ const firstSignalOf=state=>researchSignals.find(e=>e.signal===state)||null;
+ const signalSummaries={};
+ for(const name of ['POTENTIAL_RUNNER','ENTRY_OPPORTUNITY','EXIT_ZONE_WATCH',
+  'MOMENTUM_WEAKENING','EXIT_WARNING','DATA_GAP','DATA_STALE']){
+  const matches=researchSignals.filter(e=>e.signal===name);
+  signalSummaries[name]={events:matches.length,firstAt:matches[0]?.at??null,
+   lastAt:matches.at(-1)?.at??null};
+ }
  const metadata=unique.filter(e=>e.type==='metadata_resolved');
  const walletSet=new Set(),walletSells=new Set(),signatures=new Set();
  let buy=0,sell=0,buySol=0,sellSol=0,known=0,missing=0,capMissing=0,slotMissing=0;
@@ -141,6 +150,21 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    observedChangePct:capFirst&&capLast!==null?100*(capLast/capFirst-1):null},
   outcomes,changes:changes.map(e=>({at:e.at,from:e.from,to:e.to,reason:e.reason})),
   latestMetadata:metadata.at(-1)?.metadata||null,
+  signalHistory:{
+   firstPotentialRunnerAt:firstSignalOf('POTENTIAL_RUNNER')?.at??null,
+   firstExitZoneAt:firstSignalOf('EXIT_ZONE_WATCH')?.at??null,
+   firstExitWarningAt:firstSignalOf('EXIT_WARNING')?.at??null,
+   firstMomentumWeakeningAt:firstSignalOf('MOMENTUM_WEAKENING')?.at??null,
+   runnerToEntryMs:firstSignalOf('POTENTIAL_RUNNER')&&pinned?
+    pinned.at-firstSignalOf('POTENTIAL_RUNNER').at:null,
+   counts:signalSummaries,events:researchSignals.map(e=>({
+    at:e.at,from:e.priorState||null,to:e.signal,reason:e.reason||null,
+    evidence:e.evidence||null,fdvUsd:
+     number(e.capSol)!==null&&number(e.solUsd)!==null?e.capSol*e.solUsd:null,
+    coverage:e.coverage||null
+   })),
+   caveat:'Journal records only signal transitions observed by this running collector; no future-profit guarantee.'
+  },
   candles:{intervalMs:candleMs,rows:chosen,totalBars:candles.length,truncated:candles.length>maxCandles},
   integrity:{journalEvents:unique.length,
    duplicateRecordsIgnored:ordered.length-unique.length,
