@@ -145,7 +145,7 @@ export class MarketObservationLedger {
    sol:finite(sol)&&sol>=0?sol:null,
    wallet:typeof wallet==='string'&&wallet.length<=80?wallet:null,
    fdvUsd:positive(fdvUsd)?round(fdvUsd):null,
-   observedCovered,fxFresh};
+   observedCovered,fxFresh,segment:t.segment};
   this.samples.push(sample);
   if(positive(fdvUsd)){
    t.validPriceTrades++;
