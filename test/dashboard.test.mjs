@@ -149,3 +149,14 @@ test('backup-first local reset command is guarded, Git ignores the backup, and c
  assert.ok(ignore.includes('backups/'));
  assert.ok(ignore.includes('.env'));
 });
+
+test('subscription cards with paper diagnostics do not reference an undefined variable',()=>{
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const card=js.slice(js.indexOf('function updateCard('),js.indexOf('function drawLane('));
+ assert.ok(card.includes('const diagnostic=t.paperDiagnostic'));
+ assert.ok(card.includes('diagnostic.normalFailures'));
+ assert.ok(card.includes('diagnostic.fastFailures'));
+ assert.doesNotMatch(card,/\bdiag\.(?:normalFailures|fastFailures|fdvUsd)\b/);
+ assert.ok(js.includes("t.tracking||t.subscriptionStatus==='requested'"));
+ assert.ok(js.includes('Trade authentication inactive'));
+});
