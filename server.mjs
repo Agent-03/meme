@@ -197,12 +197,12 @@ const earlyCapRules={...DEFAULT_EARLY_CAP_RULES,
  entrySlippageBps:paperRules.entrySlippageBps,
  exitSlippageBps:paperRules.exitSlippageBps,feeBpsPerSide:paperRules.feeBpsPerSide
 };
-if(!Number.isFinite(earlyCapRules.stakeUsd)||earlyCapRules.stakeUsd<=0||
+if(earlyCapRules.enabled&&(!Number.isFinite(earlyCapRules.stakeUsd)||earlyCapRules.stakeUsd<=0||
  !(earlyCapRules.entryMinUsd>0&&earlyCapRules.entryMaxUsd>earlyCapRules.entryMinUsd&&
  earlyCapRules.targetUsd>earlyCapRules.entryMaxUsd&&
  earlyCapRules.hardStopPct>0&&earlyCapRules.hardStopPct<1&&
  earlyCapRules.maxEntryWaitMs>=100&&earlyCapRules.maxEntryWaitMs<=300000&&
- earlyCapRules.absoluteMaxHoldMs>=1000&&earlyCapRules.absoluteMaxHoldMs<=3600000))
+ earlyCapRules.absoluteMaxHoldMs>=1000&&earlyCapRules.absoluteMaxHoldMs<=3600000)))
  throw Error('Invalid Early Cap Sniper configuration');
 const runnerHoldRules={...DEFAULT_RUNNER_HOLD_RULES,
  enabled:process.env.RUNNER_HOLD_ENABLED!=='0'&&firstAlertRules.enabled,
