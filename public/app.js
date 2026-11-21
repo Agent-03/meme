@@ -469,6 +469,7 @@ function updateInspector(t){
  renderStrategy('firstAlert',t.firstAlert);
  renderStrategy('runnerHold',t.runnerHold);
  renderStrategy('selectiveFirstAlert',t.selectiveFirstAlert);
+ renderStrategy('selectiveV21',t.selectiveV21);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -536,8 +537,8 @@ function updateInspector(t){
 // Three independent performance cards and complete, progressive observed activity.
 // Every position comes from its saved ledger. No synthetic orders or fills.
 const FOCUS_KEYS=['firstAlert','selectiveFirstAlert','selectiveV21'];
-const FOCUS_FEEDS={firstAlert:'focusFeedFirstAlert',runnerHold:'focusFeedRunnerHold',
- selectiveFirstAlert:'focusFeedSelectiveFirstAlert'};
+const FOCUS_FEEDS={firstAlert:'focusFeedFirstAlert',selectiveFirstAlert:'focusFeedSelectiveFirstAlert',
+ selectiveV21:'focusFeedSelectiveV21'};
 const focusHistory=Object.fromEntries(FOCUS_KEYS.map(key=>[key,{
  rows:[],page:0,total:0,pages:0,loading:false,requestId:0,updated:0,error:null
 }]));
