@@ -52,7 +52,7 @@
    <div class="focus-head">
     <div>
      <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
-     <h2>One feed. Three strategies. Selective 2.1 scouts from $3K.</h2>
+     <h2>One live feed. Two independent $1,000 paper accounts.</h2>
      <p>Every saved position is reachable below without trade tables or strategy tabs. Observed FDV ≠ executable price.</p>
     </div>
     <div class="focus-band">
@@ -62,23 +62,38 @@
      <small id="focusEarly">Selective 2.1 early scout: $3K–$6K FDV</small>
     </div>
    </div>
-   <section class="paper-account-strip" aria-label="Selective 2.1 dedicated simulated paper account">
-    <div class="paper-account-heading">
-     <strong>SELECTIVE 2.1 · FUNDED PAPER ACCOUNT</strong>
-     <small>$1,000 simulated starting balance · $50 per accepted entry · never live orders</small>
-    </div>
-    <div class="paper-account-stats">
-     <div><small>AVAILABLE CASH</small><strong id="paperAccountCash">—</strong></div>
-     <div><small>OPEN COST</small><strong id="paperAccountExposure">—</strong></div>
-     <div><small>REALIZED PROXY P&L</small><strong id="paperAccountPnl">—</strong></div>
-     <div><small>EST. EQUITY</small><strong id="paperAccountEquity">—</strong></div>
-    </div>
-    <small id="paperAccountNote">Paper-only; unresolved positions do not release reserved funds.</small>
-   </section>
+   <div class="funded-accounts" aria-label="Two independent virtual $1,000 paper accounts">
+    <section class="paper-account-strip" aria-label="First Alert independent $1,000 paper account">
+     <div class="paper-account-heading">
+      <strong>FIRST ALERT · $1,000 PAPER ACCOUNT</strong>
+      <small>$50 per NEW accepted entry · fees and slippage estimated · no real orders</small>
+     </div>
+     <div class="paper-account-stats">
+      <div><small>AVAILABLE CASH</small><strong id="firstAlertAccountCash">—</strong></div>
+      <div><small>OPEN COST</small><strong id="firstAlertAccountExposure">—</strong></div>
+      <div><small>REALIZED FDV PROXY P&L</small><strong id="firstAlertAccountPnl">—</strong></div>
+      <div><small>EST. EQUITY</small><strong id="firstAlertAccountEquity">—</strong></div>
+     </div>
+     <small id="firstAlertAccountNote">Only newly funded trades count. Historical unfinanced First Alert trades are preserved but excluded. Never executable.</small>
+    </section>
+    <section class="paper-account-strip" aria-label="Selective 2.1 dedicated simulated paper account">
+     <div class="paper-account-heading">
+      <strong>SELECTIVE 2.1 · $1,000 PAPER ACCOUNT</strong>
+      <small>$50 per accepted entry · independent balance · no real orders</small>
+     </div>
+     <div class="paper-account-stats">
+      <div><small>AVAILABLE CASH</small><strong id="paperAccountCash">—</strong></div>
+      <div><small>OPEN COST</small><strong id="paperAccountExposure">—</strong></div>
+      <div><small>REALIZED FDV PROXY P&L</small><strong id="paperAccountPnl">—</strong></div>
+      <div><small>EST. EQUITY</small><strong id="paperAccountEquity">—</strong></div>
+     </div>
+     <small id="paperAccountNote">Paper-only; unresolved positions do not release reserved funds.</small>
+    </section>
+   </div>
    <div class="focus-grid">
     <article class="focus-card" data-focus="firstAlert" aria-label="First Alert paper performance and trades">
      <div class="focus-card-top">
-      <div><span class="focus-kicker">01 · EARLY ALERT</span><h3>First Alert</h3><p>First confirmed setup → next observed trade; first sell exit baseline</p></div>
+      <div><span class="focus-kicker">01 · FUNDED FIRST ALERT</span><h3>First Alert</h3><p>$50 per new confirmed trade · next observation entry · first sell exit · unverified execution</p></div>
       <span class="focus-live">ACTIVE</span>
      </div>
      <div class="focus-card-metrics">
