@@ -122,3 +122,17 @@ test('open paper positions keep live subscription priority over idle pinned entr
  assert.deepEqual(plan.mints,['PAPER']);
  assert.equal(plan.pinnedWaiting.length,2);
 });
+
+
+test('protected OPEN paper positions cannot be silently evicted by fresh discovery samples',()=>{
+ const p=i=>token({mint:'OPEN'+i,entryPinnedAt:now-9000-i,tracking:true,
+  stage:'ENTRY_WATCH',paperStatus:'OPEN'});
+ const newLaunch=token({mint:'FRESH',launched:now-1000,stage:'QUEUED',
+  startedTrackingAt:null,tracking:false});
+ const plan=chooseSubscriptionPlan([p(1),p(2),newLaunch],
+  2,usdPerSol,DEFAULT_RULES,now,1);
+ assert.equal(plan.reservedForFreshLaunches,0);
+ assert.ok(plan.mints.includes('OPEN1'));
+ assert.ok(plan.mints.includes('OPEN2'));
+ assert.equal(plan.freshnessWaiting,1);
+});
