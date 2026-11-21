@@ -15,6 +15,7 @@ import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './sha
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
+import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
 import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
@@ -139,6 +140,26 @@ if(!Number.isFinite(firstRunnerRules.stakeUsd)||firstRunnerRules.stakeUsd<=0||
  !Number.isFinite(firstRunnerRules.maxEntryWaitMs)||
  firstRunnerRules.maxEntryWaitMs<100||firstRunnerRules.maxEntryWaitMs>300000)
  throw Error('Invalid First Runner paper settings');
+const earlyCapRules={...DEFAULT_EARLY_CAP_RULES,
+ enabled:process.env.EARLY_CAP_ENABLED!=='0',
+ stakeUsd:Number(process.env.EARLY_CAP_STAKE_USD??paperRules.stakeUsd),
+ entryMinUsd:Number(process.env.EARLY_CAP_ENTRY_MIN_USD??3000),
+ entryMaxUsd:Number(process.env.EARLY_CAP_ENTRY_MAX_USD??4000),
+ targetUsd:Number(process.env.EARLY_CAP_TARGET_USD??8000),
+ hardStopPct:Number(process.env.EARLY_CAP_HARD_STOP_PCT??0.15),
+ maxEntryWaitMs:Number(process.env.EARLY_CAP_ENTRY_TIMEOUT_MS??10000),
+ absoluteMaxHoldMs:Number(process.env.EARLY_CAP_MAX_HOLD_MS??120000),
+ quoteMaxAgeMs:paperRules.quoteMaxAgeMs,
+ entrySlippageBps:paperRules.entrySlippageBps,
+ exitSlippageBps:paperRules.exitSlippageBps,feeBpsPerSide:paperRules.feeBpsPerSide
+};
+if(!Number.isFinite(earlyCapRules.stakeUsd)||earlyCapRules.stakeUsd<=0||
+ !(earlyCapRules.entryMinUsd>0&&earlyCapRules.entryMaxUsd>earlyCapRules.entryMinUsd&&
+ earlyCapRules.targetUsd>earlyCapRules.entryMaxUsd&&
+ earlyCapRules.hardStopPct>0&&earlyCapRules.hardStopPct<1&&
+ earlyCapRules.maxEntryWaitMs>=100&&earlyCapRules.maxEntryWaitMs<=300000&&
+ earlyCapRules.absoluteMaxHoldMs>=1000&&earlyCapRules.absoluteMaxHoldMs<=3600000))
+ throw Error('Invalid Early Cap Sniper configuration');
 const runnerHoldRules={...DEFAULT_RUNNER_HOLD_RULES,
  enabled:process.env.RUNNER_HOLD_ENABLED!=='0'&&firstAlertRules.enabled,
  hardStopPct:Number(process.env.RUNNER_HOLD_HARD_STOP_PCT??0.12),
@@ -262,6 +283,31 @@ if(!demo)try{
     ['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
     firstRunnerPositions.set(p.mint,p);
 }catch{}
+// Sixth independent paper experiment; old logs are never backfilled.
+const earlyCapPath='.data/early-cap-positions.json',earlyCapPositions=new Map();
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(earlyCapPath,'utf8'));
+ if(saved.version===1&&Array.isArray(saved.positions))
+  for(const p of saved.positions)
+   if(typeof p?.mint==='string'&&
+    ['PENDING_ENTRY','OPEN','CLOSED','CANCELLED','UNRESOLVED'].includes(p.status))
+    earlyCapPositions.set(p.mint,p);
+}catch{}
+let earlyCapSaveTimer=null;
+function queueEarlyCapSave(){
+ if(demo||earlyCapSaveTimer)return;
+ earlyCapSaveTimer=setTimeout(()=>{earlyCapSaveTimer=null;saveEarlyCapPositions()},300);
+ earlyCapSaveTimer.unref?.();
+}
+function saveEarlyCapPositions(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=earlyCapPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,positions:[...earlyCapPositions.values()]}));
+  renameSync(temp,earlyCapPath);
+ }catch(error){notice='Early-cap persistence error: '+String(error?.message||error).slice(0,120)}
+}
 let firstRunnerSaveTimer=null;
 function queueFirstRunnerSave(){
  if(demo||firstRunnerSaveTimer)return;
@@ -374,7 +420,8 @@ const ledgers=()=>[
  {positions:shadowPositions,tag:'shadow_trade',save:saveShadowPositions,key:'shadowStatus'},
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
- {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
+ {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'},
+ {positions:earlyCapPositions,tag:'early_cap_trade',save:saveEarlyCapPositions,key:'earlyCapStatus'}
 ];
 function reconcileMonitoring(mint,change,at=Date.now(),reason=''){
  let altered=0;
@@ -533,10 +580,12 @@ function normalizeMetadataToken(x){
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   firstRunnerStatus:firstRunnerPositions.get(x.mint)?.status||null,
+  earlyCapStatus:earlyCapPositions.get(x.mint)?.status||null,
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
    firstAlertPositions.get(x.mint),paperPositions.get(x.mint),
-   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint),firstRunnerPositions.get(x.mint)),
+   shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint),
+   firstRunnerPositions.get(x.mint),earlyCapPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
   lastCoverageReason:null,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
@@ -580,7 +629,8 @@ function saveSnapshot(){
   const essential=all.filter(t=>isPinned(t)||t.shadowStatus==='OPEN'||
   ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
    ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN'||
-   ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus));
+   ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)||
+   ['OPEN','PENDING_ENTRY'].includes(t.earlyCapStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
   const selected=[...essential,...all.filter(t=>!essentialMints.has(t.mint)).slice(-240)];
   const tokens=selected.map(t=>({
@@ -646,7 +696,7 @@ function restoreSnapshot(){
    t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
     positionSequenceFloor(firstAlertPositions.get(t.mint),paperPositions.get(t.mint),
      shadowPositions.get(t.mint),runnerHoldPositions.get(t.mint),
-     firstRunnerPositions.get(t.mint)));
+     firstRunnerPositions.get(t.mint),earlyCapPositions.get(t.mint)));
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
@@ -656,6 +706,7 @@ function restoreSnapshot(){
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.firstRunnerStatus=firstRunnerPositions.get(t.mint)?.status||null;
+   t.earlyCapStatus=earlyCapPositions.get(t.mint)?.status||null;
    t.intelligence=saved.intelligence&&typeof saved.intelligence.state==='string'?
     saved.intelligence:null;
    const oldStage=String(saved.stage||'');
