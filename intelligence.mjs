@@ -50,6 +50,9 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
  const prevBuy3=sol(previous3.buySol);
  const previousRatio=buy3!==null&&prevBuy3!==null&&prevBuy3>0?buy3/prevBuy3:null;
  const buyerConcentration=concentratedBuying(trades,now);
+ const fastEntryFlow=w3.buys>=2&&w3.buyers>=2&&buy3!==null&&sell3!==null&&
+  buy3>=0.35&&buy3>sell3&&(ageLaunch<=rules.firstBurstAgeMs||
+  (prevBuy3!==null&&prevBuy3>=0.12));
  const early=earlyWalletSales(trades,t.launched??now,now);
  const ageLaunch=now-(t.launched??now);
  const fresh=t.tracking===true&&lastAge!==null&&lastAge<=rules.staleAfterMs;
@@ -99,7 +102,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
    'Observed FDV has moved above the preferred $10K–$11K exit-watch zone':
    'Observed FDV reached the preferred $10K–$11K exit-watch zone';
  }else if(pinned){
-  state=t.decision?.qualified&&fdv!==null&&fdv>=rules.fastEntryMinUsd&&
+  state=t.decision?.qualified&&fastEntryFlow&&fdv!==null&&fdv>=rules.fastEntryMinUsd&&
    fdv<=rules.fastEntryMaxUsd?'ENTRY_OPPORTUNITY':'PINNED_MONITORING';
   reason=state==='ENTRY_OPPORTUNITY'?
    'Pinned qualified setup in the fast $6K–$10K FDV entry-watch zone':
@@ -115,7 +118,7 @@ export function evaluateIntelligence(t,now=Date.now(),solUsd=null,rules=INTELLIG
   uniqueBuyers3s:w3.buyers,buys5s:w5.buys,sells5s:w5.sells,
   uniqueBuyers5s:w5.buyers,buySol5s:buy5,sellSol5s:sell5,
   buySolPrevious3s:prevBuy3,continuousBuyRatio3s:previousRatio,
-  buyWalletConcentration5s:buyerConcentration,volumeFade,
+  buyWalletConcentration5s:buyerConcentration,fastEntryFlow,volumeFade,
   buySol15s:buy15,sellSol15s:sell15,drawdownFromObservedPeakPct:drawdown,
   earlyBuyerSales:early,observedEarlyBuyerSales:early,lastTradeAgeMs:lastAge,coverageConfirmed:fresh,
   targetZoneUsd:[rules.targetMinUsd,rules.targetMaxUsd],
