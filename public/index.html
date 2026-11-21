@@ -74,6 +74,54 @@
     <span id="strategyLabIntegrity">REPLAY NOT YET INSPECTED</span>
    </div>
   </section>
+  <section class="trade-history" id="tradeHistory" aria-label="Complete trade history for every paper strategy">
+   <div class="history-header">
+    <div>
+     <span class="eyebrow">READ-ONLY / FULL SAVED LEDGERS</span>
+     <h2>Trade history <span id="historyTotal" class="history-total">0</span></h2>
+     <p>Every strategy position, entry and observed exit · FDV-based paper proxies, not executable trades</p>
+    </div>
+    <div class="history-header-actions">
+     <a id="historyExport" class="history-export" href="/api/trades?strategy=all&amp;format=csv" download="meme-radar-trades.csv">Export all matching trades · CSV ↓</a>
+     <button id="historyRefresh" type="button" class="history-button">Refresh history</button>
+    </div>
+   </div>
+   <div id="historyStrategyTabs" class="history-tabs" role="group" aria-label="Filter trades by strategy"></div>
+   <div class="history-toolbar">
+    <label for="historyStatus">STATUS <select id="historyStatus">
+     <option value="ALL">All statuses</option>
+     <option value="OPEN">Open</option>
+     <option value="PENDING_ENTRY">Pending entry</option>
+     <option value="CLOSED">Closed</option>
+     <option value="CANCELLED">Cancelled</option>
+     <option value="UNRESOLVED">Unresolved</option>
+    </select></label>
+    <label for="historySearch">FIND TOKEN <input id="historySearch" type="search" maxlength="120" placeholder="Mint, name or symbol" autocomplete="off"></label>
+    <label for="historyPageSize">ROWS <select id="historyPageSize">
+     <option value="25">25</option><option value="50" selected>50</option><option value="100">100</option>
+    </select></label>
+    <span id="historyRange" class="history-range" role="status">Loading saved trades…</span>
+   </div>
+   <div class="history-table-scroll">
+    <table class="history-table">
+     <thead><tr>
+      <th scope="col">Position / observed trades</th><th scope="col">Status</th>
+      <th scope="col">Entry time</th><th scope="col">Entry FDV</th>
+      <th scope="col">Last exit FDV</th><th scope="col">Realized proxy P&amp;L</th>
+      <th scope="col">Exit legs</th><th scope="col">Execution evidence</th>
+     </tr></thead>
+     <tbody id="historyRows"><tr><td colspan="8" class="history-empty">Loading saved trade history…</td></tr></tbody>
+    </table>
+   </div>
+   <div class="history-footer">
+    <p>All current .data paper ledgers, not only recently visible tokens. Pending/cancelled entries are shown but are not filled trades. An exit intent is not a sale. No verified orders.</p>
+    <nav class="history-pagination" aria-label="Trade history pages">
+     <button type="button" id="historyPrev" class="history-button" disabled>← Previous</button>
+     <span id="historyPage">Page 1 of 1</span>
+     <button type="button" id="historyNext" class="history-button" disabled>Next →</button>
+    </nav>
+   </div>
+  </section>
   <section class="terminal">
    <div class="terminal-top">
     <div><div class="eyebrow"><span class="line-marker"></span> ALWAYS-ON MARKET SCANNER</div><h2>Live pipeline <span class="pipeline-path">/ Launches → Subscriptions → Entries</span></h2></div>
