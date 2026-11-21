@@ -1040,7 +1040,7 @@ function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
   tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
   quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null,
   metrics:t.intelligence?.metrics??null,
-  spikePct3s:isNewTrade?observedSpikePct3s(t,now,cap):null
+  spikePct3s:observedSpikePct3s(t,now,cap)
  };
  const {position,events,changed}=advanceSelectiveFirstAlertLedger(
   selectivePositions,x,prior?.ruleSnapshot||selectiveRules,
