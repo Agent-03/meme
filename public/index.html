@@ -48,6 +48,55 @@
    </div>
   </div>
   <div id="notice" class="notice" hidden></div>
+  <section class="sentiment-panel" id="marketSentimentPanel" aria-label="Live market sentiment research monitor" data-regime="UNKNOWN">
+   <div class="sentiment-header">
+    <div>
+     <span class="eyebrow">MARKET INTELLIGENCE · PHASE B</span>
+     <h2>Market Sentiment <span class="sentiment-source">Observed Pump.fun sample · research only</span></h2>
+    </div>
+    <div class="sentiment-regime" id="sentimentRegime">COLLECTING DATA</div>
+   </div>
+   <div class="sentiment-layout">
+    <div class="sentiment-primary">
+     <div class="sentiment-score-row">
+      <div>
+       <span class="sentiment-label">SENTIMENT SCORE</span>
+       <div class="sentiment-score"><strong id="sentimentScore">—</strong><small>/ 100</small></div>
+      </div>
+      <div class="sentiment-confidence">
+       <span class="sentiment-label">DATA CONFIDENCE</span>
+       <strong id="sentimentConfidence">INSUFFICIENT</strong>
+       <small id="sentimentUpdated">Waiting for confirmed trade flow</small>
+      </div>
+     </div>
+     <div class="sentiment-track" aria-label="Sentiment score range from bearish to bullish">
+      <div class="sentiment-track-segments"><span></span><span></span><span></span></div>
+      <span class="sentiment-indicator" id="sentimentIndicator" hidden></span>
+     </div>
+     <div class="sentiment-bands"><span>BEARISH · 0–35</span><span>TRANSITION · 36–64</span><span>BULLISH · 65–100</span></div>
+     <div class="sentiment-statusline">
+      <span id="sentimentMomentum">MOMENTUM —</span>
+      <span id="sentimentTransition">Waiting for evidence</span>
+     </div>
+    </div>
+    <div class="sentiment-secondary">
+     <div class="sentiment-secondary-header"><strong>OBSERVED MOMENTUM</strong><span>Recent qualifying samples</span></div>
+     <svg id="sentimentTimeline" viewBox="0 0 440 96" role="img" aria-label="Sentiment trend timeline; awaiting evidence" preserveAspectRatio="none">
+      <line x1="0" x2="440" y1="50" y2="50" stroke="#334258" stroke-dasharray="4 5"/>
+     </svg>
+     <div class="sentiment-window-row">
+      <div><small>1 MIN</small><b id="sentiment1m">—</b></div>
+      <div><small>3 MIN</small><b id="sentiment3m">—</b></div>
+      <div><small>5 MIN</small><b id="sentiment5m">—</b></div>
+     </div>
+    </div>
+   </div>
+   <div class="sentiment-factors">
+    <div class="sentiment-factors-head"><strong>WHY THIS CLASSIFICATION</strong><span id="sentimentCoverage">OBSERVATIONS INCOMPLETE</span></div>
+    <div id="sentimentFactorRows" class="sentiment-factor-rows"><span>Collecting trade evidence for sentiment analysis…</span></div>
+   </div>
+   <p class="sentiment-explanation" id="sentimentExplanation" role="status" aria-live="off">Not enough confirmed observations to classify this sampled market. Sentiment never controls paper trades.</p>
+  </section>
   <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
    <div class="focus-head">
     <div>
