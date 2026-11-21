@@ -50,12 +50,21 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   }));
   assert.equal(token.paper.route,'FAST_VOLUME');
   assert.equal(state.shadow.enabled,true);
+  assert.equal(token.paper.execution.status,'MODEL_ONLY');
+  assert.equal(token.paper.exits[0].execution.status,'MODEL_ONLY');
+  assert.ok(Number.isFinite(token.paper.execution.modeledRealizedPnlUsd));
+  assert.ok(token.paper.execution.stressRealizedPnlUsd<=
+    token.paper.execution.modeledRealizedPnlUsd);
+  assert.equal(state.paper.executionQuality.modeledClosed,1);
   assert.equal(state.firstAlert.enabled,true);
   assert.ok(token.firstAlert,'A first watchlist alert must create an independent first-alert strategy');
+  assert.equal(token.firstAlert.execution.entry.status,'MODEL_ONLY');
+  assert.equal(token.firstAlert.execution.entry.source,'SAME_TRADE_CANONICAL_POOL_RESERVES');
   assert.ok(['PENDING_ENTRY','OPEN','CLOSED'].includes(token.firstAlert.status));
   assert.ok(token.shadow,'A paper OPEN must create a parallel research shadow');
   assert.equal(token.shadow.openedAt,token.paper.openedAt);
   assert.equal(token.shadow.entryFdvUsd,token.paper.entryFdvUsd);
+  assert.deepEqual(token.shadow.execution.entry,token.paper.execution.entry);
   // With a fast stream the next observed price can jump slightly below entry.
   // Either return-to-entry or hard below-entry exit is a correct protective stop.
   assert.ok(['RETURNED_TO_ENTRY','BELOW_ENTRY'].includes(token.paper.lastExitReason));
@@ -95,6 +104,11 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   const replay=await response.json();
   assert.equal(replay.observations.trades,15);
   assert.equal(replay.paperSimulation.status,'CLOSED');
+  assert.equal(replay.paperSimulation.execution.status,'MODEL_ONLY');
+  assert.equal(replay.paperSimulation.execution.modeledExitCount,1);
+  assert.equal(replay.paperSimulation.execution.modeledRealizedPnlUsd,
+   token.paper.execution.modeledRealizedPnlUsd);
+  assert.equal(replay.firstAlertSimulation.execution.entry.status,'MODEL_ONLY');
   assert.equal(replay.paperSimulation.exits[0].reason,token.paper.lastExitReason);
  }finally{
   if(child.exitCode===null){child.kill('SIGTERM');await new Promise(resolve=>child.once('exit',resolve))}
