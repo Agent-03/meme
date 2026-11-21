@@ -12,7 +12,7 @@ const fastMetrics={
   volumeFadeConfirmed:false
 };
 const obs=(seq,at,fdv=6350,metrics=fastMetrics,over={})=>({
- mint:'FAST',seq,now:at,fdvUsd:fdv,isNewTrade:true,
+ mint:'FAST',seq,now:at,fdvUsd:fdv,isNewTrade:true,tradeSide:'buy',
  launchAt:NOW-13000,quoteAt:at-400,lastTradeAt:at,
  tracking:true,entryDismissed:false,stage:'ENTRY_WATCH',
  intelligence:{state:'PINNED_MONITORING',metrics},...over
@@ -87,4 +87,17 @@ test('fast route respects no real orders and retains profit-taking and stop',()=
  assert.equal(close.position.status,'CLOSED');
  assert.equal(close.events[0].exit.reason,'FINAL_TARGET');
  assert.equal(close.events[0].paperOnly,true);
+});
+
+
+test('a sell transaction cannot confirm FAST_VOLUME even when old five-second buys remain strong',()=>{
+ const start=stepPaper(null,obs(1,NOW,6300),r).position;
+ const bad=stepPaper(start,obs(2,NOW+700,6550,fastMetrics,{tradeSide:'sell'}),r);
+ assert.equal(bad.position.status,'PENDING_ENTRY');
+ assert.ok(bad.position.pendingFailures.includes('FAST_REQUIRES_NEW_BUY_TRADE'));
+ assert.equal(bad.position.qualifiedSamples,0);
+ const next=stepPaper(bad.position,obs(3,NOW+1000,6700),r);
+ assert.equal(next.position.status,'PENDING_ENTRY');
+ const later=stepPaper(next.position,obs(4,NOW+1240,6810),r);
+ assert.equal(later.position.status,'OPEN');
 });
