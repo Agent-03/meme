@@ -369,7 +369,7 @@ function makeInspector(t){
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
   ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
-  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','Causal quality score, $50 entry, pullback/reclaim, partial exits']
+  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','Defensive / pullback / $8K–$11K strong continuation; $50 paper entry']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -441,6 +441,13 @@ function updateInspector(t){
    position.status==='OPEN'&&!position.pendingExit?'AWAITING SELL / STOP':null,
    position.pendingExit?'WAITING FOR NEXT OBSERVED FILL PROXY':null,
    key==='runnerHold'?'IGNORED SMALL SELLS '+num(position.ignoredSmallSells??0,0):null,
+   key==='selectiveV21'&&position.mode?'MODE '+position.mode.replaceAll('_',' '):null,
+   key==='selectiveV21'&&position.entryContinuationEvidence?
+    'CONTINUATION QUALITY '+num(position.entryContinuationEvidence.adjustedScore,0)+
+    ' /100 · 3S BUY '+num(position.entryContinuationEvidence.evidence?.buySol3s,2)+' SOL':null,
+   key==='selectiveV21'&&!position.mode&&position.continuationScreen?
+    'CONTINUATION '+(position.continuationScreen.eligible?'QUALIFIED':'SCREENED OUT')+
+    ' · '+(position.continuationScreen.failureReasons||[]).slice(0,2).join(' / ').replaceAll('_',' '):null,
    key==='runnerHold'&&position.peakObservedFdvUsd?'PEAK '+usd(position.peakObservedFdvUsd):null,
    position.monitoring?.status==='INTERRUPTED'?
     'MONITORING INTERRUPTED · STOP CANNOT BE OBSERVED':null,
@@ -568,7 +575,9 @@ function focusTradeCard(r){
  right.append(state,pnl);
  const base=e('span','focus-trade-caps');
  base.append(document.createTextNode('ENTRY '+focusCap(r.entryFdvUsd)+
-  ' · EXIT '+focusCap(r.exitFdvUsd)+' · '+focusTime(r.openedAt??r.signalAt)));
+  ' · EXIT '+focusCap(r.exitFdvUsd)+
+  (r.entryMode?' · '+r.entryMode.replaceAll('_',' '):'')+
+  ' · '+focusTime(r.openedAt??r.signalAt)));
  button.append(e('span','focus-chevron',isOpen?'▾':'▸'),identifier,right,base);
  button.onclick=()=>{
   const key=focusId(r);
@@ -583,6 +592,19 @@ function focusTradeCard(r){
    ' · Entry: '+focusCap(r.entryFdvUsd)+
    ' · Stake: '+focusCap(r.stakeUsd)));
   if(r.reason)detail.append(e('p',null,r.reason));
+  if(r.entryContinuationEvidence){
+   const evidence=r.entryContinuationEvidence;
+   detail.append(e('p',null,'STRONG CONTINUATION · quality '+
+    num(evidence.adjustedScore,0)+'/100 adjusted · 3s buying '+
+    num(evidence.evidence?.buySol3s,2)+' SOL · net '+
+    num(evidence.evidence?.netSol3s,2)+' SOL · 3s buys '+
+    num(evidence.evidence?.buyTransactions3s,0)+
+    ' · distinct buyers '+num(evidence.evidence?.distinctBuyers3s,0)));
+  }else if(r.strategy==='selectiveV21'&&r.continuationScreen&&!r.entryMode){
+   detail.append(e('p',null,'CONTINUATION SCREEN · '+
+    (r.continuationScreen.eligible?'qualified but not yet confirmed':
+    (r.continuationScreen.failureReasons||[]).join(' / ').replaceAll('_',' '))));
+  }
   for(const leg of r.exitDetails){
    const row=e('div','focus-trade-leg');
    row.append(e('strong',null,'EXIT '+leg.index),
@@ -676,7 +698,7 @@ function renderFocusPortfolio(){
   ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'Three independent strategies share observed alerts; 2.1 alone spends virtual account cash. No verified fills.';
+  'Three entry strategies share observed alerts. Selective 2.1 can enter strong $8K–$11K continuations; $50 paper only. No verified fills.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);
