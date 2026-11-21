@@ -190,7 +190,7 @@ function updateCard(ref,t,lane){
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const activePositions=[
-  ['SELECTIVE FIRST ALERT',t.selectiveFirstAlert],['FIRST ALERT',t.firstAlert],
+  ['SELECTIVE 2.1',t.selectiveV21],['SELECTIVE 2.0',t.selectiveFirstAlert],['FIRST ALERT',t.firstAlert],
   ['RUNNER HOLD',t.runnerHold]
  ].filter(([,p])=>p);
  const diagnostic=t.selectiveFirstAlert;
@@ -368,7 +368,8 @@ function makeInspector(t){
   ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
-  ['selectiveFirstAlert','SELECTIVE FIRST ALERT','Buy-side confirmation, measured flow and conservative exit intents']
+  ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
+  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','Causal quality score, $50 entry, pullback/reclaim, partial exits']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -404,7 +405,7 @@ function updateInspector(t){
  const check=t.selectiveFirstAlert??null,lower=state.focus?.entryMinUsd??6000,
   upper=state.focus?.entryMaxUsd??10000;
  o.focusCheck.textContent=check?
-  'SELECTIVE '+check.status+' · '+(check.filterReasons||[]).join(' · ').replaceAll('_',' ')+
+  'SELECTIVE 2.0 '+check.status+' · '+(check.filterReasons||[]).join(' · ').replaceAll('_',' ')+
   ' · ALERT 3S BUY '+num(check.signalEvidence?.buySol3s,3)+' SOL'+
   ' · SPIKE '+(Number.isFinite(check.signalEvidence?.spikePct3s)?
    num(check.signalEvidence.spikePct3s*100,1)+'%':'UNAVAILABLE')+
@@ -534,7 +535,7 @@ function updateInspector(t){
 }
 // Three independent performance cards and complete, progressive observed activity.
 // Every position comes from its saved ledger. No synthetic orders or fills.
-const FOCUS_KEYS=['firstAlert','runnerHold','selectiveFirstAlert'];
+const FOCUS_KEYS=['firstAlert','selectiveFirstAlert','selectiveV21'];
 const FOCUS_FEEDS={firstAlert:'focusFeedFirstAlert',runnerHold:'focusFeedRunnerHold',
  selectiveFirstAlert:'focusFeedSelectiveFirstAlert'};
 const focusHistory=Object.fromEntries(FOCUS_KEYS.map(key=>[key,{
@@ -649,7 +650,21 @@ async function refreshFocusFeed(key,{older=false}={}){
   if(sequence===f.requestId){f.loading=false;renderFocusFeed(key)}
  }
 }
+function renderPaperAccount(){
+ const account=state.paperAccountV21||{};
+ $('paperAccountCash').textContent=usd(account.availableCashUsd);
+ $('paperAccountExposure').textContent=usd((account.openCostBasisUsd||0)+(account.unresolvedCostBasisUsd||0));
+ $('paperAccountPnl').textContent=focusSigned(account.realizedProxyPnlUsd);
+ $('paperAccountEquity').textContent=account.estimatedEquityUsd===null?
+  'UNVERIFIED':usd(account.estimatedEquityUsd);
+ $('paperAccountNote').textContent='2.1 OPEN '+num(account.open??0,0)+
+  ' · UNRESOLVED '+num(account.unresolved??0,0)+
+  ' · CAN FUND '+num(account.slotsAffordable??0,0)+' more $50 entries'+
+  (account.unpricedOpenPositions?' · Equity unknown with unpriced exposure':'')+
+  ' · paper FDV proxy, never executable';
+}
 function renderFocusPortfolio(){
+ renderPaperAccount();
  const focus=state.focus||{},lab=state.strategyLab||{};
  $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
   focusCap(focus.entryMaxUsd??10000)+' FDV';
@@ -660,7 +675,7 @@ function renderFocusPortfolio(){
   ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'First Alert, Selective First Alert and Runner Hold · paper only; fills unverified.';
+  'Three independent strategies share observed alerts; 2.1 alone spends virtual account cash. No verified fills.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);
