@@ -82,3 +82,16 @@ test('automation-first dashboard has no landing hero and preserves all three scr
  assert.ok(css.includes('border-radius:12px'),'Compact rounded token cards required');
  assert.ok(css.includes('prefers-reduced-motion'),'Honor reduced motion preference');
 });
+
+
+test('Update A dashboard exposes setup type, original signal and missed subscription visibility',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const script=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.ok(html.includes('id="capacityStatus"'));
+ assert.ok(html.includes('early accumulation, valuation-zone breakouts'));
+ for(const name of ['EARLY_ACCUMULATION','MOMENTUM_BREAKOUT','SELL_ABSORPTION'])
+  assert.ok(script.includes(name),'Setup label missing: '+name);
+ for(const field of ['t.firstSignal?.capUsd','firstFiveSecondsUnobserved',
+  'confirmationTimeouts','waiting_capacity','capacity.pinnedWaiting'])
+  assert.ok(script.includes(field),'Coverage or signal field missing: '+field);
+});
