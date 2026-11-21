@@ -159,13 +159,18 @@ export class EventJournal{
   return job;
  }
  status(){
+  const buffered=this.queue.length+this.inflightCount;
+  const hasKnownGaps=this.dropped>0;
+  const healthy=!hasKnownGaps&&!this.lastError;
+  const fullyFlushed=healthy&&buffered===0&&!this.pending;
   return {enabled:true,storage:this.directory,runId:this.runId,
-   queued:this.queue.length,inflight:this.inflightCount,written:this.written,
+   queued:this.queue.length,inflight:this.inflightCount,buffered,
+   healthy,fullyFlushed,hasKnownGaps,written:this.written,
    writeFailures:this.failed,retryAttempts:this.retryAttempts,
    recoveredWrites:this.recoveredWrites,lastFailureAt:this.lastFailureAt,
    dropped:this.dropped,lastError:this.lastError,lastWrittenAt:this.lastWrittenAt,
-   complete:this.dropped===0&&!this.lastError,
-   note:'Temporary lock errors are retried; recorded observations may be duplicated after uncertain partial writes and are deduplicated on replay'};
+   complete:healthy, // compatibility only: means no known gaps, NOT fully flushed
+   note:'healthy means no known gaps/errors; fullyFlushed separately requires zero queued and inflight records. A clean queue is not durable against a filesystem power loss; retries may duplicate records and replay deduplicates.'};
  }
  async close(){
   if(this.timer){clearTimeout(this.timer);this.timer=null}
