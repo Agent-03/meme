@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DEFAULT_EARLY_CAP_RULES,sniperEntryFailures,stepEarlyCap,
  advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap} from '../early-cap.mjs';
+import {auditReplayStrategies} from '../replay-audit.mjs';
 import {positionSequenceFloor,reconcilePendingRestart,
  interruptPositionCoverage,transitionPositionOnDismiss} from '../position-lifecycle.mjs';
 const mint='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump',t0=100000;
@@ -132,4 +133,20 @@ test('absolute hold timeout only triggers at a newly observed trade',()=>{
  const tick=stepEarlyCap(p,x(5,5000,'buy',{now:t0+150000,quoteAt:t0+150000})).position;
  assert.equal(tick.pendingExit.reason,'MAX_HOLD_TIME');
  assert.equal(tick.exits.length,0);
+});
+
+test('replay audit enforces a distinct trade AFTER early-cap signal, never same-signal purchase',()=>{
+ const events=[
+  {type:'early_cap_trade',action:'ALERT',at:t0+300,signalSequence:3},
+  {type:'early_cap_trade',action:'OPEN',at:t0+400,entrySequence:4,
+   observedSequence:4,entryFdvUsd:3600},
+  {type:'early_cap_trade',action:'EXIT_INTENT',at:t0+600},
+  {type:'early_cap_trade',action:'EXIT',at:t0+700,
+   exit:{triggerSequence:6,observedSequence:7}}
+ ];
+ const audit=auditReplayStrategies(events);
+ assert.equal(audit.strategies.earlyCap.passed,2);
+ assert.equal(audit.strategies.earlyCap.violations,0);
+ events[1].observedSequence=3;
+ assert.equal(auditReplayStrategies(events).strategies.earlyCap.violations,1);
 });
