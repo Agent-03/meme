@@ -655,7 +655,9 @@ function renderFocusPortfolio(){
   focusCap(focus.entryMaxUsd??10000)+' FDV';
  $('focusCoverage').textContent=
   num(focus.inBandObserved??0,0)+' tracked tokens currently in band · '+
-  num(state.capacity?.discoverySelected??0,0)+' fresh discovery subscriptions';
+  num(state.capacity?.discoverySelected??0,0)+' discovery streams · '+
+  '3M OBSERVED $10K CROSSERS '+num(state.marketPulse?.indicativeTenKCrossers??0,0)+
+  ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
   'First Alert, Selective First Alert and Runner Hold · paper only; fills unverified.';
