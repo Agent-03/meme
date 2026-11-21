@@ -211,8 +211,9 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
  // This is an explicit downgrade of unfilled experimental signals only.
  // OPEN positions must retain their original exit rules and reserved cash.
  // Historical CLOSED/UNRESOLVED positions remain untouched.
- if(restoreOriginalBaseline&&p&&
-  ['WATCHING','PENDING_ENTRY'].includes(p.status)){
+ if(restoreOriginalBaseline&&p&&(
+  ['WATCHING','PENDING_ENTRY'].includes(p.status)||
+  (p.status==='CANCELLED'&&baselineAlert&&p.alertSource==='EARLY_SCOUT'))){
   if(p.alertSource==='EARLY_SCOUT'&&!baselineAlert){
    p.status='CANCELLED';p.closedAt=x.now;
    p.reason='ORIGINAL_2_1_RESTORE_CANCELLED_UNFILLED_EARLY_SCOUT';
