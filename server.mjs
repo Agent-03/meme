@@ -394,8 +394,11 @@ function sync(){
      t.retryAfter=now+Math.min(60000,10000*Math.pow(2,Math.min(3,t.confirmationTimeouts)));
      t.decisionReason='Pinned entry awaiting provider retry after unconfirmed subscription';
     }else{
+     const from=t.stage;
      t.stage='EXPIRED';
      t.decisionReason='Initial subscription not confirmed within ten seconds; no verified trade coverage';
+     if(from!=='EXPIRED')record({type:'stage_transition',mint,at:now,from,
+      to:'EXPIRED',reason:t.decisionReason});
     }
    }
    record({type:'subscription_timeout',mint,at:now,
@@ -435,7 +438,11 @@ function sync(){
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
    if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
    t.lastConfirmedAt=now;
-   if(t.stage==='QUEUED')t.stage='SAMPLING';
+   if(t.stage==='QUEUED'){
+    t.stage='SAMPLING';
+    record({type:'stage_transition',mint:t.mint,at:now,
+     from:'QUEUED',to:'SAMPLING',reason:'Live provider subscription confirmed'});
+   }
    t.decisionReason=isPinned(t)?
     'Long-term entry subscription confirmed; pinned until dismissal':
     'Subscribed: measuring early buys, sells and wallet participation';
@@ -707,8 +714,11 @@ createServer(async(req,res)=>{
    firstSignal:t?.firstSignal||null});
   pinnedEntries.delete(mint);dismissedEntries.add(mint);
   if(t){
+   const previous=t.stage;
    t.entryDismissed=true;t.entryPinnedAt=null;t.stage='EXPIRED';
    t.decisionReason='Manually dismissed from Entries; trade monitoring stopped';
+   if(previous!=='EXPIRED')record({type:'stage_transition',mint,at:Date.now(),
+    from:previous,to:'EXPIRED',reason:t.decisionReason});
    t.decision=null;t.tracking=false;
   }
   if(active.has(mint)){
