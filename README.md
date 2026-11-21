@@ -23,8 +23,9 @@ market with no new launches is not falsely labelled as confirmed quota loss.
 The dashboard distinguishes TRANSPORT CONNECTED from TRADE DATA FLOWING and
 shows the time of the last received trade.
 
-In `STALE`, the engine stops new watchlist/paper qualification and freezes
-discovery rotations without dropping existing subscriptions. The first actual
+In `STALE`, the engine stops new watchlist/paper qualification and throttles
+discovery to at most one fresh-launch recovery canary every 60 seconds, without
+evicting OPEN or PENDING_ENTRY paper positions. The first actual
 trade that resumes clears the stall automatically. With an explicit provider
 quota message, or with `ENFORCE_LOCAL_QUOTA=1` and the estimated trade-message
 allowance exhausted, it pauses new discoveries and protects subscription
