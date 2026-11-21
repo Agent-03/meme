@@ -7,7 +7,7 @@ const pos=(mint,pnl,entrySequence=3,entryFdvUsd=6500,other={})=>({
  mint,status:'CLOSED',entryFdvUsd,entrySequence,openedAt:1000,
  closedAt:2000,stakeUsd:100,realizedProxyPnlUsd:pnl,exits:[],...other
 });
-test('six independent strategy cohorts do not sum hypothetical accounts together',()=>{
+test('independent strategy cohorts do not sum hypothetical accounts together',()=>{
  const primary=new Map([['a',pos('a',10)],['b',pos('b',-5,3,6500,
   {closedAt:3000})],['c',pos('c',0,3,6500,{status:'OPEN'})]]);
  const shadow=new Map([['a',pos('a',-7)],['b',pos('b',4)]]);
@@ -17,9 +17,9 @@ test('six independent strategy cohorts do not sum hypothetical accounts together
  const runner=new Map([['a',pos('a',-2,2,6000)]]);
  const result=buildStrategyLab({primary,shadow,firstAlert:alert,runnerHold:hold,
   firstRunner:runner});
- assert.equal(result.rows.length,6);
+ assert.equal(result.rows.length,7);
  assert.deepEqual(result.rows.map(x=>x.key),STRATEGY_SPECS.map(x=>x.key));
- const p=result.rows[0],s=result.rows[1],h=result.rows[3],r=result.rows[4];
+ const p=result.rows[0],s=result.rows[1],h=result.rows[4],r=result.rows[5];
  assert.equal(p.closed,2);assert.equal(p.open,1);assert.equal(p.wins,1);
  assert.equal(p.losses,1);assert.equal(p.winRatePct,50);
  assert.equal(p.totalClosedProxyPnlUsd,5);
@@ -44,17 +44,17 @@ test('matched pairs exclude unresolved and unmatched entry observations',()=>{
   firstAlert:new Map([['a',a]]),
   runnerHold:new Map([['a',b]])
  });
- assert.equal(result.rows[3].matchedPair.closedPairs,0);
- assert.equal(result.rows[3].matchedPair.differenceUsd,0);
+ assert.equal(result.rows[4].matchedPair.closedPairs,0);
+ assert.equal(result.rows[4].matchedPair.differenceUsd,0);
  b.entrySequence=3;b.entryFdvUsd=6900;
  assert.equal(buildStrategyLab({firstAlert:new Map([['a',a]]),
-  runnerHold:new Map([['a',b]])}).rows[3].matchedPair.closedPairs,0);
+  runnerHold:new Map([['a',b]])}).rows[4].matchedPair.closedPairs,0);
  b.entryFdvUsd=6500;
  assert.equal(buildStrategyLab({firstAlert:new Map([['a',a]]),
-  runnerHold:new Map([['a',b]])}).rows[3].matchedPair.closedPairs,1);
+  runnerHold:new Map([['a',b]])}).rows[4].matchedPair.closedPairs,1);
  b.status='UNRESOLVED';
  assert.equal(buildStrategyLab({firstAlert:new Map([['a',a]]),
-  runnerHold:new Map([['a',b]])}).rows[3].matchedPair.closedPairs,0);
+  runnerHold:new Map([['a',b]])}).rows[4].matchedPair.closedPairs,0);
 });
 test('legacy and unverified exits NEVER count as modeled P&L, zero is not a fabricated fill',()=>{
  const legacy=pos('old',50),unverified=pos('unknown',20,7,6600,{

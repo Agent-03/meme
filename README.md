@@ -2,61 +2,76 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
-## Current default: three focused early-entry experiments
+## Selective First Alert 2.0 — current research release
 
-**Only First Alert, Runner Hold, and Early Cap Sniper are active** when
-`FOCUS_MODE=1` (default). Primary Paper, Momentum Shadow, and First Runner
-are retired from new live simulations; **their historical ledgers and journal
-remain on disk unchanged** and remain available in read-only API exports
-and local backups. Older experiment tests may explicitly set
-`FOCUS_MODE=0`; this is not the recommended live configuration.
+**Original First Alert is preserved unchanged** as a baseline. A new
+paper-only, independent **Selective First Alert** ledger evaluates the same
+new Entries alert and saves EVERY candidate, including those it rejects.
+The main dashboard displays **First Alert · Runner Hold · Selective First
+Alert**, replacing the retired Early Cap Sniper card. Historical Early Cap
+records, if any, remain accessible through the read-only API.
 
-The live research screen and Early Cap both use the same early
-**$4,000–$5,500 indicative USD FDV** focus band (not guaranteed executable
-market cap or quoted trade price). Configure:
+### New experiment (NOT a profitable-trading claim)
+
+1. On a NEW First Alert signal, require a fresh confirmed observed trade,
+   complete 3-second coverage, **≥0.75 SOL buying in 3 seconds**, and
+   positive net buying. Require at least one older FDV observation in the
+   preceding 3s to detect vertical spikes, then reject observed gains
+   **≥80%** over that window. Wallet concentration is recorded but is NOT
+   used as an absolute min-buyer filter.
+2. A passing signal stays PENDING for at most **5 seconds**. The **first
+   distinct post-signal trade must be a BUY**, with live confirmation,
+   continuing observed buying pressure, no ≥80% spike, and FDV no more
+   than **12%** above the alert. Otherwise cancel. **No same-tick fills.**
+3. On a paper OPEN: an observed loss of 5% from entry is a *stop trigger*;
+   any observed sell, a trailing drawdown of 8% after a 12% peak gain,
+   poor flow after 8s, or a 45s time limit can also queue an exit.
+   **EXIT_INTENT is not a fill.** Only a later distinct observed trade
+   supplies an FDV proxy. Fast collapses can lose much more than 5%.
+4. Every acceptance, filter failure, cancellation, entry, exit intent, and
+   proxy exit goes to a dedicated journal tag and durable
+   `.data/selective-first-alert-positions.json`. Replay, API trade
+   history/CSV and validation include this strategy. Rejected candidates
+   remain queryable; they do not count as bought positions.
+5. OPEN/PENDING positions retain subscription priority even during
+   reconnects and provider quota/stall protection. Completed Entries retire
+   only after **all** recorded strategies for that mint are terminal.
+   **Historical trades are never deleted or backfilled.**
+
+This experiment came from a 50-trade historical First Alert analysis.
+The thresholds are **in-sample hypotheses**, not optimized or proven
+out-of-sample. The market-cycle observation is descriptive, **not** a live
+trade authorization or a reason to force a trade.
+
+### Configuration
 
 ```ini
-FOCUS_MODE=1
-FOCUS_ENTRY_MIN_USD=4000
-FOCUS_ENTRY_MAX_USD=5500
+FOCUS_MODE=0
+EARLY_CAP_ENABLED=0
+SELECTIVE_FIRST_ALERT_ENABLED=1
+SELECTIVE_FIRST_ALERT_MIN_BUY_SOL_3S=0.75
+SELECTIVE_FIRST_ALERT_MAX_SPIKE_PCT_3S=0.80
+SELECTIVE_FIRST_ALERT_ENTRY_TIMEOUT_MS=5000
+SELECTIVE_FIRST_ALERT_HARD_STOP_PCT=0.05
 ```
 
-These are built-in defaults; existing `.env` lines such as
-`EARLY_ENTRY_MIN_USD=6000`, `ENTRY_WATCH_MIN_USD=9000` or
-`EARLY_CAP_ENTRY_MAX_USD=4000` **do not override this focused band**.
-The desired $4K–$5K area is therefore eligible for *consideration*,
-but never an unconditional simulated purchase.
+The engine **hard-disables new Early Cap activity** even when an old
+local `.env` contains `EARLY_CAP_ENABLED=1`. `FOCUS_MODE=0` preserves
+your restored pre-focus $6K+ Entry screening and allows other archived
+paper experiments to continue; `FOCUS_MODE=1` disables the original
+Primary/Shadow/First Runner experiments and applies `FOCUS_ENTRY_*`
+screening ranges to the remaining alert strategies. The dashboard shows
+the three First Alert research cards in either mode. Change your local
+`.env` separately because a Git pull never overwrites it.
 
-- **First Alert** starts when a watchlist setup qualifies *inside the
-  focused FDV range* with genuine observed buys and distinct wallets. It
-  then requires the next observed trade for its proxy entry.
-- **Runner Hold** copies the same First Alert entry and uses its own
-  exit triggers; it does not independently create earlier entries.
-- **Early Cap Sniper** checks 3-second/5-second trade-volume completeness,
-  at least three recent buys by three distinct observed wallets, >=0.35
-  SOL buys in 3s, >=0.65 SOL in 5s, >=0.2 SOL net buys in 3s, and wallet
-  concentration <=80%. The next different observed trade **must remain
-  inside the $4K–$5.5K band within 10 seconds** or it cancels instead of
-  chasing. The $8K exit/15% stop/120-second hold remain triggers that
-  require a further observed trade to obtain a paper exit valuation.
+**Data safety:** no wallet code, live orders, actual entry fills, historical
+backfill, account reset, or guaranteed maximum loss. FDV P&L is a proxy
+with assumed fees/slippage and usually unverified execution evidence.
 
-The dashboard **no longer shows the six-strategy scoreboard table or
-tabbed full-history table**. Instead it displays three large performance
-cards with independently scrollable recent saved positions, expandable
-trade/exit details, a **Load older positions** button on each, and a
-read-only CSV research export. Selecting a live token also shows the
-last in-band Early Cap eligibility failure (e.g., incomplete observed
-coverage, insufficient wallet breadth or buy pressure) rather than
-silently dropping it. The effective band and active strategies are
-reported at `GET /api/state` under `focus`.
-
-**No historical backfill, data deletion, wallet trades, or guaranteed
-execution.** Previous-run profit figures remain FDV-based proxy results.
-Existing ledgers from before this release can display old position
-outcomes in a focused strategy card; for comparisons distinguish pre-
-release and post-release trades, or preserve a ZIP archive before
-starting a new research run.
-
+Run `npm.cmd test`, `npm.cmd run validate` and inspect
+`GET /api/state` or `GET /api/trades?strategy=selectiveFirstAlert`.
+For one mint use `GET /api/replay?mint=<mint>` and inspect
+`selectiveFirstAlertSimulation`.
 
 ## Trade-feed watchdog and quota-aware monitoring
 
@@ -131,7 +146,7 @@ cannot automatically repopulate the live dashboard. These are distinct
 hypothetical strategy outcomes, not a combined balance or verified trade
 fills. All prices and P&L remain observed-FDV proxies.
 
-## Early Cap Sniper — experimental sixth paper strategy
+## Archived Early Cap Sniper — retired historical experiment
 
 The original sixth experiment used **$3K–$4K indicative USD FDV**
 for a qualified entry signal, a **$8K FDV full-exit trigger**, and a **15%

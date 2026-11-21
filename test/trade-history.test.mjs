@@ -23,22 +23,25 @@ const maps=()=>({
  shadow:new Map([[mint('A'),pos(mint('A'),{realizedProxyPnlUsd:-30})]]),
  firstAlert:new Map([[mint('C'),pos(mint('C'),{status:'CANCELLED',
   openedAt:null,entryFdvUsd:null,closedAt:at+500,exits:[],realizedProxyPnlUsd:0})]]),
+ selectiveFirstAlert:new Map([[mint('G'),pos(mint('G'),{status:'CANCELLED',
+  openedAt:null,closedAt:at+200,entryFdvUsd:null,exits:[],realizedProxyPnlUsd:0,
+  filterReasons:['INSUFFICIENT_THREE_SECOND_BUYS']})]]),
  runnerHold:new Map([[mint('D'),pos(mint('D'),{status:'UNRESOLVED',
   openedAt:at+200,exits:[],realizedProxyPnlUsd:0})]]),
  firstRunner:new Map([[mint('E'),pos(mint('E'),{status:'PENDING_ENTRY',
   openedAt:null,closedAt:null,entryFdvUsd:null,exits:[],realizedProxyPnlUsd:0})]]),
  earlyCap:new Map([[mint('F'),pos(mint('F'),{realizedProxyPnlUsd:120})]])
 });
-test('six-strategy history reads ALL saved maps, including cancelled, open and pending',()=>{
+test('all-strategy history reads ALL saved maps, including cancelled, open and pending',()=>{
  const result=listTradeHistory(maps());
- assert.equal(HISTORY_STRATEGIES.length,7);
- assert.equal(result.total,7);
- assert.deepEqual(Object.values(result.byStrategy).map(x=>x.total),[2,1,1,1,1,1]);
+ assert.equal(HISTORY_STRATEGIES.length,8);
+ assert.equal(result.total,8);
+ assert.deepEqual(Object.values(result.byStrategy).map(x=>x.total),[2,1,1,1,1,1,1]);
  assert.equal(result.byStrategy.primary.open,1);
  assert.equal(result.byStrategy.firstAlert.cancelled,1);
  assert.equal(result.byStrategy.firstRunner.pending,1);
  assert.equal(result.executionVerified,false);
- assert.equal(result.rows.length,7);
+ assert.equal(result.rows.length,8);
  assert.equal(result.rows.find(x=>x.mint===mint('A')&&x.strategy==='primary').exitCount,2);
 });
 test('filter by strategy and status and search for archived mint, symbol or name',()=>{

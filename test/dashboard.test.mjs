@@ -84,12 +84,12 @@ test('automation-first dashboard has no landing hero and preserves all three scr
 });
 
 
-test('three focused strategy cards replace all six-strategy trade tables and tabs',()=>{
+test('three strategy cards show First Alert, Selective and Runner Hold without trade tables',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
  for(const id of ['focusEngine','focusFeedFirstAlert','focusFeedRunnerHold',
-  'focusFeedEarlyCap','focusBand','focusCoverage','focusIntegrity'])
+  'focusFeedSelectiveFirstAlert','focusBand','focusCoverage','focusIntegrity'])
   assert.ok(html.includes('id="'+id+'"'),'Missing focused UI '+id);
  assert.equal((html.match(/class="focus-card"/g)||[]).length,3);
  assert.ok(!html.includes('id="strategyLabRows"'));
@@ -101,28 +101,32 @@ test('three focused strategy cards replace all six-strategy trade tables and tab
  assert.ok(!html.includes('id="firstRunnerStatus"'));
  for(const x of ['renderFocusPortfolio','focusTradeCard','refreshFocusFeed',
   'focusExpanded','exitDetails','pendingExit','aria-expanded','/api/trades',
-  'earlyCapDiagnostic'])
+  'selectiveFirstAlert'])
   assert.ok(js.includes(x),'Missing progressive trade activity feature '+x);
  assert.ok(!js.includes("renderStrategy('primary'"));
  assert.ok(!js.includes("renderStrategy('momentum'"));
  assert.ok(!js.includes("renderStrategy('firstRunner'"));
+ assert.ok(html.includes('data-focus="selectiveFirstAlert"'));
+ assert.ok(!html.includes('data-focus="earlyCap"'));
+ assert.ok(js.includes('SELECTIVE FIRST ALERT'));
+ assert.ok(!html.includes('id="earlyCapStatus"'));
  assert.ok(css.includes('.focus-grid'));
  assert.ok(css.includes('.focus-trade-detail'));
  assert.ok(html.includes('NO LIVE ORDERS'));
 });
-test('entry pipeline and selected-token inspector show focused early-cap failures',()=>{
+test('entry pipeline and inspector show selective screening evidence',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(html.includes('Early $4K–$5.5K focused FDV research entries'));
- assert.ok(js.includes('FOCUSED EARLY-CAP ENTRY CHECK'));
- assert.ok(js.includes('NO IN-BAND CHECK YET'));
- assert.ok(js.includes('LAST IN-BAND OBSERVATION'));
+ assert.ok(html.includes('Observed eligible First Alert watch candidates'));
+ assert.ok(js.includes('SELECTIVE ENTRY FILTER EVIDENCE'));
+ assert.ok(js.includes('NO SELECTIVE SIGNAL YET'));
+ assert.ok(js.includes('SELECTIVE '));
  for(const signal of ['EARLY_ACCUMULATION','MOMENTUM_BREAKOUT',
   'SELL_ABSORPTION','EXIT_ZONE_WATCH','MOMENTUM_WEAKENING'])
   assert.ok(js.includes(signal));
  assert.ok(js.includes('t.firstSignal'));
  assert.ok(js.includes('t.tracking'));
- assert.ok(html.includes('id="earlyCapStatus"'));
+ assert.ok(html.includes('id="selectiveStatus"'));
  assert.ok(html.includes('id="runnerHoldStatus"'));
  assert.ok(html.includes('id="firstAlertStatus"'));
 });
@@ -132,7 +136,7 @@ test('unverified execution evidence is conspicuously distinguished from realized
  assert.ok(html.includes('Observed FDV ≠ executable price'));
  assert.ok(js.includes('Observed FDV paper proxy only'));
  assert.ok(js.includes('REALIZED'));
- assert.ok(js.includes('NO ENTRY'));
+ assert.ok(js.includes('NO SELECTIVE SIGNAL YET'));
  assert.ok(js.includes('No positions yet'));
  assert.ok(js.includes("new URLSearchParams({"));
  assert.ok(html.includes('id="focusExport"'));

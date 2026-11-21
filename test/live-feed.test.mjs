@@ -10,12 +10,12 @@ const repo=fileURLToPath(new URL('../',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
-test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no legacy trades', {timeout:25000},async()=>{
+test('focused live server: First Alert / Selective / Runner Hold, no retired Early Cap', {timeout:25000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-focused-integration-'));
  const child=spawn(process.execPath,['--import',preload,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
-   TEST_MOCK_FOCUSED:'1',FOCUS_ENTRY_MIN_USD:'4000',
+   TEST_MOCK_FOCUSED:'1',FOCUS_MODE:'1',FOCUS_ENTRY_MIN_USD:'4000',
    FOCUS_ENTRY_MAX_USD:'5500',MAX_TRACKED_TOKENS:'8',
    // Legacy values deliberately conflict: focused band must supersede them.
    EARLY_ENTRY_MIN_USD:'6000',ENTRY_WATCH_MIN_USD:'9000',
@@ -46,7 +46,7 @@ test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no l
    await new Promise(r=>setTimeout(r,110));
    state=await(await fetch(url+'/api/state')).json();
    token=state.tokens.find(t=>t.mint===MINT);
-   if(token?.firstAlert?.status==='CLOSED'&&token?.earlyCap?.openedAt)break;
+   if(token?.firstAlert?.status==='CLOSED')break;
   }
   assert.ok(token?.firstAlert?.status==='CLOSED',
    'First Alert must take an in-band entry and sell on later observed ticks: '+
@@ -55,20 +55,20 @@ test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no l
   assert.ok(state.firstAlert.total>=1);
   assert.equal(state.focus.entryMinUsd,4000);
   assert.equal(state.focus.entryMaxUsd,5500);
-  assert.deepEqual(state.focus.activeStrategies,['firstAlert','runnerHold','earlyCap']);
+  assert.deepEqual(state.focus.activeStrategies,['firstAlert','selectiveFirstAlert','runnerHold']);
   assert.equal(state.paper.enabled,false);
   assert.equal(state.shadow.enabled,false);
   assert.equal(state.firstRunner.enabled,false);
   assert.equal(state.runnerHold.enabled,true);
-  assert.equal(state.earlyCap.enabled,true);
-  assert.equal(state.strategyLab.rows.length,6,'Historical six-ledger analytics remain readable');
+  assert.equal(state.earlyCap.enabled,false);
+  assert.equal(state.selectiveFirstAlert.enabled,true);
+  assert.equal(state.strategyLab.rows.length,7,'Historical ledgers and new selective experiment remain readable');
   assert.ok(token.runnerHold,'Runner Hold must copy the same First Alert entry');
   assert.equal(token.runnerHold.entryFdvUsd,token.firstAlert.entryFdvUsd);
   assert.equal(token.runnerHold.entrySequence,token.firstAlert.entrySequence);
-  assert.ok(token.earlyCap,'Early Cap must observe focused 4K–5.5K signals');
-  assert.ok(token.earlyCap.entryFdvUsd>=4000&&token.earlyCap.entryFdvUsd<=5500);
-  assert.ok(token.earlyCapDiagnostic);
-  assert.ok(token.earlyCapDiagnostic.fdvUsd>=4000&&token.earlyCapDiagnostic.fdvUsd<=5500);
+  assert.ok(token.selectiveFirstAlert,'Selective experiment must record each First Alert candidate');
+  assert.ok(['PENDING_ENTRY','OPEN','CLOSED','CANCELLED'].includes(token.selectiveFirstAlert.status));
+  assert.equal(token.earlyCap,null,'Retired Early Cap must not open new trades');
   assert.ok(state.tradeQuality.duplicatesSkipped>=1);
   assert.equal(state.paper.closed,0,'Disabled Primary engine must not record completed trades');
   assert.equal(state.paper.open,0,'Disabled Primary engine must not open new trades');
@@ -76,8 +76,8 @@ test('focused live server: 4K–5.5K First Alert / Runner Hold / Early Cap, no l
   assert.equal(alerts.positions.find(p=>p.mint===MINT).status,'CLOSED');
   const holds=JSON.parse(await readFile(join(cwd,'.data/runner-hold-positions.json'),'utf8'));
   assert.ok(holds.positions.some(p=>p.mint===MINT));
-  const early=JSON.parse(await readFile(join(cwd,'.data/early-cap-positions.json'),'utf8'));
-  assert.ok(early.positions.some(p=>p.mint===MINT));
+  const selective=JSON.parse(await readFile(join(cwd,'.data/selective-first-alert-positions.json'),'utf8'));
+  assert.ok(selective.positions.some(p=>p.mint===MINT));
   const response=await fetch(url+'/api/trades?strategy=firstAlert&limit=50');
   assert.equal(response.status,200);
   const history=await response.json();
