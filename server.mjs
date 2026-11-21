@@ -1261,13 +1261,20 @@ if(!demo){
    t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
     symbol:original?.symbol||'PAPER',marketCapSol:null});
    t.launched=paper?.signalAt??alert?.alertAt??hold?.alertAt??early?.alertAt??anchor;
-   t.entryPinnedAt=original?.pinnedAt??anchor;
-   t.firstSignal=original?.firstSignal||{
-    at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
-    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??hold?.entryFdvUsd??early?.alertFdvUsd??null};
-   t.stage='ENTRY_WATCH';
-   pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
-    symbol:t.symbol,firstSignal:t.firstSignal});
+   const earlyOnly=!original&&!paper&&!alert&&!hold&&!!early;
+   if(earlyOnly){
+    // This strategy intentionally precedes Entries; a recovery cannot
+    // retroactively claim that a qualifying watchlist alert ever happened.
+    t.entryPinnedAt=null;t.firstSignal=null;t.stage='MONITORING';
+   }else{
+    t.entryPinnedAt=original?.pinnedAt??anchor;
+    t.firstSignal=original?.firstSignal||{
+     at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
+     capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??hold?.entryFdvUsd??null};
+    t.stage='ENTRY_WATCH';
+    pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
+     symbol:t.symbol,firstSignal:t.firstSignal});
+   }
    items.set(mint,t);enqueueMetadata(t);restored++;
   }
   // Snapshot could exist without a persisted pin or with stale token statuses.
@@ -1277,7 +1284,11 @@ if(!demo){
   t.firstRunnerStatus=firstRunnerPositions.get(mint)?.status??null;
   t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
    paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),runnerHoldPositions.get(mint),firstRunnerPositions.get(mint)));
-  if(!isPinned(t)){
+  const firstRunnerOnly=firstRunnerPositions.get(mint)?.status==='OPEN'&&
+   !pinnedEntries.has(mint)&&!['OPEN','PENDING_ENTRY'].includes(paperPositions.get(mint)?.status)&&
+   !['OPEN','PENDING_ENTRY'].includes(firstAlertPositions.get(mint)?.status)&&
+   runnerHoldPositions.get(mint)?.status!=='OPEN';
+  if(!isPinned(t)&&!firstRunnerOnly){
    t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
    t.firstSignal=t.firstSignal??{at:t.entryPinnedAt,
     setupType:'RECOVERED_OPEN_POSITION'};
@@ -1286,7 +1297,9 @@ if(!demo){
     symbol:t.symbol,firstSignal:t.firstSignal});
    restored++;
   }
-  t.decisionReason='OPEN simulated position restored; coverage interrupted until new trade confirmation';
+  t.decisionReason=firstRunnerOnly?
+   'OPEN First Runner paper position restored without inventing an Entries alert; awaiting live trade coverage':
+   'OPEN simulated position restored; coverage interrupted until new trade confirmation';
  }
  if(restored){saveEntries();saveSnapshot()}
 }
