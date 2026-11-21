@@ -234,7 +234,8 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
    entryContinuationEvidence:null,entryEarlyEvidence:null,
    earlyScreen:null,ruleSnapshot:{...r},
    rulesetVersion:firstSignal.setupType==='EARLY_FLOW_SCOUT'?
-    '2.1-early-3k6k-v1':'2.1-defense-v1',
+    '2.1-early-3k6k-v1':r.continuationEnabled?
+    '2.1-continuation-v1':'2.1-defense-v1',
    reason:'Watching fresh trades for stable buy confirmation or measured pullback/reclaim'};
   events.push(journalEvent(pos,'ALERT',x.now,{observedSequence:x.seq,
    quality:q,reason:pos.reason}));
