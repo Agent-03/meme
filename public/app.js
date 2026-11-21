@@ -190,10 +190,10 @@ function updateCard(ref,t,lane){
  ref.risk.textContent=directSales>0?'⚠ Creator wallet sold '+directSales+' time(s) · '+(creator.absorbed?'post-sale buys observed':'post-sale demand unconfirmed'):
   decision.early?.wallets>=4?'⚠ '+decision.early.wallets+' early buying wallets · ownership not verified':'';
  const activePositions=[
-  ['EARLY CAP',t.earlyCap],['FIRST ALERT',t.firstAlert],
+  ['SELECTIVE FIRST ALERT',t.selectiveFirstAlert],['FIRST ALERT',t.firstAlert],
   ['RUNNER HOLD',t.runnerHold]
  ].filter(([,p])=>p);
- const diagnostic=t.earlyCapDiagnostic;
+ const diagnostic=t.selectiveFirstAlert;
  ref.paperLine.hidden=!activePositions.length&&!diagnostic;
  if(activePositions.length){
   const [label,p]=activePositions[0];
@@ -207,10 +207,9 @@ function updateCard(ref,t,lane){
   ref.paperLine.dataset.positive=p.status==='CLOSED'?
    (pnl>=0?'yes':'no'):'unknown';
  }else if(diagnostic){
-  ref.paperLine.textContent='EARLY CAP CHECK @ '+usd(diagnostic.fdvUsd)+' · '+
-   (diagnostic.eligible?'FLOW QUALIFIED · NEXT TRADE REQUIRED':
-    (diagnostic.failures||[]).slice(0,2).join(' / ').replaceAll('_',' '));
-  ref.paperLine.dataset.status='NO_TRADE';
+  ref.paperLine.textContent='SELECTIVE FIRST ALERT · '+diagnostic.status+' · '+
+   (diagnostic.filterReasons||[]).slice(0,2).join(' / ').replaceAll('_',' ');
+   ref.paperLine.dataset.status='NO_TRADE';
   ref.paperLine.dataset.positive='unknown';
  }
  const share=m.buyShare??0;ref.fill.style.width=Math.min(100,Math.max(0,share*100))+'%';
@@ -315,8 +314,8 @@ function makeInspector(t){
  const liveSignalMetrics=e('div','fast-signal-metrics');
  liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
  overview.append(liveSignalPanel);
- overview.append(e('div','detail-label','FOCUSED EARLY-CAP ENTRY CHECK'));
- const focusCheck=e('div','reason-panel','Awaiting a confirmed trade at $4K–$5.5K FDV.');
+ overview.append(e('div','detail-label','SELECTIVE ENTRY FILTER EVIDENCE'));
+ const focusCheck=e('div','reason-panel','Awaiting a qualifying First Alert signal and confirmed buy.');
  overview.append(focusCheck);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
@@ -369,7 +368,7 @@ function makeInspector(t){
   ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
-  ['earlyCap','EARLY CAP SNIPER','Focused $4K–$5.5K FDV entry, $8K trigger, 15% stop']
+  ['selectiveFirstAlert','SELECTIVE FIRST ALERT','Buy-side confirmation, measured flow and conservative exit intents']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -402,16 +401,16 @@ function updateInspector(t){
   '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
- const check=t.earlyCapDiagnostic??null,lower=state.focus?.entryMinUsd??4000,
-  upper=state.focus?.entryMaxUsd??5500;
+ const check=t.selectiveFirstAlert??null,lower=state.focus?.entryMinUsd??6000,
+  upper=state.focus?.entryMaxUsd??10000;
  o.focusCheck.textContent=check?
-  'LAST IN-BAND OBSERVATION '+usd(check.fdvUsd)+' · '+
-  (check.eligible?'FLOW QUALIFIED · NEXT DISTINCT OBSERVED TRADE REQUIRED':
-   'NO ENTRY · '+(check.failures||[]).join(' · ').replaceAll('_',' '))+
-  ' · 3S BUY '+num(check.buySol3s,3)+' SOL · WALLETS '+
-  num(check.buyerWallets3s,0):
-  'NO IN-BAND CHECK YET · WATCHING '+usd(lower)+'–'+usd(upper)+
-  ' FDV · requires fresh trade, buy participation, complete observed flow and next distinct trade.';
+  'SELECTIVE '+check.status+' · '+(check.filterReasons||[]).join(' · ').replaceAll('_',' ')+
+  ' · ALERT 3S BUY '+num(check.signalEvidence?.buySol3s,3)+' SOL'+
+  ' · SPIKE '+(Number.isFinite(check.signalEvidence?.spikePct3s)?
+   num(check.signalEvidence.spikePct3s*100,1)+'%':'UNAVAILABLE')+
+  ' · '+(check.reason||''):
+  'NO SELECTIVE SIGNAL YET · WATCHING '+usd(lower)+'–'+usd(upper)+
+  ' FDV · waiting for confirmed buying, 3s volume, price history and subsequent buy observation.';
  function renderStrategy(key,position){
   const card=o.strategyCards[key];
   const quality=position?.execution??null;
@@ -468,7 +467,7 @@ function updateInspector(t){
  }
  renderStrategy('firstAlert',t.firstAlert);
  renderStrategy('runnerHold',t.runnerHold);
- renderStrategy('earlyCap',t.earlyCap);
+ renderStrategy('selectiveFirstAlert',t.selectiveFirstAlert);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -535,9 +534,9 @@ function updateInspector(t){
 }
 // Three independent performance cards and complete, progressive observed activity.
 // Every position comes from its saved ledger. No synthetic orders or fills.
-const FOCUS_KEYS=['firstAlert','runnerHold','earlyCap'];
+const FOCUS_KEYS=['firstAlert','runnerHold','selectiveFirstAlert'];
 const FOCUS_FEEDS={firstAlert:'focusFeedFirstAlert',runnerHold:'focusFeedRunnerHold',
- earlyCap:'focusFeedEarlyCap'};
+ selectiveFirstAlert:'focusFeedSelectiveFirstAlert'};
 const focusHistory=Object.fromEntries(FOCUS_KEYS.map(key=>[key,{
  rows:[],page:0,total:0,pages:0,loading:false,requestId:0,updated:0,error:null
 }]));
@@ -652,14 +651,14 @@ async function refreshFocusFeed(key,{older=false}={}){
 }
 function renderFocusPortfolio(){
  const focus=state.focus||{},lab=state.strategyLab||{};
- $('focusBand').textContent=focusCap(focus.entryMinUsd??4000)+' – '+
-  focusCap(focus.entryMaxUsd??5500)+' FDV';
+ $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
+  focusCap(focus.entryMaxUsd??10000)+' FDV';
  $('focusCoverage').textContent=
   num(focus.inBandObserved??0,0)+' tracked tokens currently in band · '+
   num(state.capacity?.discoverySelected??0,0)+' fresh discovery subscriptions';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'Three independent paper experiments · no verified orders or guaranteed exit prices.';
+  'First Alert, Selective First Alert and Runner Hold · paper only; fills unverified.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);
@@ -731,15 +730,13 @@ function render(){
  const runnerCount=currentSignals.filter(x=>x==='POTENTIAL_RUNNER').length;
  const riskCount=currentSignals.filter(x=>x==='EXIT_WARNING'||x==='MOMENTUM_WEAKENING').length;
  $('fastSignals').textContent='RUNNERS '+runnerCount+' · RISK '+riskCount;
- const earlyCap=state.earlyCap||{};
- $('earlyCapStatus').textContent=earlyCap.enabled?
-  'EARLY CAP OPEN '+num(earlyCap.open??0,0)+
-  ' · PENDING '+num(earlyCap.pending??0,0)+
-  ' · CLOSED '+num(earlyCap.closed??0,0)+
-  ' · PROXY '+(Number(earlyCap.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
-   usd(earlyCap.totalClosedRealizedProxyPnlUsd??0)+
-  ' · 6K HITS '+num(earlyCap.reached6k??0,0):
-   'EARLY CAP OFF';
+ const selective=state.selectiveFirstAlert||{};
+ $('selectiveStatus').textContent=selective.enabled?
+  'SELECTIVE OPEN '+num(selective.open??0,0)+
+  ' · FILTERED '+num(selective.filtered??0,0)+
+  ' · CLOSED '+num(selective.closed??0,0)+
+  ' · PROXY '+(Number(selective.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(selective.totalClosedRealizedProxyPnlUsd??0):'SELECTIVE OFF';
  const runnerHold=state.runnerHold||{};
  $('runnerHoldStatus').textContent=runnerHold.enabled?
   'RUNNER HOLD OPEN '+num(runnerHold.open??0,0)+
@@ -757,7 +754,7 @@ function render(){
    usd(firstAlert.totalClosedRealizedProxyPnlUsd??0)+
   ' · MODEL ONLY '+num(firstAlert.executionQuality?.modeledClosed??0,0)+
    '/'+num(firstAlert.closed??0,0)+
-  ' · EARLY BAND '+$('focusBand').textContent:
+  ' · WATCH BAND '+$('focusBand').textContent:
   'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
