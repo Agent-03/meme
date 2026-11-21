@@ -15,31 +15,35 @@
   <div class="brand"><span class="brand-icon">M<span>/</span></span><span>MEME <strong>RADAR</strong><small>MARKET INTELLIGENCE ENGINE</small></span></div>
   <div class="top-actions"><span class="research-pill"><span class="dot"></span>RESEARCH ONLY</span><span id="connection" class="connection"><span class="dot"></span>CONNECTING</span></div>
  </header>
- <main>
-  <section class="hero">
-   <div><div class="eyebrow">SOLANA / LAUNCH INTELLIGENCE · LIVE STREAM</div>
-   <h1>Follow the <span>flow.</span><br>Find the <span>setup.</span></h1>
-   <p>Automatic discovery, adaptive subscriptions and evidence-backed entry watchlists. Three separate stages, one real-time research terminal.</p></div>
-   <div class="hero-side"><span class="eyebrow">TERMINAL STATUS</span><strong id="streamStatus">Initializing…</strong><small id="streamNote">Awaiting launch data</small><div class="pulsebar"><span></span></div></div>
+ <main class="console-main">
+  <section class="ops-strip" aria-label="Automated engine status">
+   <div class="ops-mode">
+    <span class="ops-eyebrow"><span class="ops-live-dot"></span> AUTONOMOUS ENGINE</span>
+    <strong id="streamStatus">Initializing stream…</strong>
+    <small id="streamNote">Awaiting first verified event</small>
+   </div>
+   <div class="ops-counters">
+    <div class="ops-counter"><span>LAUNCHES</span><strong id="launches" class="animated-number">0</strong></div>
+    <div class="ops-counter"><span>SUBSCRIBED</span><strong id="tracked" class="animated-number">0</strong></div>
+    <div class="ops-counter emphasized"><span>PINNED ENTRIES</span><strong id="entryCount" class="animated-number">0</strong></div>
+    <div class="ops-counter"><span>DROPPED</span><strong id="rejectedCount" class="animated-number">0</strong></div>
+   </div>
   </section>
-  <section class="stats" aria-label="Pipeline summary">
-   <article class="stat"><span>LAUNCHES DETECTED</span><strong id="launches">0</strong><small>Every incoming token</small></article>
-   <article class="stat"><span>SUBSCRIPTIONS ACTIVE</span><strong id="tracked">0</strong><small>Live transaction streams</small></article>
-   <article class="stat stat-accent"><span>ENTRY WATCH CANDIDATES</span><strong id="entryCount">0</strong><small>$9K–$10K setup screening</small></article>
-   <article class="stat"><span>REJECTED / DROPPED</span><strong id="rejectedCount">0</strong><small>Automatic risk & expiration rules</small></article>
-  </section>
-  <div class="telemetry">
-   <span><span class="led"></span> PUMPDEV STREAM <b id="streamType">Awaiting data</b></span>
-   <span>OBSERVED TRADE MESSAGES <b id="tradeMessages">0</b></span>
-   <span>LOCAL CYCLE ESTIMATE <b id="remaining">—</b></span>
-   <span>SOCIAL EVIDENCE WATCHES <b id="watches">0</b></span>
-   <span id="priceLabel">SOL/USD quote loading</span>
+  <div class="automation-strip" aria-label="Live automated detection activity">
+   <div class="automation-heading"><span class="automation-indicator">◉</span> ENGINE ACTIVITY</div>
+   <div class="automation-content"><span class="terminal-prompt">›</span><span id="activityFeed" role="status" aria-live="off">Listening for launch and trade events…</span><span class="terminal-caret" aria-hidden="true"></span></div>
+   <div class="automation-tech">
+    <span id="streamType">CONNECTING</span>
+    <span>TRADES <b id="tradeMessages">0</b></span>
+    <span>QUOTA EST. <b id="remaining">—</b></span>
+    <span>SOCIAL <b id="watches">0</b></span>
+    <span id="priceLabel">SOL/USD loading</span>
+   </div>
   </div>
   <div id="notice" class="notice" hidden></div>
   <section class="terminal">
    <div class="terminal-top">
-    <div><div class="eyebrow">AUTONOMOUS SCREENING PIPELINE</div><h2>Discovery → Subscription → Entry Watch</h2>
-     <p>Tokens move automatically based on observed flow, valuation and risk. Entry Watch is not an executed order.</p></div>
+    <div><div class="eyebrow"><span class="line-marker"></span> ALWAYS-ON MARKET SCANNER</div><h2>Live pipeline <span class="pipeline-path">/ Launches → Subscriptions → Entries</span></h2></div>
     <div class="controls"><label for="search">SEARCH</label><input id="search" type="search" placeholder="Token or mint address" aria-label="Search token"><label>FLOW WINDOW</label><div id="windowButtons" class="windows" role="group" aria-label="Trade analysis window">
      <button type="button" data-window="1s">1s</button><button type="button" data-window="3s">3s</button><button type="button" data-window="5s" class="active">5s</button><button type="button" data-window="15s">15s</button><button type="button" data-window="30s">30s</button><button type="button" data-window="1m">1m</button><button type="button" data-window="5m">5m</button>
     </div></div>
@@ -71,13 +75,13 @@
     </section>
    </div>
    <div class="inspector">
-    <div class="inspector-header"><div><span class="eyebrow">DEEP TOKEN INVESTIGATION</span><h3>Selected asset</h3></div><div class="inspector-note">OBSERVED DATA · NOT TRADE ADVICE</div></div>
+    <div class="inspector-header"><div><span class="eyebrow">ASSET TELEMETRY</span><h3>Selected asset</h3></div><div class="inspector-note">LIVE OBSERVATIONS · NO EXECUTION</div></div>
     <div id="detail" class="detail-content"><div class="detail-empty"><span>⌕</span><strong>Select a token</strong><p>Inspect why it is subscribed, rejected or placed in entry watch.</p></div></div>
    </div>
    <div class="terminal-footer"><span id="quotaNote">Local message count is an estimate; provider usage is authoritative</span><span>Creator selling is not an automatic disqualification · Linked-wallet ownership requires independent verification</span></div>
   </section>
  </main>
- <footer>MEME RADAR · AUTONOMOUS SCREENING V3 <span>NO WALLET · NO ORDERS · RESEARCH-ONLY SIGNALS</span></footer>
+ <footer>MEME RADAR · AUTONOMOUS SCREENING V3.3 <span>NO WALLET · NO ORDERS · RESEARCH-ONLY SIGNALS</span></footer>
 </div>
 </body>
 </html>
