@@ -110,6 +110,13 @@ test('three strategy cards show First Alert, Selective 2.0 and Selective 2.1 wit
  assert.ok(html.includes('data-focus="selectiveV21"'));
  assert.ok(!html.includes('data-focus="runnerHold"'));
  assert.ok(html.includes('id="paperAccountCash"'));
+ for(const id of ['firstAlertAccountCash','firstAlertAccountExposure',
+  'firstAlertAccountPnl','firstAlertAccountEquity','firstAlertAccountNote'])
+  assert.ok(html.includes('id="'+id+'"'),'Missing separate First Alert account field '+id);
+ assert.ok(html.includes('class="funded-accounts"'));
+ assert.ok(js.includes('paperAccountFirstAlert'));
+ assert.ok(css.includes('.funded-accounts'));
+ assert.ok(html.includes('Two independent virtual $1,000 paper accounts'));
  assert.ok(!html.includes('data-focus="earlyCap"'));
  assert.ok(js.includes('SELECTIVE FIRST ALERT'));
  assert.ok(!html.includes('id="earlyCapStatus"'));
