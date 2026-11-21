@@ -314,6 +314,47 @@ function assess(t,now=Date.now()){
  }
  return oldStage!==t.stage;
 }
+function coverageGap(t,at,reason){
+ if(!t)return;
+ t.coverageGaps++;
+ record({type:'coverage_gap',mint:t.mint,at,reason,
+  lastTradeAt:t.totals.lastObservedAt,
+  subscribedSince:t.lastConfirmedAt,coverageComplete:false});
+}
+function markConfirmed(t,mint,now,via){
+ if(confirmed.has(mint))return;
+ confirmed.add(mint);
+ if(t){
+  if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
+  t.lastConfirmedAt=now;t.retryAfter=0;
+ }
+ record({type:'subscription_confirmed',mint,at:now,via,
+  requestedAt:requestedAt.get(mint)||null,
+  delayMs:requestedAt.has(mint)?Math.max(0,now-requestedAt.get(mint)):null,
+  launchAt:t?.launched||null,
+  launchToConfirmedMs:t?.launched?Math.max(0,now-t.launched):null});
+}
+function writeOutcomeCheckpoints(now=Date.now()){
+ for(const t of items.values()){
+  const signalAt=t.firstSignal?.at;
+  if(!Number.isFinite(signalAt)||t.entryDismissed)continue;
+  if(!Array.isArray(t.checkpointDone))t.checkpointDone=[];
+  for(const horizonMs of [60000,300000,600000]){
+   if(now<signalAt+horizonMs||t.checkpointDone.includes(horizonMs))continue;
+   t.checkpointDone.push(horizonMs);
+   const latest=t.totals.lastObservedAt;
+   const recent=Number.isFinite(latest)&&now-latest<=10000&&t.tracking;
+   record({type:'outcome_checkpoint',mint:t.mint,at:now,
+    signalAt,targetAt:signalAt+horizonMs,horizonMs,lateByMs:Math.max(0,now-signalAt-horizonMs),
+    live:!!t.tracking,lastTradeAt:latest,
+    observedNearCheckpoint:!!recent,
+    capSol:recent?t.capSol:null,
+    solUsd:recent?solUsd:null,quoteAt:recent?solUsdTime:null,
+    note:recent?'Recent observed FDV; not a guaranteed executable price':
+     'No recent valuation available; do not infer future return'});
+  }
+ }
+}
 function desiredPlan(now=Date.now()){
  // A timed-out pinned subscription is not immediately hammered again.
  const eligible=[...items.values()].filter(t=>!t.retryAfter||t.retryAfter<=now);
@@ -338,6 +379,9 @@ function sync(){
      t.decisionReason='Initial subscription not confirmed within ten seconds; no verified trade coverage';
     }
    }
+   record({type:'subscription_timeout',mint,at:now,
+    requestedAt:started,waitMs:now-started,
+    pinned:!!t&&isPinned(t),error:'No provider acknowledgement'});
    notice='Subscription not confirmed; check PumpDev capacity or authentication.';
   }
  }
@@ -350,12 +394,20 @@ function sync(){
  if(add.length)send('subscribeTokenTrade',add);
  for(const mint of remove){
   const t=items.get(mint);
-  if(t?.tracking&&!t.entryDismissed)t.coverageGaps++;
+  record({type:'subscription_closed',mint,at:now,
+   reason:t?.entryDismissed?'manually_dismissed':
+    isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
+   wasConfirmed:confirmed.has(mint)});
+  if(t?.tracking&&!t.entryDismissed)coverageGap(t,now,'subscription_unsubscribed');
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
  }
  for(const mint of add){
   active.add(mint);requestedAt.set(mint,now);
   const t=items.get(mint);if(t)t.subscriptionAttempts++;
+  record({type:'subscription_requested',mint,at:now,
+   attempt:t?.subscriptionAttempts??null,stage:t?.stage??null,
+   pinned:!!t&&isPinned(t),launchAt:t?.launched??null,
+   discoveryReserveConfigured:discoveryReserve});
  }
  for(const t of items.values()){
   const was=t.tracking;
@@ -381,14 +433,7 @@ function handleMessage(raw){
  if(e.type==='subscribed'&&e.method==='subscribeTokenTrade'){
   const now=Date.now();
   for(const mint of e.keys||[]){
-   if(active.has(mint)){
-    confirmed.add(mint);
-    const t=items.get(mint);
-    if(t){
-     if(t.firstConfirmedAt===null)t.firstConfirmedAt=now;
-     t.lastConfirmedAt=now;t.retryAfter=0;
-    }
-   }
+   if(active.has(mint))markConfirmed(items.get(mint),mint,now,'provider_ack');
   }
   sync();emit();return;
  }
@@ -398,7 +443,14 @@ function handleMessage(raw){
  }
  if(e.type==='auth'){
   authed=e.status==='ok';
-  if(!authed){notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';active.clear();confirmed.clear();requestedAt.clear();for(const t of items.values())t.tracking=false}
+  if(!authed){
+   notice='Trade authentication not active ('+safe(e.status||'error',30)+'); launch monitoring still works.';
+   for(const t of items.values()){
+    if(t.tracking)coverageGap(t,Date.now(),'provider_auth_lost');
+    t.tracking=false;
+   }
+   active.clear();confirmed.clear();requestedAt.clear();
+  }
   else notice='';
   send('subscribeNewToken');sync();emit();return;
  }
@@ -412,13 +464,15 @@ function handleMessage(raw){
   if(t){
    if(active.has(e.mint)&&!confirmed.has(e.mint)){
     const confirmedAt=Date.now();
-    confirmed.add(e.mint);t.tracking=true;
+    markConfirmed(t,e.mint,confirmedAt,'first_trade');
+    t.tracking=true;
     if(t.startedTrackingAt===null)t.startedTrackingAt=confirmedAt;
-    if(t.firstConfirmedAt===null)t.firstConfirmedAt=confirmedAt;
-    t.lastConfirmedAt=confirmedAt;t.retryAfter=0;
    }
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade){
+    record({...tradeRecord(e,trade,t.mint,now,solUsd),
+     solUsdAt:solUsdTime,solUsdSource,
+     quoteContextResolved:e.quoteContextResolved!==false});
     appendTrade(t.trades,trade,now);
     recordLedger(t.totals,trade);
     if(trade.capSol!==null){
@@ -445,11 +499,12 @@ function connect(){
  ws.addEventListener('message',handleMessage);
  ws.addEventListener('error',()=>{notice='PumpDev WebSocket transport issue';emit()});
  ws.addEventListener('close',()=>{
-  connected=false;authed=false;active.clear();confirmed.clear();requestedAt.clear();
+  connected=false;authed=false;
   for(const t of items.values()){
-   if(t.tracking&&!t.entryDismissed)t.coverageGaps++;
+   if(t.tracking)coverageGap(t,Date.now(),'websocket_disconnected');
    t.tracking=false;
   }
+  active.clear();confirmed.clear();requestedAt.clear();
   setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
  });
 }
@@ -505,7 +560,7 @@ else{
   emit();
  },270).unref?.();
 }
-setInterval(()=>{sync();emit()},1000).unref?.();
+setInterval(()=>{sync();writeOutcomeCheckpoints();emit()},1000).unref?.();
 function state(){
  const now=Date.now();
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -571,7 +626,7 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,
+  price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
@@ -597,8 +652,20 @@ createServer(async(req,res)=>{
   res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'});
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
- if(req.method==='GET'&&u.pathname==='/api/health')return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected});
+ if(req.method==='GET'&&u.pathname==='/api/health')
+  return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,journal:journalState()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
+ if(req.method==='GET'&&u.pathname==='/api/replay'){
+  const mint=u.searchParams.get('mint');
+  if(!isValidMint(mint))return reply(res,400,{error:'Valid Solana mint required'});
+  try{
+   const summary=await replayMint(mint,{directory:journal?.directory||'.data/journal',maxCandles:1500});
+   if(!summary.observations.events)return reply(res,404,{error:'No recorded events for this mint'});
+   return reply(res,200,summary);
+  }catch(error){
+   return reply(res,500,{error:'Replay failed: '+safe(String(error?.message||error),150)});
+  }
+ }
  if(req.method==='GET'&&u.pathname==='/api/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
   res.write('data: {}\n\n');listeners.add(res);req.on('close',()=>listeners.delete(res));return;
@@ -614,13 +681,20 @@ createServer(async(req,res)=>{
   if(typeof mint!=='string'||mint.length>80)return reply(res,400,{error:'Invalid mint'});
   const t=items.get(mint);
   if(!isPinned({mint})&&!pinnedEntries.has(mint))return reply(res,404,{error:'Entry not found'});
+  record({type:'entry_dismiss',mint,at:Date.now(),reason:'manual_dismiss',
+   firstSignal:t?.firstSignal||null});
   pinnedEntries.delete(mint);dismissedEntries.add(mint);
   if(t){
    t.entryDismissed=true;t.entryPinnedAt=null;t.stage='EXPIRED';
    t.decisionReason='Manually dismissed from Entries; trade monitoring stopped';
    t.decision=null;t.tracking=false;
   }
-  if(active.has(mint))send('unsubscribeTokenTrade',[mint]);
+  if(active.has(mint)){
+   record({type:'subscription_closed',mint,at:Date.now(),
+    reason:'entry_dismiss',wasConfirmed:confirmed.has(mint)});
+   if(t?.tracking)coverageGap(t,Date.now(),'entry_dismissed');
+   send('unsubscribeTokenTrade',[mint]);
+  }
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
   saveEntries();saveSnapshot();sync();emit();
   return reply(res,200,{ok:true,mint});
