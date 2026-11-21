@@ -3,33 +3,50 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 
-test('server starts in demo mode without startup ReferenceError',async()=>{
+test('demo server starts and its three-list UI retains cumulative trade counts',async()=>{
  const cwd=fileURLToPath(new URL('../',import.meta.url));
  const child=spawn(process.execPath,['server.mjs','--demo'],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:''},
   stdio:['ignore','pipe','pipe']
  });
- const result=await new Promise((resolve,reject)=>{
-  let done=false,stdout='',stderr='';
-  const finish=(error,output)=>{
-   if(done)return;
-   done=true;
-   clearTimeout(timer);
-   if(error)reject(error);else resolve(output);
-  };
-  const timer=setTimeout(()=>finish(new Error('Server startup timed out: '+stderr)),7000);
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data',part=>{
-   stdout+=part;
-   if(stdout.includes('MEME Radar research engine'))finish(null,stdout);
+ try {
+  const output=await new Promise((resolve,reject)=>{
+   let finished=false,stdout='',stderr='';
+   const finish=(err,result)=>{
+    if(finished)return;finished=true;clearTimeout(timer);
+    if(err)reject(err);else resolve(result);
+   };
+   const timer=setTimeout(()=>finish(new Error('Startup timed out: '+stderr)),10000);
+   child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');
+   child.stdout.on('data',part=>{
+    stdout+=part;
+    const match=stdout.match(/MEME Radar research engine http:\/\/127\.0\.0\.1:(\d+)/);
+    if(match)finish(null,Number(match[1]));
+   });
+   child.stderr.on('data',part=>{stderr+=part});
+   child.on('error',e=>finish(e));
+   child.on('exit',(code,signal)=>finish(new Error('Server quit during startup '+code+'/'+signal+': '+stderr)));
   });
-  child.stderr.on('data',part=>{stderr+=part});
-  child.on('error',err=>finish(err));
-  child.on('exit',(code,signal)=>{
-   if(!done)finish(new Error('Server exited before startup (code='+code+', signal='+signal+'): '+stderr));
-  });
- });
- assert.match(result,/MEME Radar research engine/);
- child.kill('SIGTERM');
+  assert.ok(output>0,'Ephemeral bound port must be valid');
+  const root='http://127.0.0.1:'+output;
+  const page=await (await fetch(root+'/',{signal:AbortSignal.timeout(3000)})).text();
+  for(const id of ['launchList','subscriptionList','entryList','launchTabCount','entryTabCount']){
+   assert.ok(page.includes('id="'+id+'"'),'Missing UI element '+id);
+  }
+  const before=await (await fetch(root+'/api/state',{signal:AbortSignal.timeout(3000)})).json();
+  assert.ok(before.tokens.length>=3,'Demo launches not populated');
+  const mint=before.tokens[0].mint;
+  const a=before.tokens[0].market.totals;
+  assert.equal(typeof a.buys,'number');assert.equal(typeof a.sells,'number');
+  await new Promise(r=>setTimeout(r,1400));
+  const after=await (await fetch(root+'/api/state',{signal:AbortSignal.timeout(3000)})).json();
+  const item=after.tokens.find(t=>t.mint===mint);
+  assert.ok(item,'Initial demo mint must remain present');
+  assert.ok(item.market.totals.buys>=a.buys,'Lifetime buys cannot decrease');
+  assert.ok(item.market.totals.sells>=a.sells,'Lifetime sells cannot decrease');
+  assert.ok(item.market.totals.count>a.count,'New demo trades must increase cumulative count');
+  assert.ok(item.market.windows['5s'],'Independent rolling count is available');
+ }finally{
+  child.kill('SIGTERM');
+ }
 });
