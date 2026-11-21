@@ -174,8 +174,7 @@ function saveSnapshot(){
    creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
    entryPinnedAt:t.entryPinnedAt,entryDismissed:!!t.entryDismissed,
-   entryStatus:t.entryPinnedAt!==null?(decision.dropPct>=rules.rugDropPct?
-    'RISK ALERT':decision.qualified?'SIGNAL ACTIVE':t.tracking?'LONG-TERM MONITORING':'AWAITING STREAM'):null,totals:saveLedger(t.totals)
+   totals:saveLedger(t.totals)
   }));
   const temporary=snapshotFile+'.tmp';
   writeFileSync(temporary,JSON.stringify({version:1,launches,tokens}));
@@ -262,7 +261,12 @@ function sync(){
   if(requested&&now-requested>10000){
    active.delete(mint);requestedAt.delete(mint);
    const t=items.get(mint);
-   if(t){t.stage='EXPIRED';t.decisionReason='Trade subscription not acknowledged by PumpDev within 10 seconds'}
+   if(t){
+    if(!isPinned(t))t.stage='EXPIRED';
+    t.decisionReason=isPinned(t)?
+     'Pinned entry subscription was not acknowledged; retrying with provider capacity available':
+     'Trade subscription not acknowledged by PumpDev within 10 seconds';
+   }
    notice='A token subscription was not confirmed; check provider subscription limits.';
   }
  }
@@ -283,10 +287,14 @@ function sync(){
   if(t.tracking&&!was){
    if(t.startedTrackingAt===null)t.startedTrackingAt=now;
    if(t.stage==='QUEUED')t.stage='SAMPLING';
-   t.decisionReason='Streaming early buys, sells and unique buyer wallets';
+   t.decisionReason=isPinned(t)?
+    'Long-term subscription confirmed; entry remains pinned until dismissal':
+    'Streaming early buys, sells and unique buyer wallets';
   }
   if(!t.tracking&&was&&t.stage!=='REJECTED'&&t.stage!=='EXPIRED'){
-   t.decisionReason='Paused: monitoring slot rotated to a higher-priority token';
+   t.decisionReason=isPinned(t)?
+    'Pinned entry stream disconnected; attempting to restore long-term subscription':
+    'Paused: monitoring slot rotated to a higher-priority token';
   }
  }
  if(remove.length||add.length)emit();
@@ -404,6 +412,10 @@ function state(){
    capObserved:t.capObserved,quoteMint:t.quoteMint,tracking:t.tracking,
    creator:t.creator||null,creatorInitialBuySol:t.creatorInitialBuySol,
    stage:t.stage,decisionReason:t.decisionReason,
+   entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
+   entryDismissed:!!t.entryDismissed,
+   entryStatus:isPinned(t)?(decision.dropPct>=rules.rugDropPct?
+    'RISK ALERT':decision.qualified?'SIGNAL ACTIVE':t.tracking?'LONG-TERM MONITORING':'AWAITING STREAM'):null,
    subscriptionStatus:t.tracking?(t.trades.length?'observed':'confirmed'):active.has(t.mint)?'requested':'inactive',
    decision:{...decision,flow:undefined},
    market:{...marketActivity(t.trades,now),totals:publicLedger(t.totals)},social:scoreEvidence(t.evidence,now)
