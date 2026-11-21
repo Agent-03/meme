@@ -40,7 +40,10 @@ test('SELL resets confirmation; stale coverage never enters',()=>{
 });
 test('late vertical rally only enters after actual observed pullback and reclaim',()=>{
  let p=alert();
- p=stepSelectiveV21(p,tick(2,{fdvUsd:9000}),R).position;
+ // This spike lacks the EXTRA continuation buy volume, so the original
+ // second-chance recovery path remains a separate test.
+ p=stepSelectiveV21(p,tick(2,{fdvUsd:9000,metrics:{...metrics,
+  buySol3s:1.0,netSol3s:.6,buys3s:3}}),R).position;
  assert.equal(p.status,'WATCHING');assert.equal(p.sawRiskSignal,true);
  p=stepSelectiveV21(p,tick(3,{tradeSide:'sell',fdvUsd:8000}),R).position;
  assert.equal(p.confirmedPullback,true);
