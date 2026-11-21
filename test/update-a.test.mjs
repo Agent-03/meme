@@ -1,0 +1,96 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {analyzeToken,chooseSubscriptions,chooseSubscriptionPlan,DEFAULT_RULES} from '../decision.mjs';
+
+const now=100000,usdPerSol=150;
+const trade=(age,side,wallet,sol,cap)=>({at:now-age,side,wallet,sol,capSol:cap});
+const token=(extra={})=>({
+ mint:'CASE',creator:'CREATOR',stage:'SAMPLING',
+ launched:now-10000,startedTrackingAt:now-9000,
+ tracking:true,trades:[],capSol:64,initialCapSol:58,peakCapSol:80,
+ entryPinnedAt:null,entryDismissed:false,...extra
+});
+const bullish=(caps=[54,55,56,57])=>[
+ trade(3800,'buy','A',.20,caps[0]),trade(2900,'buy','B',.20,caps[1]),
+ trade(1800,'buy','C',.20,caps[2]),trade(700,'buy','D',.20,caps[3])
+];
+
+test('Update A: early accumulation can pin before preferred $9K–$10K zone',()=>{
+ const t=token({capSol:56,initialCapSol:51,peakCapSol:56,trades:bullish([51,53,55,56])});
+ const r=analyzeToken(t,now,usdPerSol);
+ assert.equal(r.capUsd,8400);
+ assert.equal(r.inZone,false);
+ assert.equal(r.setupType,'EARLY_ACCUMULATION');
+ assert.equal(r.qualified,true);
+});
+
+test('Update A: fast $8.7K to $12K move is classified as breakout, not missed for skipping $10K',()=>{
+ const t=token({capSol:80,initialCapSol:58,peakCapSol:80,
+  trades:bullish([58,70,76,80])});
+ const r=analyzeToken(t,now,usdPerSol);
+ assert.equal(r.inZone,false);
+ assert.equal(r.setupType,'MOMENTUM_BREAKOUT');
+ assert.equal(r.capUsd,12000);
+ assert.equal(r.baselineUsd,8700);
+ assert.equal(r.qualified,true);
+});
+
+test('Update A: high valuation alone with no observed lower baseline does not claim a breakout',()=>{
+ const t=token({capSol:110,initialCapSol:null,peakCapSol:110,
+  trades:bullish([110,110,110,110])});
+ const r=analyzeToken(t,now,usdPerSol);
+ assert.equal(r.qualified,false);
+ assert.equal(r.setupType,null);
+});
+
+test('Update A: creator sells then demand absorbs and valuation rebounds',()=>{
+ const t=token({capSol:64,initialCapSol:62,peakCapSol:70,
+  trades:[trade(5800,'sell','CREATOR',.25,59),
+   trade(4000,'buy','A',.20,59.5),trade(3100,'buy','B',.20,60),
+   trade(1900,'buy','C',.20,61.5),trade(800,'buy','D',.20,64)]});
+ const r=analyzeToken(t,now,usdPerSol);
+ assert.equal(r.setupType,'SELL_ABSORPTION');
+ assert.equal(r.creator.sells,1);
+ assert.equal(r.creator.absorbed,true);
+ assert.equal(r.qualified,true);
+});
+
+test('Update A: quote unavailable never claims that token is in USD entry range',()=>{
+ const t=token({capSol:56,trades:bullish()});
+ assert.equal(analyzeToken(t,now,null).qualified,false);
+});
+
+test('Update A: missing SOL amounts cannot qualify on trade count alone',()=>{
+ const t=token({capSol:56,trades:bullish().map(x=>({...x,sol:null}))});
+ assert.equal(analyzeToken(t,now,usdPerSol).qualified,false);
+});
+
+test('Update A: reserve one discovery slot and disclose pinned watchlist overflow',()=>{
+ const pinned=(mint,at)=>token({mint,entryPinnedAt:at,stage:'ENTRY_WATCH'});
+ const queued=mint=>token({mint,stage:'QUEUED',tracking:false,startedTrackingAt:null});
+ const plan=chooseSubscriptionPlan([
+  pinned('PIN1',now-5000),pinned('PIN2',now-4000),pinned('PIN3',now-3000),
+  queued('NEW1'),queued('NEW2')
+ ],3,usdPerSol,DEFAULT_RULES,now,1);
+ assert.equal(plan.capacity,3);
+ assert.equal(plan.reservedForFreshLaunches,1);
+ assert.equal(plan.pinnedActive,2);
+ assert.equal(plan.discoveryActive,1);
+ assert.deepEqual(plan.pinnedWaiting,['PIN3']);
+ assert.ok(plan.mints.includes('NEW1')||plan.mints.includes('NEW2'));
+ assert.ok(plan.capacityConflict);
+});
+
+test('Update A: when there are no fresh launches, pinned subscriptions use all capacity',()=>{
+ const pinned=mint=>token({mint,stage:'ENTRY_WATCH',entryPinnedAt:now-4000});
+ const plan=chooseSubscriptionPlan([pinned('PIN1'),pinned('PIN2'),pinned('PIN3')],
+  3,usdPerSol,DEFAULT_RULES,now,2);
+ assert.equal(plan.reservedForFreshLaunches,0);
+ assert.equal(plan.pinnedWaiting.length,0);
+ assert.equal(plan.pinnedActive,3);
+});
+
+test('Update A: permanently dismissed tokens cannot be resubscribed',()=>{
+ const denied=token({mint:'DISMISSED',entryPinnedAt:now-4000,entryDismissed:true,stage:'EXPIRED'});
+ assert.deepEqual(chooseSubscriptions([denied],3,usdPerSol,DEFAULT_RULES,now),[]);
+});
