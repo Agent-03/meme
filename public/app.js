@@ -78,7 +78,7 @@ function updateCard(ref,t,lane){
  ref.activityValue.replaceChildren(e('span','positive',String(m.buys??0)),document.createTextNode(' / '),e('span','negative',String(m.sells??0)));
  ref.scoreValue.textContent=decision.strength!==undefined?decision.strength+'/100':'—';
  ref.tag.className='pill '+stageClass(t);ref.tag.textContent=STATUS[t.stage]||t.stage||'PENDING';
- ref.other.textContent=t.tracking?'● LIVE':'○ IDLE';
+ ref.other.textContent=t.tracking?(t.subscriptionStatus==='observed'?'● OBSERVED':'● CONFIRMED'):t.subscriptionStatus==='requested'?'◌ REQUESTED':'○ IDLE';
  ref.reason.textContent=lane==='entry'?'In entry zone · '+(t.decisionReason||'Awaiting details'):(t.decisionReason||'Awaiting assessment');
  const directSales=creator.sells||0;
  ref.risk.hidden=directSales===0&&!(decision.early?.wallets>=4);
@@ -182,12 +182,13 @@ function updateInspector(t){
  o.facts.ownership.textContent='Unverified — funding/transfer tracing needed';
  o.facts.score.textContent=(d.strength??0)+'/100 · heuristic';
  o.facts.last.textContent=ago(t.market?.lastTradeAt);
- o.facts.state.textContent=t.tracking?'LIVE SUBSCRIPTION':'NO ACTIVE SUBSCRIPTION';
+ o.facts.state.textContent=t.tracking?(t.subscriptionStatus==='observed'?'CONFIRMED · TRADES OBSERVED':'CONFIRMED · AWAITING TRADES'):t.subscriptionStatus==='requested'?'SUBSCRIPTION REQUESTED':'NO ACTIVE SUBSCRIPTION';
  o.facts.metadata.textContent=t.metadata||'Pending';
+ const zone=usd(state.rules?.entryMinUsd??9000)+'–'+usd(state.rules?.entryMaxUsd??10000);
  o.entryText.textContent=d.qualified?
   'ENTRY WATCH ONLY: FDV is in the configured zone with short-term positive buying and enough observed unique buyers. No order is placed.':
   d.inZone?'Valuation is in the zone; waiting for buying breadth, economic volume, and creator-sale absorption checks.':
-  'Entry watch requires confirmed $9K–$10K indicative USD FDV, sustained volume and independent buyers. Creator selling alone does not reject a token.';
+  'Entry watch requires confirmed '+zone+' indicative USD FDV, sustained volume and independent buyers. Creator selling alone does not reject a token.';
  const linkHash=JSON.stringify(t.links||{});
  if(linkHash!==o.linksHash){o.linksHash=linkHash;addLinks(o.links,t.links)}
  const evidence=t.social?.evidence||[],evidenceHash=JSON.stringify(evidence);
@@ -207,7 +208,7 @@ function render(){
  const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
  const entries=tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking&&t.decision?.qualified);
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
- $('entryCount').textContent=num(entries.length,0);$('rejectedCount').textContent=num(rejected.length,0);
+ $('entryCount').textContent=num(entries.length,0);$('rejectedCount').textContent=num(tokens.filter(t=>t.stage==='REJECTED'||t.stage==='EXPIRED').length,0);
  $('tradeMessages').textContent=num(state.trades??0,0);
  $('remaining').textContent=num(state.quota?.localRemaining,0)+' / '+num(state.quota?.limit,0);
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
