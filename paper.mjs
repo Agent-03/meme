@@ -271,7 +271,56 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   }
   return {position:p,events};
  }
- if(p.status!=='OPEN')return {position:p,events};
+ if(p.status==='CLOSED'){
+   // Research-only monitoring: never create a new position from a closed ledger.
+   if(!r.postExitMonitorEnabled||!isTick||x.seq<=(p.lastExitSequence??p.entrySequence??0)||
+    x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
+    x.now-x.quoteAt>r.quoteMaxAgeMs||x.now<=(p.closedAt??0))return {position:p,events};
+   p.lastObservedFdvUsd=x.fdvUsd;
+   p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
+   p.postExitObservedTrades=(p.postExitObservedTrades??0)+1;
+   const peak=p.postExitPeakObservedFdvUsd??p.lastExitObservedFdvUsd??x.fdvUsd;
+   const trough=p.postExitTroughObservedFdvUsd??p.lastExitObservedFdvUsd??x.fdvUsd;
+   if(x.fdvUsd>peak){
+    p.postExitPeakObservedFdvUsd=x.fdvUsd;p.postExitPeakAt=x.now;
+    if(x.fdvUsd>=peak*(1+(r.postExitPeakStepPct??.08)))
+     events.push(makeEvent('POST_EXIT_PEAK',p,x.now,{
+      observedFdvUsd:x.fdvUsd,previousPeakObservedFdvUsd:peak,observedSequence:x.seq}));
+   }
+   if(x.fdvUsd<trough){
+    p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
+   }
+   // Guard against a one-timestamp bundle being mistaken for independent demand.
+   const m=x.intelligence?.metrics||{};
+   const recovery=x.now-(p.closedAt??x.now)>=(r.postExitRecoveryMinMs??3000)&&
+    x.tradeSide==='buy'&&x.fdvUsd>=trough*(1+(r.postExitMinRecoveryPct??.1))&&
+    x.fdvUsd>=(p.lastExitObservedFdvUsd??0)*1.05&&
+    m.volumeComplete3s!==false&&m.volumeComplete5s!==false&&m.coverageConfirmed===true&&
+    Number.isFinite(m.buySol3s)&&m.buySol3s>=(r.postExitMinBuySol3s??.6)&&
+    Number.isFinite(m.sellSol3s)&&m.buySol3s>m.sellSol3s&&
+    Number.isFinite(m.uniqueBuyers3s)&&m.uniqueBuyers3s>=(r.postExitMinBuyers3s??3)&&
+    Number.isFinite(m.buyWalletConcentration5s)&&
+    m.buyWalletConcentration5s<=(r.postExitMaxWalletConcentration??.65);
+   if(recovery){
+    if(p.postExitLastRecoverySampleAt==null||
+     x.now-p.postExitLastRecoverySampleAt>=(r.postExitRecoverySpacingMs??3000)){
+     p.postExitRecoverySamples=(p.postExitRecoverySamples??0)+1;
+     p.postExitLastRecoverySampleAt=x.now;
+    }
+   }else if(x.tradeSide==='sell'||!Number.isFinite(m.buySol3s)||m.buySol3s<.15){
+    p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
+   }
+   if(p.postExitMonitorStatus!=='RECOVERY_CANDIDATE'&&
+    (p.postExitRecoverySamples??0)>=(r.postExitMinSamples??2)){
+    p.postExitMonitorStatus='RECOVERY_CANDIDATE';p.postExitRecoveryAt=x.now;
+    events.push(makeEvent('POST_EXIT_RECOVERY',p,x.now,{
+     observedFdvUsd:x.fdvUsd,observedSequence:x.seq,
+     recoverySamples:p.postExitRecoverySamples,
+     note:'Research candidate only. No automatic re-entry or simulated fill.'}));
+   }
+   return {position:p,events};
+  }
+  if(p.status!=='OPEN')return {position:p,events};
  if(x.entryDismissed){
   p.status='UNRESOLVED';p.closedAt=x.now;
   p.reason='Monitoring dismissed; open remainder has no simulated executable exit';
