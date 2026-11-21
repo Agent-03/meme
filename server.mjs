@@ -250,7 +250,10 @@ function normalizeMetadataToken(x){
   entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
-  checkpointDone:[],intelligence:null,paperSeq:0,
+  checkpointDone:[],intelligence:null,paperSeq:Math.max(
+   paperPositions.get(x.mint)?.entrySequence||0,
+   paperPositions.get(x.mint)?.signalSequence||0,
+   paperPositions.get(x.mint)?.lastExitSequence||0),
   subscriptionAttempts:0,coverageGaps:0,retryAfter:0,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
@@ -343,7 +346,10 @@ function restoreSnapshot(){
    t.confirmationTimeouts=Number.isSafeInteger(saved.confirmationTimeouts)?saved.confirmationTimeouts:0;
    t.subscriptionAttempts=Number.isSafeInteger(saved.subscriptionAttempts)?saved.subscriptionAttempts:0;
    t.coverageGaps=Number.isSafeInteger(saved.coverageGaps)?saved.coverageGaps:0;
-   t.paperSeq=Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0;
+   t.paperSeq=Math.max(Number.isSafeInteger(saved.paperSeq)?saved.paperSeq:0,
+    paperPositions.get(t.mint)?.entrySequence||0,
+    paperPositions.get(t.mint)?.signalSequence||0,
+    paperPositions.get(t.mint)?.lastExitSequence||0);
    t.checkpointDone=Array.isArray(saved.checkpointDone)?
     saved.checkpointDone.filter(x=>[60000,300000,600000].includes(x)):[];
    t.totals=createLedger(saved.totals);
@@ -411,7 +417,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false){
   stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
   lastTradeAt:lastTrade,intelligence:t.intelligence
  };
- const {position,events}=stepPaper(prior,current,paperRules);
+ const {position,events}=stepPaper(prior,current,prior?.ruleSnapshot||paperRules);
  if(!position)return false;
  if(events.length){
   paperPositions.set(t.mint,position);
@@ -787,6 +793,9 @@ function state(){
     since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
+   paper:paperSummary(paperPositions.get(t.mint)||null,
+    t.capSol!==null&&solUsd!==null?t.capSol*solUsd:null,
+    paperPositions.get(t.mint)?.ruleSnapshot||paperRules),
    entryPinnedAt:isPinned(t)?t.entryPinnedAt:null,
    entryDismissed:!!t.entryDismissed,
    firstSignal:t.firstSignal||null,
@@ -821,6 +830,7 @@ function state(){
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
   price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
+  paper:paperStats(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
    absorptionMaxUsd:rules.absorptionMaxUsd,minBuySol:rules.minBuySol,
