@@ -147,3 +147,16 @@ test('Primary paper and its shadow can receive the exact same entry evidence',()
  assert.equal(oldPnl,0);
  assert.equal(paperSummary(p).execution.status,'UNVERIFIED'); // not CLOSED yet
 });
+
+test('a model-only exit cannot borrow reserves from a different canonical pool',()=>{
+ const entry=assessEntryExecution({stakeUsd:100,fdvUsd:6500,evidence:evidence(.5,'buy')});
+ const migration=captureExecutionEvidence({...raw,canonicalPool:'DifferentPool'},trade(.2),100,1500);
+ const exit=assessExitExecution({entryExecution:entry,stakeUsd:100,
+  fdvUsd:15000,fraction:1,evidence:migration});
+ assert.equal(exit.status,'UNVERIFIED');
+ assert.equal(exit.reason,'POOL_CHANGED_BETWEEN_ENTRY_AND_EXIT');
+ assert.equal(exit.model,null);
+ const summary=summarizeExecution({status:'CLOSED',stakeUsd:100,entryExecution:entry,
+  exits:[{execution:exit}]});
+ assert.equal(summary.modeledRealizedPnlUsd,null);
+});
