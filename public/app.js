@@ -793,7 +793,7 @@ function renderMarketSentiment(){
   view.mode==='STALE'?'PREVIOUS DATA · NOT LIVE':
   view.mode==='EMPTY'?'AWAITING COVERED FLOW':
   view.stale?'STALE · LAST OBSERVATION '+age(view.lastAt):
-  view.hasGaps?'LIVE SAMPLE · GAPS SHOWN':'LIVE OBSERVED SAMPLE';
+  view.hasGaps?'LIVE SAMPLE · OBSERVATION GAPS':'LIVE OBSERVED SAMPLE';
  if(context)context.textContent=contextText;
  const line=svg('line',{x1:0,y1:48,x2:440,y2:48,
   stroke:'#334258','stroke-dasharray':'4 5'});
@@ -821,7 +821,7 @@ function renderMarketSentiment(){
  plot.replaceChildren(...elements);
  plot.setAttribute('aria-label',points.length?
   'Research sentiment timeline, '+contextText+'. '+points.length+
-  ' observed points'+(view.hasGaps?', with disconnected intervals':''):
+  ' observed points'+(view.hasGaps?', with unobserved intervals':''):
   'No observed sentiment score yet');
  const reasons=Array.isArray(m.reasons)?m.reasons:[];
  const source=state.mode==='DEMO'?'Synthetic demo, not live Pump.fun data.':
