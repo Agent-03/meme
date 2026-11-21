@@ -155,3 +155,110 @@ test('unconfirmed provider messages cannot add sentiment transition confirmation
  engine.calculate(observations,BASE+9400);
  assert.equal(engine.status().candidateConfirmations,2);
 });
+
+test('MIXED synthetic market classifies TRANSITION only after repeated qualified observations',()=>{
+ const {observations,engine}=fixture();
+ for(let i=0;i<4;i++){
+  for(let j=0;j<4;j++){
+   const side=i<2?(j===3?'sell':'buy'):(j===0?'buy':'sell');
+   const sol=(i<2?(side==='buy'?.6:.4):(side==='sell'?.6:.4));
+   trade(observations,MINTS[i],BASE+1000+i*100+j*20,
+    side,sol,85+2*j,'mixed-wallet-'+i+'-'+j);
+  }
+ }
+ engine.calculate(observations,BASE+2200);
+ assert.equal(engine.status().classificationEligible,true);
+ assert.equal(engine.status().confidence,'MEDIUM');
+ assert.equal(engine.status().direction,'FLAT');
+ assert.equal(engine.status().candidateRegime,'TRANSITION');
+ assert.equal(engine.status().regime,'UNKNOWN');
+ assert.ok(engine.status().score>35&&engine.status().score<65,
+  'Balanced buying and selling cannot classify as definitively bullish or bearish');
+ // Time alone is not proof: two newer covered observations and 10s dwell.
+ engine.calculate(observations,BASE+8000);
+ assert.equal(engine.status().candidateConfirmations,1);
+ trade(observations,MINTS[0],BASE+8001,'buy',.2,95);
+ engine.calculate(observations,BASE+8200);
+ assert.equal(engine.status().candidateConfirmations,2);
+ trade(observations,MINTS[3],BASE+12001,'sell',.2,95);
+ const events=engine.calculate(observations,BASE+12300);
+ assert.equal(events.length,1);
+ assert.equal(events[0].from,'UNKNOWN');
+ assert.equal(events[0].to,'TRANSITION');
+ assert.equal(engine.status().regime,'TRANSITION');
+ assert.equal(engine.status().controlsTrading,false);
+ assert.equal(engine.status().entryGate,false);
+});
+test('low observed coverage remains UNKNOWN regardless of apparent buying strength',()=>{
+ const obs=new MarketObservationLedger();
+ const engine=new MarketSentimentEngine();
+ engine.startSession(BASE);
+ obs.feed({at:BASE,status:'HEALTHY'});
+ obs.launch({mint:MINTS[0],at:BASE});
+ obs.coverage({mint:MINTS[0],at:BASE+10,kind:'CONFIRMED'});
+ for(let j=0;j<25;j++)
+  trade(obs,MINTS[0],BASE+100+j*10,'buy',3,90+j*.01,'solo-wallet-'+j);
+ engine.calculate(obs,BASE+2000);
+ assert.equal(engine.status().regime,'UNKNOWN');
+ assert.equal(engine.status().classificationEligible,false);
+ assert.ok(engine.status().reasons.includes('TOO_FEW_TRACKED_TOKENS'));
+ assert.ok(engine.status().coverage.providerCompletenessVerified===false);
+ // Large unconfirmed sell/buy events cannot create stronger evidence.
+ obs.trade({mint:MINTS[1],at:BASE+2500,side:'buy',
+  sol:10000,capSol:200,solUsd:100,solUsdAt:BASE+2500,
+  wallet:'unverified',confirmed:false,feedHealthy:false});
+ engine.calculate(obs,BASE+2600);
+ assert.equal(engine.status().regime,'UNKNOWN');
+ assert.equal(engine.status().coverage.observedTokens3m,1);
+});
+test('future $10K and later $20K events cannot leak into earlier regime scores',()=>{
+ const {observations,engine}=fixture();
+ populate(observations);
+ engine.calculate(observations,BASE+2200);
+ const before=engine.status();
+ const f=BASE+100000;
+ // The base bullish fixture already crosses $10K. Use a NEW fifth
+ // token with crossings ONLY in the future, so this test fails if
+ // its future runner activity leaks into an earlier score.
+ observations.launch({mint:MINTS[4],at:f-100});
+ observations.coverage({mint:MINTS[4],at:f-50,kind:'CONFIRMED'});
+ trade(observations,MINTS[4],f,'buy',.5,90);
+ trade(observations,MINTS[4],f+100,'buy',.5,110);
+ trade(observations,MINTS[4],f+200,'buy',.5,210);
+ trade(observations,MINTS[4],f+300,'buy',.5,215);
+ assert.equal(observations.tokens.get(MINTS[4]).observedTenKCrossedAt,f+100);
+ assert.equal(observations.tokens.get(MINTS[4]).observedRunnerContinuedAt,f+200,
+  'Later distinct $20K trade is sufficient after the $10K trade at f+100');
+ engine.calculate(observations,BASE+2500);
+ const after=engine.status();
+ assert.equal(after.breakouts.observedTenKCrossers,
+  before.breakouts.observedTenKCrossers);
+ assert.equal(after.breakouts.observedTenKToTwentyKContinuations,
+  before.breakouts.observedTenKToTwentyKContinuations);
+ assert.equal(after.score,before.score);
+ assert.deepEqual(after.factors,before.factors);
+ assert.equal(after.coverage.coveredTrades3m,before.coverage.coveredTrades3m);
+});
+test('confidence inspects gaps in old but actively traded tokens, not just newly launched ones',()=>{
+ const obs=new MarketObservationLedger({retentionMs:900000});
+ const engine=new MarketSentimentEngine();
+ engine.startSession(BASE);
+ obs.feed({at:BASE-400000,status:'HEALTHY'});
+ const ids='ABCDEFGH'.split('').map(x=>x.repeat(38)+'pump');
+ for(let i=0;i<ids.length;i++){
+  const mint=ids[i];
+  obs.launch({mint,at:BASE-400000+i});
+  obs.coverage({mint,at:BASE-399000+i,kind:'CONFIRMED'});
+  obs.coverage({mint,at:BASE-220000+i,kind:'GAP',reason:'old_interruption'});
+  obs.coverage({mint,at:BASE-219000+i,kind:'CONFIRMED'});
+  for(let j=0;j<7;j++)
+   trade(obs,mint,BASE+1000+i*80+j*10,'buy',.5,88+j*.5,
+    'old-active-buyer-'+i+'-'+j);
+ }
+ engine.calculate(obs,BASE+2200);
+ assert.equal(engine.status().classificationEligible,true);
+ assert.equal(engine.status().coverage.knownGapLaunches3m,0);
+ assert.equal(engine.status().coverage.activeTokensWithRecordedGaps3m,8);
+ assert.equal(engine.status().confidence,'MEDIUM',
+  'HIGH confidence should not be granted when actively sampled tokens have known past gaps');
+});

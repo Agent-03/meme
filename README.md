@@ -92,6 +92,49 @@ Expected: `focus.firstAlert.strategyMode="SNIPER_FIFO"`,
 `focus.selectiveV21.profile="ORIGINAL_2_1_RESTORED"`.
 There is NO data reset or required account migration.
 
+## Phase B acceptance verification — the original market sentiment roadmap
+
+This follow-up verifies **Phase B = Sentiment Intelligence**, *not* a
+new Sniper strategy experiment. It is a read-only refinement of
+`market-sentiment.mjs` and its synthetic tests; First Alert Sniper,
+the original Selective 2.1, both $1K paper accounts and the compact
+dashboard are deliberately untouched.
+
+**Acceptance criteria and evidence:**
+
+- **Rolling 1m/3m/5m metrics:** compute only from Phase A's covered,
+  deduplicated, fresh-SOL/USD trades received at or before the
+  evaluation timestamp and after the current process session began.
+  Expose buy/sell SOL, number of covered trades, distinct wallets,
+  active tokens, net flow and 1m-vs-5m momentum.
+- **Score 0–100:** weighted buy pressure, breadth, observed $10K
+  crossings, later $20K continuation, within-segment observed
+  drawdowns, and acceleration. These are provisional, *not trained*
+  financial forecasts. The factors and their weights are exposed.
+- **Confidence and regime:** at least ten covered trades across at
+  least three tokens, three observed buyers, one SOL of volume,
+  recent covered observations, a healthy feed, and complete retained
+  journal/buffer evidence. Otherwise the regime is `UNKNOWN`,
+  **not BEARISH**. Confirm BULLISH, BEARISH or TRANSITION only
+  after three new qualifying observations across a ten-second dwell;
+  hysteresis resists threshold flicker.
+- **Synthetic validation:** tests explicitly classify sustained
+  buy-dominant conditions as BULLISH, sell-and-collapse conditions
+  as BEARISH, balanced conditions as TRANSITION, and thin or
+  unverified samples as UNKNOWN. Tests also reject future-dated
+  $10K/$20K crossing data, unconfirmed transactions, stale quotes,
+  and mistaken HIGH confidence when older actively monitored tokens
+  have known coverage gaps.
+- **Trading isolation:** sentiment `entryGate=false` and
+  `controlsTrading=false`; it has no input into sniper or Selective
+  2.1 entries, exits or balances. Phase C dashboard remains compact,
+  and Phases D (regime-tagged strategy comparison) and E (forward
+  replay validation) remain distinct future work.
+
+Provider completeness remains **unverified** even when confidence
+is HIGH *within the received sample*. No sentiment score is proof
+of an executable, profitable trade.
+
 ## Phase B — Research sentiment and compact command-center UI
 
 **Phase B is now a visible, compact monitor above the three main token
