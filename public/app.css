@@ -133,3 +133,117 @@
 @media(prefers-reduced-motion:reduce){
  .token-item,.entry-card-wrap,.animated-number{animation:none!important;transition:none!important;will-change:auto}
 }
+
+
+/* V3.3 Automated terminal: workspace-first density, not a marketing landing page. */
+body{background:#080910}
+.app-shell{max-width:1900px;padding:0 18px 22px}
+.topbar{height:53px;border-bottom:1px solid #27283a}
+.brand{font-size:14px;gap:9px}
+.brand small{font-size:8px;letter-spacing:1.15px;margin-top:0}
+.brand-icon{width:31px;height:31px;border-radius:9px;font-size:16px;box-shadow:0 0 15px #8069c622}
+.research-pill,.connection{padding:5px 9px;border-radius:7px;font-size:9px}
+.console-main{padding-top:12px}
+.ops-strip{
+ display:flex;align-items:stretch;justify-content:space-between;gap:16px;
+ min-height:68px;padding:10px 15px;margin-bottom:9px;
+ background:linear-gradient(105deg,#11131e,#0d1019);
+ border:1px solid #282d3e;border-radius:11px;
+}
+.ops-mode{display:flex;flex-direction:column;align-items:flex-start;gap:2px;justify-content:center;min-width:200px}
+.ops-eyebrow{font-size:9px;font-weight:850;color:#aa9de5;letter-spacing:1.35px}
+.ops-mode strong{font-size:13px;font-weight:750;line-height:1.4}
+.ops-mode small{color:#78849c;font-size:10px}
+.ops-live-dot{display:inline-block;width:6px;height:6px;border-radius:100%;background:#6dd7b5;box-shadow:0 0 10px #6dd7b5;margin-right:5px;animation:ops-activity 1.45s ease-in-out infinite}
+.ops-counters{display:flex;align-items:stretch;justify-content:flex-end;gap:0;min-width:0}
+.ops-counter{display:flex;flex-direction:column;justify-content:center;gap:2px;min-width:108px;padding:1px 16px;border-left:1px solid #292d40}
+.ops-counter span{font-size:8px;letter-spacing:1.13px;color:#818aa1;font-weight:850;white-space:nowrap}
+.ops-counter strong{font-size:21px;font-weight:800;line-height:1.15;font-variant-numeric:tabular-nums;letter-spacing:-.5px}
+.ops-counter.emphasized strong{color:#b7a3ff}
+.automation-strip{
+ display:grid;grid-template-columns:auto minmax(130px,1.25fr) minmax(200px,1fr);
+ gap:13px;align-items:center;
+ min-height:38px;padding:7px 13px;margin-bottom:9px;
+ border-radius:9px;border:1px solid #242a39;
+ background:linear-gradient(90deg,#10141c,#0a0e16);
+ overflow:hidden;
+}
+.automation-heading{white-space:nowrap;font-weight:850;font-size:9px;letter-spacing:1.2px;color:#9fa5c2}
+.automation-indicator{color:#5acbb4;display:inline-block;font-size:12px;margin-right:5px;animation:ops-activity 1.7s infinite}
+.automation-content{display:flex;align-items:center;gap:7px;min-width:0;color:#a0d9d3;font:500 10px/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;letter-spacing:-.1px}
+.automation-content #activityFeed{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.terminal-prompt{color:#aa92fa;font-weight:800;font-size:14px}
+.terminal-caret{height:13px;width:4px;flex:none;border-radius:1px;background:#9c8ff0;animation:terminal-cursor .65s steps(2,end) infinite}
+.automation-tech{display:flex;justify-content:flex-end;gap:13px;min-width:0;align-items:center;flex-wrap:wrap}
+.automation-tech span{font-size:9px;letter-spacing:.45px;color:#7f8b9e;white-space:nowrap}
+.automation-tech b{color:#d1d5e7;font-weight:850;font-variant-numeric:tabular-nums}
+.automation-tech #streamType{font-weight:850;color:#79dab5}
+.automation-tech #priceLabel{color:#c2b3ea}
+.terminal{border-radius:12px;box-shadow:0 16px 50px #0007}
+.terminal-top{padding:14px 18px;gap:15px;min-height:71px}
+.terminal-top h2{font-size:19px;letter-spacing:-.7px;margin:2px 0 0;white-space:nowrap}
+.terminal-top .eyebrow{font-size:8px;letter-spacing:1.3px}
+.pipeline-path{font-size:11px;color:#7f889d;font-weight:600;letter-spacing:0;margin-left:5px}
+.controls{gap:7px}
+.controls input{padding:7px 10px}
+.controls label{font-size:8px}
+.windows{padding:3px;border-radius:7px}
+.windows button{padding:6px 8px}
+.lane-nav{padding:9px 12px}
+.lane-nav button{padding:7px 11px;font-size:10px}
+.lane-header{padding:11px 15px;min-height:72px}
+.lane-header h3{font-size:15px}
+.lane-header p{font-size:9px}
+.lane-index{height:29px;width:29px;border-radius:8px}
+.lane-scroll{height:clamp(365px,calc(100vh - 324px),760px)}
+.lane-footer{padding:8px 13px;font-size:8px;min-height:34px}
+.inspector-header{padding:13px 18px}
+.inspector-header h3{font-size:16px}
+.detail-grid{padding:18px;gap:15px}
+.terminal-footer{padding:9px 15px;font-size:9px}
+footer{padding:13px 2px;opacity:.65}
+@keyframes ops-activity{0%,100%{opacity:1}50%{opacity:.45}}
+@keyframes terminal-cursor{0%,49%{opacity:1}50%,100%{opacity:0}}
+@media(max-width:1450px){
+ .automation-strip{grid-template-columns:auto minmax(160px,1fr)}
+ .automation-tech{grid-column:1/-1;justify-content:flex-start;padding-top:3px;border-top:1px solid #232938}
+ .ops-counter{min-width:94px;padding:1px 12px}
+}
+@media(max-width:980px){
+ .ops-strip{gap:8px;flex-wrap:wrap}
+ .ops-mode{width:100%}
+ .ops-counters{width:100%;justify-content:space-between;border-top:1px solid #25293a;padding-top:8px}
+ .ops-counter{flex:1;min-width:0;padding:2px 10px}
+ .ops-counter:first-child{border-left:0;padding-left:0}
+ .terminal-top h2{white-space:normal}
+ .pipeline-path{display:block;font-size:10px;margin:2px 0 0}
+ .terminal-top{flex-wrap:wrap}
+ .controls{justify-content:flex-start;max-width:none}
+ .lane-scroll{height:min(64vh,620px)}
+}
+@media(max-width:560px){
+ .app-shell{padding:0 9px 12px}
+ .topbar{height:49px}
+ .brand{font-size:12px}
+ .brand small{font-size:6.7px;letter-spacing:.75px}
+ .brand-icon{width:29px;height:29px}
+ .ops-strip{padding:9px}
+ .ops-counter{padding:2px 7px}
+ .ops-counter span{font-size:7px;letter-spacing:.3px}
+ .ops-counter strong{font-size:17px}
+ .ops-mode strong{font-size:12px}
+ .automation-strip{padding:8px 9px;gap:7px}
+ .automation-heading{font-size:8px}
+ .automation-content{font-size:9px}
+ .automation-tech{gap:8px}
+ .automation-tech span{font-size:8px}
+ .terminal-top{padding:12px}
+ .terminal-top h2{font-size:17px}
+ .lane-nav{padding:6px}
+ .lane-nav button{padding:8px 3px}
+ .lane-scroll{height:min(62vh,540px)}
+ .detail-grid{padding:11px}
+}
+@media(prefers-reduced-motion:reduce){
+ .ops-live-dot,.automation-indicator,.terminal-caret{animation:none!important}
+}
