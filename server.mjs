@@ -528,6 +528,7 @@ function normalizeMetadataToken(x){
   firstSignal:pinnedEntries.get(x.mint)?.firstSignal||null,
   startedTrackingAt:null,firstConfirmedAt:null,lastConfirmedAt:null,confirmationTimeouts:0,
   checkpointDone:[],intelligence:null,paperStatus:paperPositions.get(x.mint)?.status||null,
+  shadowStatus:shadowPositions.get(x.mint)?.status||null,
   firstAlertStatus:firstAlertPositions.get(x.mint)?.status||null,
   runnerHoldStatus:runnerHoldPositions.get(x.mint)?.status||null,
   firstRunnerStatus:firstRunnerPositions.get(x.mint)?.status||null,
@@ -575,7 +576,8 @@ function saveSnapshot(){
  try{
   mkdirSync('.data',{recursive:true});
   const all=[...items.values()];
-  const essential=all.filter(t=>isPinned(t)||['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+  const essential=all.filter(t=>isPinned(t)||t.shadowStatus==='OPEN'||
+  ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
    ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||t.runnerHoldStatus==='OPEN'||
    ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus));
   const essentialMints=new Set(essential.map(t=>t.mint));
@@ -649,6 +651,7 @@ function restoreSnapshot(){
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    t.paperStatus=paperPositions.get(t.mint)?.status||null;
+   t.shadowStatus=shadowPositions.get(t.mint)?.status||null;
    t.firstAlertStatus=firstAlertPositions.get(t.mint)?.status||null;
    t.runnerHoldStatus=runnerHoldPositions.get(t.mint)?.status||null;
    t.firstRunnerStatus=firstRunnerPositions.get(t.mint)?.status||null;
@@ -790,6 +793,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
    enabled:shadowEnabled,openedOnThisTick:events.some(e=>e.action==='OPEN')
   });
  if(shadow.changed){
+  t.shadowStatus=shadow.position?.status||null;
   if(shadow.events.length)saveShadowPositions();
   else queueShadowSave();
  }
@@ -1305,6 +1309,7 @@ if(!demo){
   }
   // Snapshot could exist without a persisted pin or with stale token statuses.
   t.paperStatus=paperPositions.get(mint)?.status??null;
+  t.shadowStatus=shadowPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
   t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.firstRunnerStatus=firstRunnerPositions.get(mint)?.status??null;
@@ -1424,6 +1429,7 @@ function state(){
     since:t.intelligence.since,firstRunnerAt:t.intelligence.firstRunnerAt,
     firstExitWarningAt:t.intelligence.firstExitWarningAt,
     metrics:t.intelligence.metrics}:null,
+   shadowStatus:t.shadowStatus,
    paper:(()=>{
     const p=paperPositions.get(t.mint);
     const summary=paperSummary(p,t.capSol!==null&&solUsd!==null?
