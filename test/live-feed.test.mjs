@@ -54,7 +54,14 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.ok(['RETURNED_TO_ENTRY','BELOW_ENTRY'].includes(token.paper.lastExitReason));
   assert.ok(token.paper.exits[0].observedFdvUsd<=token.paper.entryFdvUsd);
   assert.ok(state.tradeQuality.duplicatesSkipped>=1);
-  // The delayed retransmission did not inflate unique trade count or volume.
+  // A stop may trigger before the provider finishes sending its subsequent
+  // observations. Wait for the full mock feed before asserting lifetime totals.
+  for(let i=0;i<25&&token.market.totals.count<13;i++){
+   await new Promise(r=>setTimeout(r,90));
+   state=await(await fetch(url+'/api/state')).json();
+   token=state.tokens.find(x=>x.mint===MINT);
+  }
+  // The retransmission did not inflate unique trade count or volume.
   assert.equal(token.market.totals.count,13);
   assert.equal(token.market.totals.buys,13);
   assert.ok(token.firstSignal);
