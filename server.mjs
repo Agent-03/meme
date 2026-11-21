@@ -397,7 +397,59 @@ function updateSignal(t,now=Date.now()){
  }
  return next.changed;
 }
-function assess(t,now=Date.now()){
+function updatePaper(t,now=Date.now(),isNewTrade=false){
+ if(!paperRules.enabled)return false;
+ const prior=paperPositions.get(t.mint)||null;
+ if(!prior&&!isNewTrade)return false;
+ if(!prior&&paperStats().active>=maxPaperPositions)return false;
+ const lastTrade=t.totals?.lastObservedAt??null;
+ const quotedFdv=Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
+  t.capSol*solUsd:null;
+ const current={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,fdvUsd:quotedFdv,
+  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  stage:t.stage,launchAt:t.launched,quoteAt:solUsdTime,
+  lastTradeAt:lastTrade,intelligence:t.intelligence
+ };
+ const {position,events}=stepPaper(prior,current,paperRules);
+ if(!position)return false;
+ if(events.length){
+  paperPositions.set(t.mint,position);
+  for(const event of events)record(event);
+  // The first actual simulated fill promotes a verified early runner into the
+  // durable Entries watchlist. The paper trade can close; the Entry remains pinned.
+  if(events.some(event=>event.action==='OPEN')&&!isPinned(t)&&!t.entryDismissed){
+   const oldStage=t.stage;
+   t.entryPinnedAt=now;
+   t.firstSignal={at:now,setupType:'FAST_PAPER_ENTRY',
+    capUsd:position.entryFdvUsd,capSol:t.capSol,
+    firstRunnerAt:t.intelligence?.firstRunnerAt??position.signalAt,
+    signalAt:position.signalAt,
+    buySol15s:t.decision?.flow?.['15s']?.buySol??null,
+    buyers15s:t.decision?.flow?.['15s']?.buyers??null,
+    flowStrength:t.decision?.strength??null,
+    firstConfirmedAt:t.firstConfirmedAt,
+    launchObservationDelayMs:t.firstConfirmedAt===null?null:
+     Math.max(0,t.firstConfirmedAt-t.launched)};
+   t.stage='ENTRY_WATCH';
+   t.decisionReason='Paper-qualified fast momentum: pinned until manually dismissed';
+   pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol,
+    firstSignal:t.firstSignal});
+   record({type:'entry_signal',mint:t.mint,at:now,signal:{...t.firstSignal},
+    source:'paper_fast_qualified',researchOnly:true});
+   if(oldStage!=='ENTRY_WATCH')
+    record({type:'stage_transition',mint:t.mint,at:now,from:oldStage,
+     to:'ENTRY_WATCH',reason:t.decisionReason});
+   saveEntries();
+   updateSignal(t,now);
+  }
+  savePaperPositions();
+  emit();
+  return true;
+ }
+ return false;
+}
+function assess(t,now=Date.now(),isNewTrade=false){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
   t.entryPinnedAt=now;
@@ -435,7 +487,8 @@ function assess(t,now=Date.now()){
   saveRejections();
  }
  updateSignal(t,now);
- return oldStage!==t.stage;
+ const paperChange=updatePaper(t,now,isNewTrade);
+ return oldStage!==t.stage||paperChange;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -611,7 +664,8 @@ function handleMessage(raw){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
     }
-    const changed=assess(t,now);
+    t.paperSeq=(t.paperSeq??0)+1;
+    const changed=assess(t,now,true);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
@@ -691,7 +745,7 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;assess(t,now);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true);
   }
   emit();
  },270).unref?.();
@@ -837,6 +891,7 @@ createServer(async(req,res)=>{
     from:previous,to:'EXPIRED',reason:t.decisionReason});
    t.decision=null;t.tracking=false;
    updateSignal(t,Date.now());
+   updatePaper(t,Date.now(),false);
   }
   if(active.has(mint)){
    record({type:'subscription_closed',mint,at:Date.now(),
