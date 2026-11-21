@@ -159,9 +159,32 @@ function exitPosition(p,x,r,fraction,reason){
    p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
    p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
    p.postExitObservedTrades=0;p.postExitMonitorStatus='WATCHING';
+   p.postExitTrackingCoverage='OBSERVED_ONLY';
    p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
  }
  return makeEvent('EXIT',p,x.now,{exit});
+}
+// Normalize old closed records using only facts that were already stored.
+// Exit valuation is a known starting baseline, NOT a reconstructed historic low.
+export function migrateLegacyPaperPosition(position){
+ if(!position||position.status!=='CLOSED')return position;
+ const p={...position};
+ const exit=p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null;
+ const exitAt=p.lastExitAt??p.exits?.at(-1)?.at??p.closedAt??null;
+ const incomplete=p.postExitTroughObservedFdvUsd==null||
+  p.postExitMonitorStatus==null||p.postExitObservedTrades==null;
+ p.postExitPeakObservedFdvUsd??=exit;
+ p.postExitPeakAt??=p.postExitPeakObservedFdvUsd===exit?exitAt:null;
+ p.postExitTroughObservedFdvUsd??=exit;
+ p.postExitTroughAt??=exitAt;
+ p.postExitLastObservedFdvUsd??=exit;
+ p.postExitLastAt??=exitAt;
+ p.postExitObservedTrades??=0;
+ p.postExitMonitorStatus??='WATCHING';
+ p.postExitRecoverySamples??=0;
+ p.postExitLastRecoverySampleAt??=null;
+ p.postExitTrackingCoverage??=incomplete?'LEGACY_PARTIAL':'OBSERVED_ONLY';
+ return p;
 }
 export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
  if(!p)return null;
@@ -188,6 +211,7 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   postExitPeakObservedFdvUsd:p.postExitPeakObservedFdvUsd??null,
   postExitPeakAt:p.postExitPeakAt??null,
    postExitTroughObservedFdvUsd:p.postExitTroughObservedFdvUsd??null,
+   postExitTrackingCoverage:p.postExitTrackingCoverage??null,
    postExitLastObservedFdvUsd:p.postExitLastObservedFdvUsd??null,
    postExitObservedTrades:p.postExitObservedTrades??0,
    postExitMonitorStatus:p.postExitMonitorStatus??null,
