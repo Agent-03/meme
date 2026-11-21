@@ -2,6 +2,64 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Selective 2.1 update — high-volume continuation around $10K FDV
+
+The original **12% chase limit is unchanged** for normal DIRECT_CONFIRMATION
+entries. A new, separately gated `STRONG_CONTINUATION` entry mode can
+paper-buy a rapidly growing token near $10K FDV, even when it has risen
+far beyond the initial alert, *without waiting for a pullback*.
+
+The continuation exception requires **all** of the following from
+*received* trade observations (not a retroactive candle or quoted fill):
+
+- An existing valid First Alert signal with confirmed, fresh trade coverage
+  and a usable SOL/USD quote, within 25 seconds of that original alert.
+- **$8,000–$11,000 observed FDV**, no entry once price exceeds $11,000.
+- In the latest 3 seconds, **≥1.50 SOL buy volume**, **≥+0.80 SOL net
+  flow**, **≥4 buy transactions**, and **≥3 distinct observed buyer wallets**.
+- Observed 3s selling volume ≤35% of buying, largest observed 5s buyer
+  wallet share ≤80%, price-history evidence, and adjusted quality ≥65/100.
+- **Two distinct eligible BUY observations**, at least 120 ms apart;
+  an intervening sell or weakening data resets confirmation.
+- A valid $50 allocation from the same dedicated $1,000 Selective 2.1
+  virtual account. No additional entry if the mint is already opened.
+
+For this strict continuation lane only, the *quality score* excludes its
+automatic large-spike penalty **but does not ignore the spike or relax
+the stronger flow gates**. Both raw and adjusted scores are saved.
+An observed $10K candidate without full confirmation is a watched or
+screened-out candidate, not a simulated purchase. Trades at $12K–$20K
+are never backfilled at $10K. All existing exit rules and First Alert/
+Selective 2.0 baselines remain unchanged.
+
+The dashboard, read-only `/api/trades?strategy=selectiveV21`, and CSV
+now display the entry mode, rule-set version, buy-flow evidence, and
+continuation screen reasons. Pending positions created under earlier
+snapshots retain their original rules, while new signals use the
+continuation snapshot.
+
+Add to your **local `.env`** and restart:
+
+```ini
+SELECTIVE_V21_CONTINUATION_ENABLED=1
+SELECTIVE_V21_CONTINUATION_MIN_FDV_USD=8000
+SELECTIVE_V21_CONTINUATION_MAX_FDV_USD=11000
+SELECTIVE_V21_CONTINUATION_WINDOW_MS=25000
+SELECTIVE_V21_CONTINUATION_MIN_BUY_SOL_3S=1.50
+SELECTIVE_V21_CONTINUATION_MIN_NET_BUY_SOL_3S=0.80
+SELECTIVE_V21_CONTINUATION_MIN_BUYS_3S=4
+SELECTIVE_V21_CONTINUATION_MIN_BUYERS_3S=3
+SELECTIVE_V21_CONTINUATION_MAX_SELL_BUY_RATIO=0.35
+SELECTIVE_V21_CONTINUATION_MAX_WALLET_SHARE=0.80
+SELECTIVE_V21_CONTINUATION_MIN_QUALITY=65
+SELECTIVE_V21_CONTINUATION_CONFIRM_SPACING_MS=120
+```
+
+These conservative initial continuation thresholds are research
+hypotheses, **not validated profitability or executable liquidity**.
+Compare runner-capture %, realized proxy P&L, largest losses, uncertain
+coverage, and missed winners on future fresh events.
+
 ## Selective First Alert 2.1 — funded paper experiment
 
 The dashboard compares the same new First Alert candidates in three completely

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stepSelectiveV21,scoreV21Runner,entryFailuresV21,
+import {stepSelectiveV21,scoreV21Runner,entryFailuresV21,assessV21Continuation,
  DEFAULT_SELECTIVE_V21_RULES as R} from '../selective-first-alert-v21.mjs';
 import {v21PaperAccount} from '../selective-v21-account.mjs';
 const mint='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
@@ -40,7 +40,10 @@ test('SELL resets confirmation; stale coverage never enters',()=>{
 });
 test('late vertical rally only enters after actual observed pullback and reclaim',()=>{
  let p=alert();
- p=stepSelectiveV21(p,tick(2,{fdvUsd:9000}),R).position;
+ // This spike lacks the EXTRA continuation buy volume, so the original
+ // second-chance recovery path remains a separate test.
+ p=stepSelectiveV21(p,tick(2,{fdvUsd:9000,metrics:{...metrics,
+  buySol3s:1.0,netSol3s:.6,buys3s:3}}),R).position;
  assert.equal(p.status,'WATCHING');assert.equal(p.sawRiskSignal,true);
  p=stepSelectiveV21(p,tick(3,{tradeSide:'sell',fdvUsd:8000}),R).position;
  assert.equal(p.confirmedPullback,true);
@@ -125,4 +128,96 @@ test('2.1 account survives repeat calculations without double-spending',()=>{
  const a=v21PaperAccount(positions),b=v21PaperAccount(positions);
  assert.deepEqual(a,b);
  assert.equal(a.cashUsd,950);assert.equal(a.open,1);
+});
+
+const fastMetrics={...metrics,
+ buySol3s:1.8,netSol3s:1.55,sellSol3s:.25,
+ buys3s:5,sells3s:1,uniqueBuyers3s:4,buyWalletConcentration5s:.48};
+const fastTick=(seq,fdv,options={})=>tick(seq,{
+ fdvUsd:fdv,now:100000+seq*160,metrics:fastMetrics,
+ spikePct3s:1.15,quoteAt:100000,...options
+});
+test('high-volume continuation can enter at ~$10K despite 12% direct chase cap',()=>{
+ let p=alert();
+ p=stepSelectiveV21(p,fastTick(2,9500),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ assert.equal(p.confirmMode,'STRONG_CONTINUATION');
+ p=stepSelectiveV21(p,fastTick(3,10100),R).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.mode,'STRONG_CONTINUATION');
+ assert.equal(p.entryFdvUsd,10100);
+ assert.equal(p.entrySequence,3);
+ assert.equal(p.stakeUsd,50);
+ assert.equal(p.rulesetVersion,'2.1-continuation-v1');
+ assert.ok(p.entryContinuationEvidence.adjustedScore>=65);
+ assert.ok(p.entryContinuationEvidence.rawScore<p.entryContinuationEvidence.adjustedScore);
+ assert.equal(p.entryContinuationEvidence.evidence.fdvUsd,10100);
+ const account=v21PaperAccount(new Map([[mint,p]]));
+ assert.equal(account.availableCashUsd,950);
+});
+test('fast continuation is strictly disallowed once price exceeds $11K',()=>{
+ let p=alert();
+ p=stepSelectiveV21(p,fastTick(2,10500),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,fastTick(3,11500),R).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.entryFdvUsd,null);
+ assert.ok(assessV21Continuation(fastTick(4,20000)).failureReasons
+  .includes('CONTINUATION_OUTSIDE_FDV_BAND'));
+});
+test('weak volume or negative SOL flow cannot bypass the chase cap',()=>{
+ for(const m of [
+  {...fastMetrics,buySol3s:1.1},
+  {...fastMetrics,netSol3s:-.2},
+  {...fastMetrics,sellSol3s:1.2,netSol3s:.6},
+  {...fastMetrics,uniqueBuyers3s:1},
+  {...fastMetrics,buyWalletConcentration5s:.95},
+  {...fastMetrics,volumeComplete3s:false}
+ ]){
+  const x=fastTick(2,9900,{metrics:m});
+  assert.equal(assessV21Continuation(x).eligible,false);
+  const result=stepSelectiveV21(alert(),x,R).position;
+  assert.notEqual(result.status,'OPEN');
+  assert.notEqual(result.status,'PENDING_ENTRY');
+ }
+});
+test('continuation never buys the alert tick, a sell or duplicated confirmation',()=>{
+ let p=alert();
+ assert.equal(p.entryFdvUsd,null);
+ p=stepSelectiveV21(p,fastTick(2,9850),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,fastTick(2,10000),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,fastTick(3,10020,{tradeSide:'sell'}),R).position;
+ assert.equal(p.status,'WATCHING');
+ p=stepSelectiveV21(p,fastTick(4,10040),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,fastTick(5,10080,{feedHealthy:false}),R).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.entryFdvUsd,null);
+});
+test('12% chase cap remains for ordinary volume/direct entry, not globally expanded',()=>{
+ assert.equal(R.maxChasePct,.12);
+ let p=alert();
+ p=stepSelectiveV21(p,tick(2,{fdvUsd:7100}),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,tick(3,{fdvUsd:7350}),R).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.entryFdvUsd,null);
+});
+test('continuation entry is cancelled when there is insufficient $50 available',()=>{
+ let p=alert();
+ p=stepSelectiveV21(p,fastTick(2,9500),R).position;
+ p=stepSelectiveV21(p,fastTick(3,10000),R,{canFund:false}).position;
+ assert.equal(p.status,'CANCELLED');
+ assert.equal(p.reason,'INSUFFICIENT_PAPER_ACCOUNT_CASH');
+ assert.equal(p.entryFdvUsd,null);
+});
+test('continuation needs two separate buys at least 120ms apart',()=>{
+ let p=alert();
+ p=stepSelectiveV21(p,fastTick(2,9800),R).position;
+ p=stepSelectiveV21(p,fastTick(3,10000,{now:100330}),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,fastTick(4,10100,{now:100510}),R).position;
+ assert.equal(p.status,'OPEN');
 });

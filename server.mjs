@@ -198,6 +198,18 @@ const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  minimumQualityScore:Number(process.env.SELECTIVE_V21_MIN_QUALITY_SCORE??60),
  directWindowMs:Number(process.env.SELECTIVE_V21_DIRECT_WINDOW_MS??5000),
  recoveryWindowMs:Number(process.env.SELECTIVE_V21_RECOVERY_WINDOW_MS??25000),
+ continuationEnabled:process.env.SELECTIVE_V21_CONTINUATION_ENABLED!=='0',
+ continuationMinFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_FDV_USD??8000),
+ continuationMaxFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MAX_FDV_USD??11000),
+ continuationWindowMs:Number(process.env.SELECTIVE_V21_CONTINUATION_WINDOW_MS??25000),
+ continuationMinBuySol3s:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_BUY_SOL_3S??1.5),
+ continuationMinNetBuySol3s:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_NET_BUY_SOL_3S??0.8),
+ continuationMinBuys3s:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_BUYS_3S??4),
+ continuationMinBuyers3s:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_BUYERS_3S??3),
+ continuationMaxSellBuyRatio:Number(process.env.SELECTIVE_V21_CONTINUATION_MAX_SELL_BUY_RATIO??.35),
+ continuationMaxWalletShare:Number(process.env.SELECTIVE_V21_CONTINUATION_MAX_WALLET_SHARE??.80),
+ continuationMinAdjustedQuality:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_QUALITY??65),
+ continuationConfirmSpacingMs:Number(process.env.SELECTIVE_V21_CONTINUATION_CONFIRM_SPACING_MS??120),
  hardStopPct:Number(process.env.SELECTIVE_V21_HARD_STOP_PCT??.05),
  firstProfitPct:Number(process.env.SELECTIVE_V21_FIRST_PROFIT_PCT??.20),
  firstProfitFraction:Number(process.env.SELECTIVE_V21_FIRST_PROFIT_FRACTION??.50),
@@ -206,12 +218,31 @@ const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  exitSlippageBps:firstAlertRules.exitSlippageBps,
  feeBpsPerSide:firstAlertRules.feeBpsPerSide
 };
-if(!Object.entries(v21Rules).every(([k,v])=>k==='enabled'||Number.isFinite(v))||
+if(!Object.entries(v21Rules).every(([k,v])=>['enabled','continuationEnabled'].includes(k)||Number.isFinite(v))||
  v21Rules.minimumQualityScore<0||v21Rules.minimumQualityScore>100||
  v21Rules.directWindowMs<1000||v21Rules.recoveryWindowMs<v21Rules.directWindowMs||
  v21Rules.recoveryWindowMs>300000||v21Rules.minBuySol3s<=0||
  v21Rules.firstProfitFraction<=0||v21Rules.firstProfitFraction>=1||
- v21Rules.hardStopPct<=0||v21Rules.hardStopPct>=1)
+ v21Rules.hardStopPct<=0||v21Rules.hardStopPct>=1||
+ v21Rules.continuationMinFdvUsd<1000||
+ v21Rules.continuationMaxFdvUsd<=v21Rules.continuationMinFdvUsd||
+ v21Rules.continuationMaxFdvUsd>25000||
+ v21Rules.continuationWindowMs<1000||
+ v21Rules.continuationWindowMs>v21Rules.recoveryWindowMs||
+ v21Rules.continuationMinBuySol3s<=v21Rules.minBuySol3s||
+ v21Rules.continuationMinNetBuySol3s<=v21Rules.minNetBuySol3s||
+ !Number.isSafeInteger(v21Rules.continuationMinBuys3s)||
+ v21Rules.continuationMinBuys3s<2||
+ !Number.isSafeInteger(v21Rules.continuationMinBuyers3s)||
+ v21Rules.continuationMinBuyers3s<2||
+ v21Rules.continuationMaxSellBuyRatio<=0||
+ v21Rules.continuationMaxSellBuyRatio>1||
+ v21Rules.continuationMaxWalletShare<=0||
+ v21Rules.continuationMaxWalletShare>1||
+ v21Rules.continuationMinAdjustedQuality<0||
+ v21Rules.continuationMinAdjustedQuality>100||
+ v21Rules.continuationConfirmSpacingMs<1||
+ v21Rules.continuationConfirmSpacingMs>=v21Rules.minimumConfirmSpacingMs)
  throw Error('Invalid SELECTIVE_V21 strategy settings');
 const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
  enabled:!focusEnabled&&process.env.FIRST_RUNNER_ENABLED!=='0',
@@ -1893,7 +1924,15 @@ function state(){
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
-    minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs},
+    minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
+    continuation:{enabled:v21Rules.continuationEnabled,
+     entryRangeUsd:[v21Rules.continuationMinFdvUsd,v21Rules.continuationMaxFdvUsd],
+     minBuySol3s:v21Rules.continuationMinBuySol3s,
+     minNetSol3s:v21Rules.continuationMinNetBuySol3s,
+     minBuys3s:v21Rules.continuationMinBuys3s,
+     minBuyers3s:v21Rules.continuationMinBuyers3s,
+     maxSellBuyRatio:v21Rules.continuationMaxSellBuyRatio,
+     confirmSpacingMs:v21Rules.continuationConfirmSpacingMs}},
    activeStrategies:[
     ...(firstAlertRules.enabled?['firstAlert']:[]),
     ...(selectiveRules.enabled?['selectiveFirstAlert']:[]),
