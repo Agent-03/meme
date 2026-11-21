@@ -787,7 +787,38 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  }
  return changed||events.length>0;
 }
-function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
+function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
+ if(!runnerHoldRules.enabled)return false;
+ const firstAlert=firstAlertPositions.get(t.mint)||null;
+ const prior=runnerHoldPositions.get(t.mint)||null;
+ if(!prior&&!(isNewTrade&&firstAlert?.status==='OPEN'&&
+  firstAlert.entrySequence===(t.paperSeq??0)&&firstAlert.openedAt===now))return false;
+ const cap=isNewTrade?tradeCapSol:t.capSol;
+ const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
+ const current={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
+  tradeSol:isNewTrade?tradeSol:null,
+  metrics:t.intelligence?.metrics??null,
+  tracking:!!t.tracking,entryDismissed:!!t.entryDismissed,
+  quoteAt:solUsdTime,executionEvidence:isNewTrade?executionEvidence:null
+ };
+ const {position,events,changed}=advanceRunnerHoldLedger(
+  runnerHoldPositions,firstAlert,current,prior?.ruleSnapshot||runnerHoldRules,{
+   openedFirstAlertOnThisTick:!prior&&isNewTrade&&firstAlert?.status==='OPEN'&&
+    firstAlert.entrySequence===current.seq&&firstAlert.openedAt===now
+  });
+ if(!position)return false;
+ if(changed){
+  t.runnerHoldStatus=position.status;
+  if(!events.length)queueRunnerHoldSave();
+ }
+ if(events.length){
+  for(const e of events)record(e);
+  saveRunnerHoldPositions();emit();
+ }
+ return changed||events.length>0;
+}
+function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null,tradeSol=null){
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
  if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
@@ -830,7 +861,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
   Number.isFinite(t.firstSignal.at);
  const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
- return oldStage!==t.stage||paperChange||firstAlertChange;
+ const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
+ return oldStage!==t.stage||paperChange||firstAlertChange||runnerHoldChange;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -1045,7 +1077,7 @@ function handleMessage(raw){
     }
     t.paperSeq=(t.paperSeq??0)+1;
     const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
-    const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence);
+    const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
    emit();
@@ -1197,7 +1229,7 @@ else{
    record({type:'trade',at:now,mint:t.mint,side, wallet:x.wallet,
     sol:x.sol,tokenAmount:null,capSol:x.capSol,solUsd,
     signature:null,slot:null,txIndex:null,ixIndex:null,source:'SYNTHETIC_DEMO'});
-   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol);
+   appendTrade(t.trades,x,now);recordLedger(t.totals,x);t.capSol=x.capSol;t.capObserved=now;t.peakCapSol=Math.max(t.peakCapSol||0,x.capSol);t.tracking=true;if(t.startedTrackingAt===null)t.startedTrackingAt=now;t.paperSeq++;assess(t,now,true,side,x.capSol,null,x.sol);
   }
   emit();
  },270).unref?.();
