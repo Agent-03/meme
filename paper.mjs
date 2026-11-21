@@ -11,6 +11,9 @@ export const DEFAULT_PAPER_RULES=Object.freeze({
  exitSellDominanceFactor:1.35,exitRiskMinDrawdownPct:0.03,
  postTakeProfitTrailPct:0.12,postTpFadeMinDrawdownPct:0.05,
  postExitPeakStepPct:0.08,
+ exitRequiresNextTrade:true,exitExecutionDelayMs:0,postExitMonitorEnabled:true,
+ postExitRecoveryMinMs:3000,postExitRecoverySpacingMs:3000,postExitMinRecoveryPct:.10,
+ postExitMinBuySol3s:.6,postExitMinBuyers3s:3,postExitMaxWalletConcentration:.65,postExitMinSamples:2,
  minBuyers3s:3,minBuySol3s:0.6,minBuySol5s:1,
  fastVolumeEnabled:true,fastConfirmMs:650,fastMinQualifiedSamples:2,
  fastMinSampleSpacingMs:180,fastMinBuySol5s:3.0,
@@ -141,12 +144,16 @@ function exitPosition(p,x,r,fraction,reason){
  p.realizedProxyPnlUsd=rounded(p.realizedProxyPnlUsd+gain);
  p.remainingFraction=rounded(Math.max(0,p.remainingFraction-f));
  p.lastObservedFdvUsd=x.fdvUsd;
- p.lastExitReason=reason;p.lastExitObservedFdvUsd=x.fdvUsd;p.lastExitAt=x.now;
+ p.lastExitReason=reason;p.lastExitObservedFdvUsd=x.fdvUsd;p.lastExitAt=x.now;p.pendingExit=null;
  p.reason='Paper '+(p.remainingFraction<=1e-6?'closed':'partially sold')+
   ': '+reason.replaceAll('_',' ').toLowerCase()+' at observed '+Math.round(x.fdvUsd)+' USD FDV';
  if(p.remainingFraction<=1e-6){
   p.remainingFraction=0;p.status='CLOSED';p.closedAt=x.now;
   p.postExitPeakObservedFdvUsd=x.fdvUsd;p.postExitPeakAt=x.now;
+   p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
+   p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
+   p.postExitObservedTrades=0;p.postExitMonitorStatus='WATCHING';
+   p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
  }
  return makeEvent('EXIT',p,x.now,{exit});
 }
@@ -174,6 +181,12 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   routeConfirmationMs:p.route==='FAST_VOLUME'?r.fastConfirmMs:r.minSignalConfirmMs,
   postExitPeakObservedFdvUsd:p.postExitPeakObservedFdvUsd??null,
   postExitPeakAt:p.postExitPeakAt??null,
+   postExitTroughObservedFdvUsd:p.postExitTroughObservedFdvUsd??null,
+   postExitLastObservedFdvUsd:p.postExitLastObservedFdvUsd??null,
+   postExitObservedTrades:p.postExitObservedTrades??0,
+   postExitMonitorStatus:p.postExitMonitorStatus??null,
+   postExitRecoveryAt:p.postExitRecoveryAt??null,
+   pendingExit:p.pendingExit??null,
   targets:[r.firstTargetUsd,r.finalTargetUsd],
   methodology:'FDV-ratio proxy after configured fee/slippage assumptions. No token execution, liquidity, spread, route, or guaranteed exit fill.',
   realOrders:false};
@@ -258,7 +271,56 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   }
   return {position:p,events};
  }
- if(p.status!=='OPEN')return {position:p,events};
+ if(p.status==='CLOSED'){
+   // Research-only monitoring: never create a new position from a closed ledger.
+   if(!r.postExitMonitorEnabled||!isTick||x.seq<=(p.lastExitSequence??p.entrySequence??0)||
+    x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
+    x.now-x.quoteAt>r.quoteMaxAgeMs||x.now<=(p.closedAt??0))return {position:p,events};
+   p.lastObservedFdvUsd=x.fdvUsd;
+   p.postExitLastObservedFdvUsd=x.fdvUsd;p.postExitLastAt=x.now;
+   p.postExitObservedTrades=(p.postExitObservedTrades??0)+1;
+   const peak=p.postExitPeakObservedFdvUsd??p.lastExitObservedFdvUsd??x.fdvUsd;
+   const trough=p.postExitTroughObservedFdvUsd??p.lastExitObservedFdvUsd??x.fdvUsd;
+   if(x.fdvUsd>peak){
+    p.postExitPeakObservedFdvUsd=x.fdvUsd;p.postExitPeakAt=x.now;
+    if(x.fdvUsd>=peak*(1+(r.postExitPeakStepPct??.08)))
+     events.push(makeEvent('POST_EXIT_PEAK',p,x.now,{
+      observedFdvUsd:x.fdvUsd,previousPeakObservedFdvUsd:peak,observedSequence:x.seq}));
+   }
+   if(x.fdvUsd<trough){
+    p.postExitTroughObservedFdvUsd=x.fdvUsd;p.postExitTroughAt=x.now;
+   }
+   // Guard against a one-timestamp bundle being mistaken for independent demand.
+   const m=x.intelligence?.metrics||{};
+   const recovery=x.now-(p.closedAt??x.now)>=(r.postExitRecoveryMinMs??3000)&&
+    x.tradeSide==='buy'&&x.fdvUsd>=trough*(1+(r.postExitMinRecoveryPct??.1))&&
+    x.fdvUsd>=(p.lastExitObservedFdvUsd??0)*1.05&&
+    m.volumeComplete3s!==false&&m.volumeComplete5s!==false&&m.coverageConfirmed===true&&
+    Number.isFinite(m.buySol3s)&&m.buySol3s>=(r.postExitMinBuySol3s??.6)&&
+    Number.isFinite(m.sellSol3s)&&m.buySol3s>m.sellSol3s&&
+    Number.isFinite(m.uniqueBuyers3s)&&m.uniqueBuyers3s>=(r.postExitMinBuyers3s??3)&&
+    Number.isFinite(m.buyWalletConcentration5s)&&
+    m.buyWalletConcentration5s<=(r.postExitMaxWalletConcentration??.65);
+   if(recovery){
+    if(p.postExitLastRecoverySampleAt==null||
+     x.now-p.postExitLastRecoverySampleAt>=(r.postExitRecoverySpacingMs??3000)){
+     p.postExitRecoverySamples=(p.postExitRecoverySamples??0)+1;
+     p.postExitLastRecoverySampleAt=x.now;
+    }
+   }else if(x.tradeSide==='sell'||!Number.isFinite(m.buySol3s)||m.buySol3s<.15){
+    p.postExitRecoverySamples=0;p.postExitLastRecoverySampleAt=null;
+   }
+   if(p.postExitMonitorStatus!=='RECOVERY_CANDIDATE'&&
+    (p.postExitRecoverySamples??0)>=(r.postExitMinSamples??2)){
+    p.postExitMonitorStatus='RECOVERY_CANDIDATE';p.postExitRecoveryAt=x.now;
+    events.push(makeEvent('POST_EXIT_RECOVERY',p,x.now,{
+     observedFdvUsd:x.fdvUsd,observedSequence:x.seq,
+     recoverySamples:p.postExitRecoverySamples,
+     note:'Research candidate only. No automatic re-entry or simulated fill.'}));
+   }
+   return {position:p,events};
+  }
+  if(p.status!=='OPEN')return {position:p,events};
  if(x.entryDismissed){
   p.status='UNRESOLVED';p.closedAt=x.now;
   p.reason='Monitoring dismissed; open remainder has no simulated executable exit';
@@ -268,8 +330,25 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
  if(!isTick||x.seq<=p.entrySequence||x.seq===p.lastExitSequence||
   x.tracking!==true||!good(x.fdvUsd)||!Number.isFinite(x.quoteAt)||
   x.now-x.quoteAt>r.quoteMaxAgeMs)return {position:p,events};
- p.lastObservedFdvUsd=x.fdvUsd;
- p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
+ if(p.pendingExit){
+   p.lastObservedFdvUsd=x.fdvUsd;
+   p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
+   if(x.seq>p.pendingExit.triggerSequence&&x.now>p.pendingExit.triggerAt&&
+    x.now-p.pendingExit.triggerAt>=(r.exitExecutionDelayMs??0)){
+    const intent=p.pendingExit;
+    const executed=exitPosition(p,x,r,intent.fraction,intent.reason);
+    if(executed){
+     executed.exit.triggerAt=intent.triggerAt;
+     executed.exit.triggerFdvUsd=intent.triggerFdvUsd;
+     executed.exit.triggerSequence=intent.triggerSequence;
+     executed.exit.waitMs=x.now-intent.triggerAt;
+     p.lastExitSequence=x.seq;events.push(executed);
+    }
+   }
+   return {position:p,events};
+  }
+  p.lastObservedFdvUsd=x.fdvUsd;
+  p.bestObservedFdvUsd=Math.max(p.bestObservedFdvUsd,x.fdvUsd);
  if(x.fdvUsd>=p.entryFdvUsd*(1+r.armBreakEvenGainPct))p.advanced=true;
  const risk=x.intelligence?.state,metrics=x.intelligence?.metrics||{};
  const buy5=metrics.buySol5s,sell5=metrics.sellSol5s;
@@ -293,27 +372,35 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
    metrics.buySolPrevious3s>=0.3&&
    metrics.buySol3s<=metrics.buySolPrevious3s*0.4));
  let exit=null;
- // Hard protection and the agreed profit objectives take priority over a
+  const planExit=(fraction,reason)=>{
+   if(r.exitRequiresNextTrade===false)return exitPosition(p,x,r,fraction,reason);
+   const intent={reason,fraction:Math.min(p.remainingFraction,fraction),
+    triggerAt:x.now,triggerSequence:x.seq,triggerFdvUsd:x.fdvUsd};
+   p.pendingExit=intent;
+   return makeEvent('EXIT_INTENT',p,x.now,{reason,observedSequence:x.seq,
+    triggerFdvUsd:x.fdvUsd,execution:'PENDING_NEXT_OBSERVED_TRADE'});
+  };
+  // Hard protection and the agreed profit objectives take priority over a
  // momentary weakening badge. This allows normal pullbacks without allowing
  // the position to continue once it revisits the paper entry.
  if(immediateLoss||afterEntry)
-  exit=exitPosition(p,x,r,p.remainingFraction,immediateLoss?'BELOW_ENTRY':'RETURNED_TO_ENTRY');
+  exit=planExit(p.remainingFraction,immediateLoss?'BELOW_ENTRY':'RETURNED_TO_ENTRY');
  else if(x.fdvUsd>=r.finalTargetUsd)
-  exit=exitPosition(p,x,r,p.remainingFraction,'FINAL_TARGET');
+  exit=planExit(p.remainingFraction,'FINAL_TARGET');
  else if(x.fdvUsd>=r.firstTargetUsd&&p.remainingFraction>=0.999)
-  exit=exitPosition(p,x,r,r.firstTakeFraction,'FIRST_TARGET');
+  exit=planExit(r.firstTakeFraction,'FIRST_TARGET');
  else if(warningConfirmed)
-  exit=exitPosition(p,x,r,p.remainingFraction,'CONFIRMED_SELL_PRESSURE');
+  exit=planExit(p.remainingFraction,'CONFIRMED_SELL_PRESSURE');
  else if(p.remainingFraction<0.999&&
   drawdownFromTradePeak>=(r.postTakeProfitTrailPct??0.12))
-  exit=exitPosition(p,x,r,p.remainingFraction,'TRAILING_STOP_AFTER_PROFIT');
+  exit=planExit(p.remainingFraction,'TRAILING_STOP_AFTER_PROFIT');
  else if(p.remainingFraction<0.999&&fadingConfirmed)
-  exit=exitPosition(p,x,r,p.remainingFraction,'CONFIRMED_VOLUME_FADE_AFTER_PROFIT');
+  exit=planExit(p.remainingFraction,'CONFIRMED_VOLUME_FADE_AFTER_PROFIT');
  else if(absoluteTimeLimit)
-  exit=exitPosition(p,x,r,p.remainingFraction,'ABSOLUTE_MAX_HOLD_OBSERVED');
+  exit=planExit(p.remainingFraction,'ABSOLUTE_MAX_HOLD_OBSERVED');
  else if(heldTooLong&&!healthyFlow&&
   (sellDominant||drawdownFromTradePeak>=0.06))
-  exit=exitPosition(p,x,r,p.remainingFraction,'TIME_LIMIT_WITH_WEAKENING');
+  exit=planExit(p.remainingFraction,'TIME_LIMIT_WITH_WEAKENING');
 
  if(exit){p.lastExitSequence=x.seq;events.push(exit)}
  return {position:p,events};

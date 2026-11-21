@@ -18,8 +18,8 @@ const SIGNAL_LABELS={POTENTIAL_RUNNER:'RUNNER',ENTRY_OPPORTUNITY:'ENTRY WATCH',
  PINNED_MONITORING:'PINNED',MOMENTUM_WEAKENING:'VOLUME DOWN',
  EXIT_WARNING:'EXIT RISK',EXIT_ZONE_WATCH:'EXIT ZONE',
  DATA_STALE:'STALE',DATA_GAP:'NO STREAM',NOT_MONITORED:'',SCANNING:''};
-const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY',FAST_PAPER_ENTRY:'FAST PAPER'};
-const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery',FAST_PAPER_ENTRY:'Fast Momentum Paper Entry'};
+const SETUP_LABELS={EARLY_ACCUMULATION:'EARLY',MOMENTUM_BREAKOUT:'BREAKOUT',SELL_ABSORPTION:'RECOVERY',FAST_PAPER_ENTRY:'FAST PAPER',STANDARD_PAPER_ENTRY:'PAPER'};
+const SETUP_NAMES={EARLY_ACCUMULATION:'Early Accumulation',MOMENTUM_BREAKOUT:'Momentum Breakout',SELL_ABSORPTION:'Sell Absorption / Recovery',FAST_PAPER_ENTRY:'Fast Momentum Paper Entry',STANDARD_PAPER_ENTRY:'Standard Paper Entry'};
 const state={tokens:[],pipeline:{},quota:{},price:{}};
 let selected=null,windowName='5s',search='',offline=false,renderedAt=0,loading=false,needRefresh=false,activeLane='launch';
 const laneCache={launch:new Map(),subscription:new Map(),entry:new Map()};
@@ -204,11 +204,14 @@ function updateCard(ref,t,lane){
   const markInfo=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
    Number.isFinite(t.capUsd)?
    ' · NOW '+usd(t.capUsd):'';
+  const exitWait=paper.pendingExit?' · EXIT PENDING '+paper.pendingExit.reason.replaceAll('_',' '):'';
+  const recovery=paper.status==='CLOSED'?' · POST EXIT PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
+   (paper.postExitMonitorStatus==='RECOVERY_CANDIDATE'?' · RECOVERY WATCH':''):'';
   const pendingTime=paper.status==='PENDING_ENTRY'&&paper.signalAt?
    ' · CONFIRM '+num(Math.min(paper.confirmationMs||3000,Math.max(0,Date.now()-paper.signalAt))/1000,1)+
    '/'+num((paper.confirmationMs||3000)/1000,1)+'S':'';
   ref.paperLine.textContent='PAPER ONLY · '+(paper.route==='FAST_VOLUME'?'FAST VOLUME · ':'')+label+
-   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+
+   (paper.entryFdvUsd?' · ENTRY '+usd(paper.entryFdvUsd):'')+pendingTime+exitWait+recovery+
    (paper.status==='OPEN'||paper.status==='CLOSED'?
     ' · PROXY P&L '+(pnl>=0?'+':'')+usd(pnl):'')+exitInfo+markInfo;
   ref.paperLine.dataset.status=paper.status;
@@ -216,9 +219,9 @@ function updateCard(ref,t,lane){
  }else if(diagnostic){
   const normal=diagnostic.normalFailures?.[0]||'NO ELIGIBLE BUYING SETUP';
   const fast=diagnostic.fastFailures?.[0]||'NO FAST VOLUME SETUP';
-  const noChase=diag.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
-   diag.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
-    diag.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
+  const noChase=diagnostic.normalFailures?.includes('FDV_ABOVE_ENTRY_BAND')||
+   diagnostic.fastFailures?.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&
+    diagnostic.fdvUsd>=(state?.paper?.entryRange?.[1]??8500);
   ref.paperLine.textContent='WATCH ONLY · NO PAPER BUY · '+
    (noChase?'ABOVE ENTRY BAND / NO CHASE · ':'')+
    'STANDARD '+normal.replaceAll('_',' ')+
@@ -419,6 +422,11 @@ function updateInspector(t){
   const lastExit=paper.lastExitReason?
    ' · LAST EXIT '+paper.lastExitReason.replaceAll('_',' ')+
    ' @ '+(paper.lastExitObservedFdvUsd?usd(paper.lastExitObservedFdvUsd):'—'):'';
+  const pendingExit=paper.pendingExit?' · PENDING EXIT '+paper.pendingExit.reason.replaceAll('_',' '):'';
+  const observedPeak=paper.status==='CLOSED'&&paper.postExitPeakObservedFdvUsd?
+   ' · POST-EXIT OBSERVED PEAK '+usd(paper.postExitPeakObservedFdvUsd)+
+   ' · LOW '+usd(paper.postExitTroughObservedFdvUsd)+
+   ' · '+(paper.postExitMonitorStatus||'WATCHING'):'';
   const postExit=paper.status==='CLOSED'&&paper.lastExitObservedFdvUsd&&
    Number.isFinite(t.capUsd)?
    ' · CURRENT OBSERVED FDV '+usd(t.capUsd)+
@@ -427,7 +435,7 @@ function updateInspector(t){
    ' · PAPER ENTRY '+(paper.entryFdvUsd?usd(paper.entryFdvUsd):'PENDING')+
    ' · MARK '+(paper.observedFdvUsd?usd(paper.observedFdvUsd):'—')+
    ' · TARGETS '+usd(paper.targets?.[0]??10000)+' / '+usd(paper.targets?.[1]??15000)+
-   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+postExit+
+   ' · REMAINING '+num((paper.remainingFraction??0)*100,0)+'%'+lastExit+pendingExit+postExit+observedPeak+
    ' · REALIZED PROXY '+(paper.realizedProxyPnlUsd>=0?'+':'')+
     usd(paper.realizedProxyPnlUsd??0)+
    (paper.unrealizedProxyPnlUsd!=null?
@@ -526,7 +534,9 @@ function render(){
  updateNumber($('launches'),num(state.launches??0,0));
  updateNumber($('tracked'),num(state.subscriptions??0,0));
  const tokens=state.tokens||[];
- const active=tokens.filter(t=>t.tracking&&!['REJECTED','EXPIRED'].includes(t.stage));
+ // A confirmed provider stream remains visible regardless of the token's screening stage.
+ // Also show in-flight subscribe requests so the lane does not falsely appear empty.
+ const active=tokens.filter(t=>t.tracking||t.subscriptionStatus==='requested');
  const entries=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed);
  const rejected=tokens.filter(t=>t.stage==='REJECTED');
  updateNumber($('entryCount'),num(entries.length,0));
@@ -565,6 +575,12 @@ function render(){
  $('subscriptionTabCount').textContent=num(live.length,0);
  $('entryTabCount').textContent=num(entry.length,0);
  $('laneGrid').dataset.activeLane=activeLane;
+ $('subscriptionEmpty').textContent=!state.authed&&state.mode!=='DEMO'?
+  'Trade authentication inactive — check PumpDev API key. Launches remain visible but subscriptions cannot start.':
+  !state.connected?'Provider disconnected — subscriptions will appear after reconnection.':
+  capacity.pendingRequests>0?'Subscription requests pending provider acknowledgement.':
+  state.subscriptions>0?'Confirmed subscriptions are not in the current token snapshot; inspect server logs.':
+  'No active trade subscriptions. New eligible launches will appear here when capacity is available.';
  drawLane('launch','launchList','launchEmpty',launches);
  drawLane('subscription','subscriptionList','subscriptionEmpty',live);
  drawLane('entry','entryList','entryEmpty',entry);

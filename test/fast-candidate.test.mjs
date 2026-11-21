@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {DEFAULT_PAPER_RULES,fastVolumeFailures,paperEntryAssessment,stepPaper} from '../paper.mjs';
 
 const NOW=100000;
-const r={...DEFAULT_PAPER_RULES};
+// Legacy same-observation assertions intentionally exercise compatibility mode.
+const r={...DEFAULT_PAPER_RULES,exitRequiresNextTrade:false};
 const fastMetrics={
   coverageConfirmed:true,buySol3s:1.2,sellSol3s:.35,netSol3s:.85,
   buySol5s:3.44,sellSol5s:1.95,uniqueBuyers3s:2,uniqueBuyers5s:2,

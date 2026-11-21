@@ -32,9 +32,9 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=[62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5];
+  const caps=[62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5,60,59];
   const wallets=['WalletA','WalletB','WalletC','WalletD','WalletA','WalletB',
-   'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB'];
+   'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB','WalletA','WalletC'];
   caps.forEach((cap,i)=>{
    setTimeout(()=>{
     const e={mint:MINT,txType:'buy',traderPublicKey:wallets[i],

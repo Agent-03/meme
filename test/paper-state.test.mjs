@@ -6,7 +6,7 @@ import {readFileSync} from 'node:fs';
 const now=200000, mint='AuditPaperToken';
 const rules={...DEFAULT_PAPER_RULES,fastVolumeEnabled:false,
  minSignalConfirmMs:0,minQualifiedSamples:1,minSampleSpacingMs:0,
- minPreviousBuySol3s:0};
+ minPreviousBuySol3s:0,exitRequiresNextTrade:false};
 const metrics={coverageConfirmed:true,volumeComplete3s:true,volumeComplete5s:true,
  buySol3s:1.6,buySol5s:2.5,netSol3s:1.1,uniqueBuyers3s:5,
  buyWalletConcentration5s:0.25,buySolPrevious3s:0.6,

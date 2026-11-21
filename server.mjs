@@ -86,11 +86,13 @@ const paperRules={...DEFAULT_PAPER_RULES,
  fastConfirmMs:Number(process.env.PAPER_FAST_CONFIRM_MS??650),
  fastMinBuySol5s:Number(process.env.PAPER_FAST_MIN_BUY_SOL_5S??3.0),
  fastBuySellRatio5s:Number(process.env.PAPER_FAST_BUY_SELL_RATIO??1.5),
- fastMaxConcentration:Number(process.env.PAPER_FAST_MAX_WALLET_SHARE??0.85)
+ fastMaxConcentration:Number(process.env.PAPER_FAST_MAX_WALLET_SHARE??0.85),
+ exitExecutionDelayMs:Number(process.env.PAPER_EXIT_EXECUTION_DELAY_MS??0),
+ postExitMonitorEnabled:process.env.PAPER_POST_EXIT_MONITOR_ENABLED!=='0'
 };
 const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
- 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration']){
+ 'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs','absoluteMaxHoldMs','minSignalConfirmMs','maxEntryWaitMs','minPreviousBuySol3s','postTakeProfitTrailPct','fastConfirmMs','fastMinBuySol5s','fastBuySellRatio5s','fastMaxConcentration','exitExecutionDelayMs']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
   throw Error('Invalid paper configuration '+key);
 }
@@ -490,7 +492,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
   if(events.some(event=>event.action==='OPEN')&&!isPinned(t)&&!t.entryDismissed){
    const oldStage=t.stage;
    t.entryPinnedAt=now;
-   t.firstSignal={at:now,setupType:'FAST_PAPER_ENTRY',
+   t.firstSignal={at:now,setupType:position.route==='FAST_VOLUME'?'FAST_PAPER_ENTRY':'STANDARD_PAPER_ENTRY',
     capUsd:position.entryFdvUsd,capSol:t.capSol,
     firstRunnerAt:t.intelligence?.firstRunnerAt??position.signalAt,
     signalAt:position.signalAt,
@@ -501,11 +503,12 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
     launchObservationDelayMs:t.firstConfirmedAt===null?null:
      Math.max(0,t.firstConfirmedAt-t.launched)};
    t.stage='ENTRY_WATCH';
-   t.decisionReason='Paper-qualified fast momentum: pinned until manually dismissed';
+   t.decisionReason='Paper-qualified '+(position.route==='FAST_VOLUME'?'fast-volume':'standard')+' entry: pinned until manually dismissed';
    pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol,
     firstSignal:t.firstSignal});
    record({type:'entry_signal',mint:t.mint,at:now,signal:{...t.firstSignal},
-    source:'paper_fast_qualified',researchOnly:true});
+    source:position.route==='FAST_VOLUME'?'paper_fast_qualified':'paper_standard_qualified',
+    paperRoute:position.route,researchOnly:true});
    if(oldStage!=='ENTRY_WATCH')
     record({type:'stage_transition',mint:t.mint,at:now,from:oldStage,
      to:'ENTRY_WATCH',reason:t.decisionReason});
@@ -891,7 +894,11 @@ function state(){
   ].filter(Boolean).join(' · ')||null
  };
  const recent=[...items.values()].reverse();
- const visible=[...recent.filter(t=>isPinned(t)),...recent.filter(t=>!isPinned(t)).slice(0,160)];
+ // Always include provider-active/requested tokens even if >160 newer launches arrive.
+ // The subscription lane must not drop a live monitor simply due to UI snapshot limits.
+ const essential=recent.filter(t=>isPinned(t)||active.has(t.mint)||confirmed.has(t.mint));
+ const essentialIds=new Set(essential.map(t=>t.mint));
+ const visible=[...essential,...recent.filter(t=>!essentialIds.has(t.mint)).slice(0,160)];
  const tokens=visible.map(t=>{
   const decision=t.decision||analyzeToken(t,now,solUsd,rules);
   return {

@@ -56,14 +56,14 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.ok(state.tradeQuality.duplicatesSkipped>=1);
   // A stop may trigger before the provider finishes sending its subsequent
   // observations. Wait for the full mock feed before asserting lifetime totals.
-  for(let i=0;i<25&&token.market.totals.count<13;i++){
+  for(let i=0;i<25&&token.market.totals.count<15;i++){
    await new Promise(r=>setTimeout(r,90));
    state=await(await fetch(url+'/api/state')).json();
    token=state.tokens.find(x=>x.mint===MINT);
   }
   // The retransmission did not inflate unique trade count or volume.
-  assert.equal(token.market.totals.count,13);
-  assert.equal(token.market.totals.buys,13);
+  assert.equal(token.market.totals.count,15);
+  assert.equal(token.market.totals.buys,15);
   assert.ok(token.firstSignal);
   assert.equal(state.paper.closed,1);
   const ledger=JSON.parse(await readFile(join(cwd,'.data/paper-positions.json'),'utf8'));
@@ -74,7 +74,7 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   const response=await fetch(url+'/api/replay?mint='+MINT);
   assert.equal(response.status,200);
   const replay=await response.json();
-  assert.equal(replay.observations.trades,13);
+  assert.equal(replay.observations.trades,15);
   assert.equal(replay.paperSimulation.status,'CLOSED');
   assert.equal(replay.paperSimulation.exits[0].reason,token.paper.lastExitReason);
  }finally{

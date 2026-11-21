@@ -163,7 +163,7 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
    signalAt:paperSignal?.at??null,
    signalObservedFdvUsd:paperSignal?.signalFdvUsd??null,
    openedAt:paperOpen?.at??null,entryObservedFdvUsd:paperOpen?.entryFdvUsd??null,
-   closedAt:paperLast?.status==='CLOSED'?paperLast.at:null,
+   closedAt:paperExits.findLast(e=>e.status==='CLOSED')?.at??null,
    exits:paperExits.map(e=>({...e.exit})),
    realizedProxyPnlUsd:paperLast?.realizedProxyPnlUsd??null,
    events:paperEvents.map(e=>({at:e.at,action:e.action,status:e.status,
