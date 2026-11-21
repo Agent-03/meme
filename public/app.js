@@ -403,13 +403,14 @@ function makeInspector(t){
  replayLink.href='/api/replay?mint='+encodeURIComponent(t.mint);
  source.append(replayLink);risks.append(source);
  const compare=e('section','strategy-compare');
- compare.append(e('div','detail-label','THREE STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
+ compare.append(e('div','detail-label','FOUR STRATEGIES · INDEPENDENT PAPER RESULTS · NO LIVE ORDERS'));
  const strategyCards={};
  const compareCards=e('div','strategy-cards');
  for(const [key,name,note]of [
   ['primary','PRIMARY PAPER','Confirmed momentum + target/stop rules'],
   ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
-  ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit']
+  ['firstAlert','FIRST ALERT','Next trade after alert; sell or below-entry exit'],
+  ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -553,6 +554,8 @@ function updateInspector(t){
     ' · '+num(exit.waitMs,0)+'ms':null,
    position.status==='OPEN'&&!position.pendingExit?'AWAITING SELL / STOP':null,
    position.pendingExit?'WAITING FOR NEXT OBSERVED FILL PROXY':null,
+   key==='runnerHold'?'IGNORED SMALL SELLS '+num(position.ignoredSmallSells??0,0):null,
+   key==='runnerHold'&&position.peakObservedFdvUsd?'PEAK '+usd(position.peakObservedFdvUsd):null,
    position.monitoring?.status==='INTERRUPTED'?
     'MONITORING INTERRUPTED · STOP CANNOT BE OBSERVED':null,
    position.monitoring?.status==='ENDED_UNRESOLVED'?
@@ -580,6 +583,7 @@ function updateInspector(t){
  renderStrategy('primary',paper);
  renderStrategy('momentum',shadow);
  renderStrategy('firstAlert',t.firstAlert);
+ renderStrategy('runnerHold',t.runnerHold);
  o.dismissButton.hidden=!Number.isFinite(t.entryPinnedAt);
  o.dismissButton.disabled=!Number.isFinite(t.entryPinnedAt);
  o.replayLink.hidden=!state.journal?.enabled;
@@ -709,6 +713,15 @@ function render(){
  $('shadowStatus').textContent=shadow.enabled?'SHADOW PAIRED '+num(shadow.paired??0,0)+
   ' · Δ '+(Number(shadow.pnlDifferenceUsd??0)>=0?'+':'')+usd(shadow.pnlDifferenceUsd??0)+
   ' · OPEN '+num(shadow.incomplete??0,0):'SHADOW OFF';
+ const runnerHold=state.runnerHold||{};
+ $('runnerHoldStatus').textContent=runnerHold.enabled?
+  'RUNNER HOLD OPEN '+num(runnerHold.open??0,0)+
+  ' · CLOSED '+num(runnerHold.closed??0,0)+
+  ' · PROXY '+(Number(runnerHold.totalClosedRealizedProxyPnlUsd??0)>=0?'+':'')+
+   usd(runnerHold.totalClosedRealizedProxyPnlUsd??0)+
+  ' · PAIRED '+num(runnerHold.pairedWithFirstAlert??0,0)+
+  ' · Δ '+(Number(runnerHold.pairedDifferenceUsd??0)>=0?'+':'')+
+   usd(runnerHold.pairedDifferenceUsd??0):'RUNNER HOLD OFF';
  const firstAlert=state.firstAlert||{};
  $('firstAlertStatus').textContent=firstAlert.enabled?
   'FIRST ALERT OPEN '+num(firstAlert.open??0,0)+
