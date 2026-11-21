@@ -132,3 +132,32 @@ test('recorded paper-only signal, next-observation entry, partial take profit an
  assert.equal(unrecorded.paperSimulation.available,false);
  assert.equal(unrecorded.paperSimulation.realizedProxyPnlUsd,null);
 });
+
+
+test('a promoted Entry with no paper trade exposes fast and normal rejection diagnostics and later observed $10K/$15K milestones',()=>{
+ seq=0;
+ const history=[
+  evt('launch',0,{symbol:'MLP-LIKE'}),
+  evt('entry_signal',8000,{signal:{at:at+8000,capUsd:7400,setupType:'EARLY_ACCUMULATION'}}),
+  evt('paper_entry_diagnostic',8100,{
+   status:'NO_QUALIFYING_PAPER_SETUP',mode:null,fdvUsd:7350,
+   normalFailures:['INSUFFICIENT_DISTINCT_BUYERS'],
+   fastFailures:['FAST_INSUFFICIENT_5S_BUY_SOL']
+  }),
+  evt('trade',8500,{side:'buy',wallet:'B',sol:.7,capSol:68,solUsd:150}),
+  evt('trade',8800,{side:'buy',wallet:'C',sol:.9,capSol:74,solUsd:150}),
+  evt('trade',11000,{side:'sell',wallet:'D',sol:.4,capSol:102,solUsd:150}),
+  evt('coverage_gap',14000,{reason:'subscription_rotated'})
+ ];
+ const audit=replayRecords(history,{mint:MINT,asOf:at+240000}).noPaperEntryAudit;
+ assert.equal(audit.hasPinnedEntry,true);
+ assert.equal(audit.paperOpened,false);
+ assert.equal(audit.diagnosticEvents,1);
+ assert.ok(audit.lastDiagnostic.normalFailures.includes('INSUFFICIENT_DISTINCT_BUYERS'));
+ assert.ok(audit.lastDiagnostic.fastFailures.includes('FAST_INSUFFICIENT_5S_BUY_SOL'));
+ assert.equal(audit.postAlertObserved.peakUsd,15300);
+ assert.equal(audit.postAlertObserved.hit10kAt,at+8800);
+ assert.equal(audit.postAlertObserved.hit15kAt,at+11000);
+ assert.equal(audit.postAlertObserved.gapEventsAfterAlert,1);
+ assert.match(audit.note,/not executable trades/);
+});
