@@ -32,6 +32,32 @@ const reserve=Math.max(0,Number(process.env.PUMPDEV_MESSAGE_RESERVE??1000));
 const resetAt=process.env.PUMPDEV_CYCLE_RESET_AT||'2026-12-20T23:59:59Z';
 const resetTimestamp=Date.parse(resetAt);
 const items=new Map(),listeners=new Set(),active=new Set(),confirmed=new Set(),requestedAt=new Map();
+const entriesPath='.data/entries.json',pinnedEntries=new Map(),dismissedEntries=new Set();
+try{
+ const data=JSON.parse(readFileSync(entriesPath,'utf8'));
+ if(data.version===1){
+  for(const record of Array.isArray(data.pins)?data.pins:[]){
+   if(typeof record?.mint==='string'&&Number.isFinite(record.pinnedAt))
+    pinnedEntries.set(record.mint,{mint:record.mint,pinnedAt:record.pinnedAt,
+     name:safeName(record.name),symbol:safeName(record.symbol)});
+  }
+  for(const mint of Array.isArray(data.dismissed)?data.dismissed:[]){
+   if(typeof mint==='string'&&mint.length<=80)dismissedEntries.add(mint);
+  }
+ }
+}catch{}
+function safeName(s){return typeof s==='string'?s.slice(0,120):''}
+function saveEntries(){
+ if(demo)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=entriesPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({version:1,pins:[...pinnedEntries.values()],
+   dismissed:[...dismissedEntries]}));
+  renameSync(temp,entriesPath);
+ }catch(error){notice='Could not save entry watchlist: '+String(error?.message||error).slice(0,80)}
+}
+function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.mint)}
 const rejectionFile='.data/rejections.json',persistedRejections=new Map();
 try{
  const existing=JSON.parse(readFileSync(rejectionFile,'utf8'));
@@ -80,8 +106,8 @@ function available(){
 function countTradeMessage(){
  rollCycle();usage.count++;totalTrades++;queueUsageWrite();
 }
-process.on('SIGINT',()=>{writeUsage();saveSnapshot();process.exit(0)});
-process.on('SIGTERM',()=>{writeUsage();saveSnapshot();process.exit(0)});
+process.on('SIGINT',()=>{writeUsage();saveSnapshot();saveEntries();process.exit(0)});
+process.on('SIGTERM',()=>{writeUsage();saveSnapshot();saveEntries();process.exit(0)});
 const safe=(s,max=140)=>typeof s==='string'?s.slice(0,max):'';
 let emitting=false;
 function emit(){
@@ -101,7 +127,10 @@ function normalizeMetadataToken(x){
   metadata:'pending',metadataError:null,metadataSource:null,uri:safe(x.uri,600),
   trades:[],totals:createLedger(),evidence:[],capSol,capObserved:capSol===null?null:Date.now(),peakCapSol:capSol,
   creator,creatorInitialBuySol:Number.isFinite(x.solAmount)?x.solAmount:null,
-  stage:previous?'REJECTED':'QUEUED',decisionReason:previous?.reason||'Queued for initial trade sample',
+  stage:dismissedEntries.has(x.mint)?'EXPIRED':pinnedEntries.has(x.mint)?'ENTRY_WATCH':previous?'REJECTED':'QUEUED',
+  decisionReason:dismissedEntries.has(x.mint)?'Manually dismissed from Entries':pinnedEntries.has(x.mint)?
+   'Pinned entry restored; monitoring until manually dismissed':previous?.reason||'Queued for initial trade sample',
+  entryPinnedAt:pinnedEntries.get(x.mint)?.pinnedAt??null,entryDismissed:dismissedEntries.has(x.mint),
   startedTrackingAt:null,decision:null,
   quoteMint:safe(x.quoteMint,60),tracking:false
  };
@@ -135,13 +164,18 @@ function saveSnapshot(){
  if(demo)return;
  try{
   mkdirSync('.data',{recursive:true});
-  const tokens=[...items.values()].slice(-240).map(t=>({
+  const all=[...items.values()];
+  const selected=[...all.filter(t=>isPinned(t)),...all.filter(t=>!isPinned(t)).slice(-240)];
+  const tokens=selected.map(t=>({
    mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
    description:t.description,image:t.image,links:t.links,uri:t.uri,
    metadata:t.metadata,metadataError:t.metadataError,metadataSource:t.metadataSource,
    capSol:t.capSol,capObserved:t.capObserved,peakCapSol:t.peakCapSol,
    creator:t.creator,creatorInitialBuySol:t.creatorInitialBuySol,
-   stage:t.stage,decisionReason:t.decisionReason,totals:saveLedger(t.totals)
+   stage:t.stage,decisionReason:t.decisionReason,
+   entryPinnedAt:t.entryPinnedAt,entryDismissed:!!t.entryDismissed,
+   entryStatus:t.entryPinnedAt!==null?(decision.dropPct>=rules.rugDropPct?
+    'RISK ALERT':decision.qualified?'SIGNAL ACTIVE':t.tracking?'LONG-TERM MONITORING':'AWAITING STREAM'):null,totals:saveLedger(t.totals)
   }));
   const temporary=snapshotFile+'.tmp';
   writeFileSync(temporary,JSON.stringify({version:1,launches,tokens}));
@@ -153,7 +187,7 @@ function restoreSnapshot(){
  try{
   const snapshot=JSON.parse(readFileSync(snapshotFile,'utf8'));
   if(snapshot.version!==1||!Array.isArray(snapshot.tokens))return;
-  for(const saved of snapshot.tokens.slice(-240)){
+  for(const saved of snapshot.tokens){
    if(typeof saved?.mint!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(saved.mint))continue;
    if(!Number.isFinite(saved.launched)||saved.launched>Date.now())continue;
    const t=normalizeMetadataToken({
@@ -174,10 +208,14 @@ function restoreSnapshot(){
    t.totals=createLedger(saved.totals);
    t.trades=[];t.tracking=false;t.startedTrackingAt=null;t.decision=null;
    const oldStage=String(saved.stage||'');
-   t.stage=oldStage==='REJECTED'?'REJECTED':
+   t.entryPinnedAt=pinnedEntries.get(t.mint)?.pinnedAt??null;
+   t.entryDismissed=dismissedEntries.has(t.mint);
+   t.stage=t.entryDismissed?'EXPIRED':t.entryPinnedAt!==null?'ENTRY_WATCH':
+    oldStage==='REJECTED'?'REJECTED':
     oldStage!=='EXPIRED'&&Date.now()-t.launched<300000?'QUEUED':'EXPIRED';
-   t.decisionReason=t.stage==='QUEUED'?
-    'Previous session totals restored; seeking a new live trade subscription':
+   t.decisionReason=t.entryDismissed?'Manually dismissed from Entries':
+    t.entryPinnedAt!==null?'Pinned entry restored; reconnecting long-term trade subscription':
+    t.stage==='QUEUED'?'Previous session totals restored; seeking a new live trade subscription':
     'Previous session totals restored; live observation has ended';
    items.set(t.mint,t);
   }
@@ -189,7 +227,9 @@ function restoreSnapshot(){
 function create(event){
  if(!event||typeof event.mint!=='string'||event.mint.length<30||items.has(event.mint))return;
  const t=normalizeMetadataToken(event);items.set(t.mint,t);launches++;
- while(items.size>240){const first=items.keys().next().value;items.delete(first)}
+ // Keep every pinned entry in memory even when the launch feed rotates.
+ let loose=[...items.values()].filter(candidate=>!isPinned(candidate));
+ while(loose.length>240){const oldest=loose.shift();items.delete(oldest.mint)}
  if(!demo)enqueueMetadata(t);else t.metadata='demo';
  emit();
 }
@@ -198,6 +238,14 @@ function send(method,keys){
 }
 function assess(t,now=Date.now()){
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
+ if(!t.entryDismissed&&result.qualified&&!isPinned(t)){
+  t.entryPinnedAt=now;
+  pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol});
+  saveEntries();
+  result.stage='ENTRY_WATCH';
+  result.reason='Entry criteria triggered; pinned for long-term monitoring until manually dismissed';
+ }
+ if(isPinned(t)&&t.entryPinnedAt===null)t.entryPinnedAt=pinnedEntries.get(t.mint).pinnedAt;
  t.stage=result.stage;t.decisionReason=result.reason;t.decision=result;
  if(t.stage==='REJECTED'&&oldStage!=='REJECTED'){
   persistedRejections.set(t.mint,{mint:t.mint,reason:result.reason,at:now});
@@ -344,7 +392,9 @@ else{
 setInterval(()=>{sync();emit()},1000).unref?.();
 function state(){
  const now=Date.now();
- const tokens=[...items.values()].reverse().slice(0,160).map(t=>{
+ const recent=[...items.values()].reverse();
+ const visible=[...recent.filter(t=>isPinned(t)),...recent.filter(t=>!isPinned(t)).slice(0,160)];
+ const tokens=visible.map(t=>{
   const decision=t.decision||analyzeToken(t,now,solUsd,rules);
   return {
    mint:t.mint,name:t.name,symbol:t.symbol,launched:t.launched,
@@ -374,7 +424,7 @@ function state(){
   pipeline:{
     launches:tokens.length,subscriptions:tokens.filter(t=>t.tracking).length,
     queued:tokens.filter(t=>t.stage==='QUEUED').length,
-    entries:tokens.filter(t=>t.stage==='ENTRY_WATCH'&&t.tracking).length,
+    entries:tokens.filter(t=>t.entryPinnedAt!==null&&!t.entryDismissed).length,
     rejected:tokens.filter(t=>t.stage==='REJECTED').length,
     expired:tokens.filter(t=>t.stage==='EXPIRED').length
   },
@@ -397,6 +447,28 @@ createServer(async(req,res)=>{
  if(req.method==='GET'&&u.pathname==='/api/events'){
   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache','Connection':'keep-alive'});
   res.write('data: {}\n\n');listeners.add(res);req.on('close',()=>listeners.delete(res));return;
+ }
+ if(req.method==='POST'&&u.pathname==='/api/entries/dismiss'){
+  if(req.headers['content-type']?.split(';')[0]?.trim()!=='application/json'||
+   req.headers['x-meme-radar-action']!=='dismiss-entry')
+   return reply(res,415,{error:'Requires JSON request from local dashboard'});
+  let input='';for await(const chunk of req){
+   input+=chunk;if(input.length>1000)return reply(res,413,{error:'Request too large'});
+  }
+  let mint;try{mint=JSON.parse(input)?.mint}catch{return reply(res,400,{error:'Invalid JSON'})}
+  if(typeof mint!=='string'||mint.length>80)return reply(res,400,{error:'Invalid mint'});
+  const t=items.get(mint);
+  if(!isPinned({mint})&&!pinnedEntries.has(mint))return reply(res,404,{error:'Entry not found'});
+  pinnedEntries.delete(mint);dismissedEntries.add(mint);
+  if(t){
+   t.entryDismissed=true;t.entryPinnedAt=null;t.stage='EXPIRED';
+   t.decisionReason='Manually dismissed from Entries; trade monitoring stopped';
+   t.decision=null;t.tracking=false;
+  }
+  if(active.has(mint))send('unsubscribeTokenTrade',[mint]);
+  active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
+  saveEntries();saveSnapshot();sync();emit();
+  return reply(res,200,{ok:true,mint});
  }
  if(req.method==='POST'&&u.pathname==='/api/evidence'){
   let b='';for await(const c of req){b+=c;if(b.length>12000)return reply(res,413,{error:'Too large'})}
