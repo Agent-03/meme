@@ -7,7 +7,11 @@ const good=x=>valid(x)&&x>0;
 const round=x=>Math.round((x+Number.EPSILON)*1e6)/1e6;
 export const DEFAULT_FIRST_ALERT_RULES=Object.freeze({
  enabled:true,stakeUsd:100,entrySlippageBps:100,exitSlippageBps:100,
- feeBpsPerSide:30,quoteMaxAgeMs:90000,maxEntryWaitMs:10000
+ feeBpsPerSide:30,quoteMaxAgeMs:90000,maxEntryWaitMs:10000,
+ // Opt-in for NEW First Alert trades only; historical snapshots keep
+ // their prior logic. Trade receipt latency is NOT exchange-level HFT.
+ sniperEnabled:false,sniperMinFdvUsd:4000,sniperMaxFdvUsd:6900,
+ sniperProfitTargetPct:.08,sniperMaxHoldMs:6000
 });
 const event=(p,action,at,extra={})=>({
  type:'first_alert_trade',strategy:'FIRST_ALERT_ANY_SELL',
@@ -17,7 +21,8 @@ const event=(p,action,at,extra={})=>({
  ...extra,paperOnly:true,shadowOnly:true
 });
 const fresh=(x,r)=>!!x.isNewTrade&&Number.isSafeInteger(x.seq)&&
- x.tracking===true&&good(x.fdvUsd)&&valid(x.quoteAt)&&
+ x.tracking===true&&(!r.sniperEnabled||x.coverageConfirmed===true)&&
+ good(x.fdvUsd)&&valid(x.quoteAt)&&
  x.now>=x.quoteAt&&x.now-x.quoteAt<=(r.quoteMaxAgeMs??90000);
 export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
  newAlert=false,firstSignal=null,canFund=true,fundingMode=null,
@@ -25,16 +30,22 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
 }={}){
  const p=previous?structuredClone(previous):null,events=[];
  if(!r.enabled)return {position:p,events};
+ const inSniperBand=fdv=>good(fdv)&&
+  fdv>=r.sniperMinFdvUsd&&fdv<=r.sniperMaxFdvUsd;
  if(!p){
   // Only a NEW first alert may start a simulated strategy. Do not backfill
   // already-pinned historical entries on restart, which would invent a fill.
   if(!newAlert||!firstSignal||x.entryDismissed||!Number.isSafeInteger(x.seq))return {position:null,events};
+  // A $7K–$11K baseline alert must never start a sniper position.
+  if(r.sniperEnabled&&(!inSniperBand(firstSignal.capUsd)||
+   !fresh(x,r)||!inSniperBand(x.fdvUsd)))return {position:null,events};
   const alertAt=valid(firstSignal.at)?firstSignal.at:x.now;
   const position={
    mint:x.mint,strategy:'FIRST_ALERT_ANY_SELL',status:'PENDING_ENTRY',
    alertAt,alertSequence:x.seq,alertFdvUsd:good(firstSignal.capUsd)?
     firstSignal.capUsd:good(x.fdvUsd)?x.fdvUsd:null,
    setupType:firstSignal.setupType||'UNKNOWN',
+   sniperMode:r.sniperEnabled===true?'FIRST_ALERT_SNIPER_V1':null,
    entryFdvUsd:null,entrySequence:null,openedAt:null,closedAt:null,
    stakeUsd:r.stakeUsd,units:0,remainingFraction:0,
    fundingMode:fundingMode===FIRST_ALERT_FUNDED_MODE?FIRST_ALERT_FUNDED_MODE:null,
@@ -44,7 +55,9 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
   };
   events.push(event(position,'ALERT',x.now,{
    observedSequence:x.seq,setupType:position.setupType,
-   note:'First qualifying watchlist alert. No same-tick or retroactive paper purchase.'}));
+   note:r.sniperEnabled?
+    'Independent $4K-$6.9K sniper alert, paper only. Awaiting distinct later trade in range; no same-tick fills.':
+    'First qualifying watchlist alert. No same-tick or retroactive paper purchase.'}));
   return {position,events};
  }
  if(p.status==='PENDING_ENTRY'){
@@ -53,6 +66,18 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
    p.reason=x.entryDismissed?'MANUAL_DISMISS_BEFORE_FIRST_ALERT_ENTRY':'NO_NEXT_OBSERVED_TRADE_WITHIN_ENTRY_WINDOW';
    events.push(event(p,'CANCEL',x.now,{reason:p.reason,waitedMs:x.now-p.alertAt}));
   }else if(fresh(x,r)&&x.seq>p.alertSequence&&x.now>=p.alertAt){
+   // Strict NEXT-observed-trade limit: do not chase price beyond max,
+   // nor backfill a lower earlier price when the first later tick is $11K.
+   // Cancel the candidate outright instead of waiting for a later dump.
+   if(r.sniperEnabled&&!inSniperBand(x.fdvUsd)){
+    p.status='CANCELLED';p.closedAt=x.now;
+    p.reason='SNIPER_NEXT_TRADE_OUTSIDE_4000_6900';
+    events.push(event(p,'CANCEL',x.now,{reason:p.reason,
+     observedSequence:x.seq,observedFdvUsd:x.fdvUsd,
+     maxEntryFdvUsd:r.sniperMaxFdvUsd,
+     note:'Strict $6,900 maximum at the next actual trade observation. No paper buy or cash reservation.'}));
+    return {position:p,events};
+   }
    // Any first observed trade direction qualifies; preserve baseline rule.
    // Funded entries are separately cash-gated. Unknown liquidity is NEVER
    // treated as verified, while a confirmed modeled high-impact estimate
@@ -156,6 +181,13 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{
   let reason=null;
   if(x.tradeSide==='sell')reason='FIRST_OBSERVED_SELL';
   else if(x.fdvUsd<p.entryFdvUsd)reason='FDV_BELOW_ENTRY';
+  else if(r.sniperEnabled&&x.fdvUsd>=
+   p.entryFdvUsd*(1+r.sniperProfitTargetPct))
+   reason='SNIPER_FAST_PROFIT_TARGET';
+  else if(r.sniperEnabled&&x.now-p.openedAt>=r.sniperMaxHoldMs)
+   reason='SNIPER_MAX_HOLD';
+  // Intent is NOT a fill. A distinct later received trade must still
+  // supply the exit FDV proxy; there is no claim of real HFT execution.
   if(reason){
    p.pendingExit={
     reason,triggerAt:x.now,triggerSequence:x.seq,
@@ -208,6 +240,9 @@ export function firstAlertSummary(p){
   pendingExit:p.pendingExit??null,exits:p.exits??[],
   execution:summarizeExecution(p),
   stakeUsd:p.stakeUsd,remainingFraction:p.remainingFraction,
+  sniperMode:p.sniperMode??null,
+  sniperEntryBandUsd:p.sniperMode?[p.ruleSnapshot?.sniperMinFdvUsd,
+   p.ruleSnapshot?.sniperMaxFdvUsd]:null,
   realizedProxyPnlUsd:p.realizedProxyPnlUsd,
   unrealizedProxyPnlUsd,
   peakObservedFdvUsd:p.peakObservedFdvUsd??null,
@@ -215,7 +250,9 @@ export function firstAlertSummary(p){
   postExitTroughObservedFdvUsd:p.postExitTroughObservedFdvUsd??null,
   postExitObservedTrades:p.postExitObservedTrades??0,
   reason:p.reason,
-  note:'Any observed SELL or FDV below entry creates an exit intent; next confirmed trade supplies a proxy fill. Missing observations cannot guarantee an exit.'
+  note:p.sniperMode?
+   'Sniper FIFO: first observed sell, below-entry valuation, 8% target or 6s hold creates an EXIT INTENT; a later distinct observed trade is required for a paper proxy fill. No genuine HFT or guaranteed fill.':
+   'Any observed SELL or FDV below entry creates an exit intent; next confirmed trade supplies a proxy fill. Missing observations cannot guarantee an exit.'
  };
 }
 export function summarizeFirstAlert(firstAlerts,paperPositions,enabled=true){
@@ -224,8 +261,31 @@ export function summarizeFirstAlert(firstAlerts,paperPositions,enabled=true){
  const paired=closed.filter(p=>paperPositions.get(p.mint)?.status==='CLOSED');
  const sum=a=>round(a.reduce((total,p)=>total+(p.realizedProxyPnlUsd||0),0));
  const pairedPaper=sum(paired.map(p=>paperPositions.get(p.mint)));
+ const sniper=all.filter(p=>p.sniperMode==='FIRST_ALERT_SNIPER_V1');
+ const sniperFilled=sniper.filter(p=>good(p.entryFdvUsd));
+ const sniperClosed=sniper.filter(p=>p.status==='CLOSED');
+ const avg=values=>values.length?round(values.reduce((n,x)=>n+x,0)/values.length):null;
+ const entryLags=sniperFilled.map(p=>p.entryLagMs).filter(valid);
+ const exitLags=sniperClosed.flatMap(p=>(p.exits||[]).map(e=>e.waitMs)).filter(valid);
  return {
   enabled,strategy:'FIRST_ALERT_ANY_SELL',
+  sniper:{
+   mode:'FIRST_ALERT_SNIPER_V1',signalCount:sniper.length,
+   filled:sniperFilled.length,closed:sniperClosed.length,
+   cancelledCap:sniper.filter(p=>
+    p.reason==='SNIPER_NEXT_TRADE_OUTSIDE_4000_6900').length,
+   cancelledTimeout:sniper.filter(p=>
+    p.reason==='NO_NEXT_OBSERVED_TRADE_WITHIN_ENTRY_WINDOW').length,
+   maxObservedEntryFdvUsd:sniperFilled.length?
+    Math.max(...sniperFilled.map(p=>p.entryFdvUsd)):null,
+   meanSignalToEntryMs:avg(entryLags),
+   meanExitIntentToNextTradeMs:avg(exitLags),
+   observedProfitTargetExits:sniperClosed.filter(p=>
+    p.lastExitReason==='SNIPER_FAST_PROFIT_TARGET').length,
+   observedTimeTriggeredExits:sniperClosed.filter(p=>
+    p.lastExitReason==='SNIPER_MAX_HOLD').length,
+   note:'These are receipt-time paper observation latencies, not swap execution or network latency measurements.'
+  },
   total:all.length,pending:all.filter(p=>p.status==='PENDING_ENTRY').length,
   open:all.filter(p=>p.status==='OPEN').length,closed:closed.length,
   cancelled:all.filter(p=>p.status==='CANCELLED').length,

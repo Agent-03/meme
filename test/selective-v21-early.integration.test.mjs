@@ -40,7 +40,7 @@ test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env fla
    await new Promise(resolve=>setTimeout(resolve,100));
    data=await(await fetch(url+'/api/state')).json();
    token=data.tokens.find(t=>t.mint===MINT);
-   if(data.trades>=11&&token?.firstAlert)break;
+   if(data.trades>=11&&token?.selectiveV21)break;
   }
   assert.ok(data.trades>=9,'Mock token trades not received '+JSON.stringify({
    trades:data.trades,feed:data.feed,stderr}));
@@ -56,10 +56,16 @@ test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env fla
   assert.equal(data.paperAccountV21.stakeUsd,50);
   assert.equal(data.paperAccountFirstAlert.startingBalanceUsd,1000);
   assert.equal(data.paperAccountFirstAlert.stakeUsd,50);
-  assert.ok(token?.firstAlert,'Baseline First Alert did not occur on $6K-$10K mock trade');
-  assert.ok(token.firstAlert.alertFdvUsd>=6000,
-   'First Alert must remain inside focused band');
-  assert.ok(token.selectiveV21,'Original 2.1 must start from real First Alert');
+  // First Alert's NEW sniper source is intentionally separate from
+  // the original $6K-$10K baseline feeding restored 2.1.
+  assert.ok(token?.firstAlert,'Independent $4K-$6.9K First Alert sniper was not observed');
+  assert.ok(token.firstAlert.alertFdvUsd>=4000&&
+   token.firstAlert.alertFdvUsd<=6900);
+  assert.equal(token.firstAlert.sniperMode,'FIRST_ALERT_SNIPER_V1');
+  assert.ok(token.firstSignal,'Original focus baseline must still exist for restored 2.1');
+  assert.ok(token.firstSignal.capUsd>=6000&&token.firstSignal.capUsd<=10000,
+   'Selective 2.1 must retain $6K-$10K baseline');
+  assert.ok(token.selectiveV21,'Original 2.1 must start from the independent baseline');
   assert.equal(token.selectiveV21.alertSource,'FIRST_ALERT');
   assert.ok(token.selectiveV21.alertFdvUsd>=6000);
   assert.notEqual(token.selectiveV21.mode,'EARLY_FLOW_CONFIRMATION');

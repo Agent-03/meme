@@ -32,7 +32,12 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=process.env.TEST_MOCK_FOCUSED==='1'?
+  const caps=process.env.TEST_MOCK_SNIPER_JUMP==='1'?
+   // Sniper qualifies near $4.3K, then next genuine trade jumps to
+   // $11K: paper account must NOT fill. Selective 2.1 must still see
+   // its genuine $6K–$10K original baseline after the subsequent drop.
+   [40,40.5,41,43,110,72,72.3,72.5,72.7,73,73.5,76,75,70,68,63]:
+   process.env.TEST_MOCK_FOCUSED==='1'?
    [40,40.5,41,41.5,42,43,44,45,46,48,50,52,50,47,43]:
    [62,62.4,62.8,63.5,64,65.5,66.2,69,72,75,73,69,65.5,60,59];
   const wallets=['WalletA','WalletB','WalletC','WalletD','WalletA','WalletB',

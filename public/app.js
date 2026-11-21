@@ -374,7 +374,7 @@ function makeInspector(t){
  for(const [key,name,note]of [
   ['primary','PRIMARY PAPER','Confirmed momentum + target/stop rules'],
   ['momentum','MOMENTUM SHADOW','Same paper entry; optional early exit'],
-  ['firstAlert','FIRST ALERT','Dedicated $1,000 / $50 paper account; next observed-trade entry, any-sell exit'],
+  ['firstAlert','SNIPER FIRST ALERT','Independent $4K–$6.9K / $50 paper entry; sell / +8% / 6s fast exit intent'],
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
   ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
@@ -609,7 +609,9 @@ function focusTradeCard(r){
    ' · Entry: '+focusCap(r.entryFdvUsd)+
    ' · Stake: '+focusCap(r.stakeUsd)));
   if(r.fundingMode==='FIRST_ALERT_FUNDED_V1'){
-   detail.append(e('p',null,'FIRST ALERT FUNDED ACCOUNT · $50 virtual stake · independent of 2.1'));
+   detail.append(e('p',null,r.sniperMode?
+    'SNIPER FIRST ALERT · $4K–$6.9K observed entry only · $50 funded · next-trade paper exit':
+    'LEGACY FIRST ALERT FUNDED · older entry/exit rules preserved'));
   }else if(r.strategy==='firstAlert'){
    detail.append(e('p',null,'LEGACY FIRST ALERT COMPARISON · not funded from current $1,000 account'));
   }
@@ -716,6 +718,7 @@ function renderPaperAccount(){
  $(prefix+'Note').textContent=
   'FUNDED OPEN '+num(first.open??0,0)+
   ' · CLOSED '+num(first.closed??0,0)+
+  ' · CAP REJECTS '+num(state.firstAlert?.sniper?.cancelledCap??0,0)+
   ' · PENDING EXIT '+num(first.pendingExitIntents??0,0)+
   ' · CAN FUND '+num(first.slotsAffordable??0,0)+' more $50 entries'+
   ' · LEGACY UNFUNDED '+num(first.legacyUnfundedPositions??0,0)+
@@ -818,12 +821,24 @@ function renderMarketSentiment(){
    (reasons.length?reasons.slice(0,3).map(x=>x.replaceAll('_',' ').toLowerCase()).join(' · '):
     'waiting for verified flow')+'.';
 }
+function focusSafeSniper(x){
+ const range=x?.sniperEntryBandUsd;
+ return {enabled:x?.sniperEnabled===true,
+  min:Number.isFinite(range?.[0])?range[0]:4000,
+  max:Number.isFinite(range?.[1])?range[1]:6900};
+}
 function renderFocusPortfolio(){
  renderPaperAccount();
  const original=state.focus?.selectiveV21;
  const profileLabel=$('focusEarly');
+ const sniper=focusSafeSniper(state.focus?.firstAlert);
+ $('focusSniper').textContent=sniper.enabled?
+  'FIRST ALERT SNIPER '+focusCap(sniper.min)+' – '+focusCap(sniper.max)+
+   ' · HARD OBSERVED ENTRY CAP':'FIRST ALERT SNIPER DISABLED';
  if(profileLabel)profileLabel.textContent=original?.originalDirectAndPullback?
-  '2.1 ORIGINAL RESTORED · First Alert signals only · 12% chase cap · 2 BUY confirmations':
+  '2.1 ORIGINAL BASELINE · '+focusCap(state.focus?.entryMinUsd??6000)+
+   '–'+focusCap(state.focus?.entryMaxUsd??10000)+
+   ' · independent of Sniper · 2 BUY confirmations':
   '2.1 PROFILE NOT VERIFIED';
  const focus=state.focus||{},lab=state.strategyLab||{};
  $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
@@ -932,7 +947,7 @@ function render(){
    usd(firstAlert.totalClosedRealizedProxyPnlUsd??0)+
   ' · MODEL ONLY '+num(firstAlert.executionQuality?.modeledClosed??0,0)+
    '/'+num(firstAlert.closed??0,0)+
-  ' · WATCH BAND '+$('focusBand').textContent:
+  ' · '+$('focusSniper').textContent:
   'FIRST ALERT OFF';
  $('capacityStatus').textContent='SLOTS '+num(capacity.confirmed??state.subscriptions??0,0)+
   '/'+num(capacity.slots??0,0)+' · FRESH '+num(capacity.discoveryReserveActive??0,0)+
