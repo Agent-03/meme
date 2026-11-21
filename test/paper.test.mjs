@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {DEFAULT_PAPER_RULES,stepPaper,paperSummary} from '../paper.mjs';
-const r={...DEFAULT_PAPER_RULES};
+// Existing single-tick trade-behavior tests opt out of the new timed-entry gate.
+const r={...DEFAULT_PAPER_RULES,minSignalConfirmMs:0,minQualifiedSamples:1,
+ minSampleSpacingMs:0,minPreviousBuySol3s:0};
 const T=200000;
 const metrics={buySol3s:1.8,buySol5s:2.2,netSol3s:1.2,
  uniqueBuyers3s:5,buyWalletConcentration5s:.32,coverageConfirmed:true};
@@ -81,9 +83,10 @@ test('exit warning closes paper trade at next live observation; no new-order con
  const pending=stepPaper(null,tick(1,6450),r).position;
  const open=stepPaper(pending,tick(2,6600),r).position;
  const a=stepPaper(open,tick(3,7000,T+1200,{
-  intelligence:{state:'EXIT_WARNING',metrics}}),r);
+  intelligence:{state:'EXIT_WARNING',metrics:{...metrics,buySol5s:.2,
+   sellSol5s:1.5,sells5s:8}}}),r);
  assert.equal(a.position.status,'CLOSED');
- assert.equal(a.position.exits[0].reason,'SELL_PRESSURE');
+ assert.equal(a.position.exits[0].reason,'CONFIRMED_SELL_PRESSURE');
 });
 test('dismissal cannot manufacture an exit price or pretend an open paper trade closed at profit',()=>{
  const pending=stepPaper(null,tick(1,6500),r).position;
@@ -121,4 +124,92 @@ test('an incomplete paper entry cancels on stream disconnect without a fabricate
  assert.equal(after.position.status,'CANCELLED');
  assert.equal(after.events[0].action,'CANCEL');
  assert.equal(after.position.entryFdvUsd,null);
+});
+
+
+test('timed entry waits three seconds and multiple eligible observations before simulated fill',()=>{
+ const rules={...DEFAULT_PAPER_RULES};
+ const sustained={...metrics,buySolPrevious3s:.7};
+ const x=(seq,at,override={})=>tick(seq,6500,at,{
+  intelligence:{state:'POTENTIAL_RUNNER',metrics:sustained},...override});
+ const start=stepPaper(null,x(1,T+200),rules);
+ assert.equal(start.position.status,'PENDING_ENTRY');
+ assert.equal(start.events[0].action,'SIGNAL');
+ const early=stepPaper(start.position,x(2,T+1100),rules);
+ assert.equal(early.position.status,'PENDING_ENTRY');
+ assert.equal(early.position.qualifiedSamples,2);
+ const almost=stepPaper(early.position,x(3,T+3100),rules);
+ assert.equal(almost.position.status,'PENDING_ENTRY');
+ const later=stepPaper(almost.position,x(4,T+3400),rules);
+ assert.equal(later.position.status,'OPEN');
+ assert.equal(later.events[0].waitedMs,3200);
+ assert.equal(later.events[0].qualifiedSamples>=2,true);
+});
+test('brief burst does not cause a paper purchase if later 3s buy flow vanishes',()=>{
+ const rules={...DEFAULT_PAPER_RULES};
+ const sustained={...metrics,buySolPrevious3s:.4};
+ const initial=stepPaper(null,tick(1,6300,T+100,{
+  intelligence:{state:'POTENTIAL_RUNNER',metrics:sustained}}),rules).position;
+ const weak={...sustained,buySol3s:.02,buySol5s:.5,netSol3s:-.01,uniqueBuyers3s:1};
+ const pending=stepPaper(initial,tick(2,6300,T+3300,{
+  intelligence:{state:'PINNED_MONITORING',metrics:weak}}),rules);
+ assert.equal(pending.position.status,'PENDING_ENTRY');
+ assert.ok(pending.position.pendingFailures.includes('INSUFFICIENT_3S_BUY_SOL'));
+ const expired=stepPaper(pending.position,tick(3,6200,T+10000,{
+  intelligence:{state:'PINNED_MONITORING',metrics:weak}}),rules);
+ assert.equal(expired.position.status,'CANCELLED');
+ assert.equal(expired.events[0].reason,'TIMED_CONFIRMATION_EXPIRED');
+ assert.ok(expired.events[0].failedChecks.includes('INSUFFICIENT_3S_BUY_SOL'));
+});
+test('paper entry allows independently pinned monitoring token if flow remains aligned',()=>{
+ const rules={...DEFAULT_PAPER_RULES};
+ const goodMetrics={...metrics,buySolPrevious3s:.6};
+ let p=stepPaper(null,tick(1,6400,T+100,{
+  intelligence:{state:'POTENTIAL_RUNNER',metrics:goodMetrics}}),rules).position;
+ p=stepPaper(p,tick(2,6500,T+1200,{stage:'ENTRY_WATCH',
+  intelligence:{state:'PINNED_MONITORING',metrics:goodMetrics}}),rules).position;
+ const opened=stepPaper(p,tick(3,6550,T+3400,{stage:'ENTRY_WATCH',
+  intelligence:{state:'PINNED_MONITORING',metrics:goodMetrics}}),rules);
+ assert.equal(opened.position.status,'OPEN');
+});
+test('five-second buying dominance prevents a sticky EXIT_WARNING from closing a healthy trade',()=>{
+ let p=stepPaper(null,tick(1,6500),r).position;
+ p=stepPaper(p,tick(2,6600),r).position;
+ const goodFlow={...metrics,buySol5s:2.4,sellSol5s:.35,
+  sells5s:3,buySol3s:.7,buySolPrevious3s:1.4};
+ const result=stepPaper(p,tick(3,6900,T+3000,{
+  intelligence:{state:'EXIT_WARNING',metrics:goodFlow}}),r);
+ assert.equal(result.position.status,'OPEN');
+ assert.equal(result.events.length,0);
+});
+test('brief volume-down label after first profit cannot close remainder against healthy buying',()=>{
+ let p=stepPaper(null,tick(1,6500),r).position;
+ p=stepPaper(p,tick(2,6600),r).position;
+ p=stepPaper(p,tick(3,10300),r).position;
+ assert.equal(p.status,'OPEN');assert.ok(p.remainingFraction<1);
+ const healthy={...metrics,buySol5s:3.2,sellSol5s:.4,sells5s:3,
+  buySol3s:.7,buySolPrevious3s:2.5};
+ const result=stepPaper(p,tick(4,10150,T+5000,{
+  intelligence:{state:'MOMENTUM_WEAKENING',metrics:healthy}}),r);
+ assert.equal(result.position.status,'OPEN');
+ assert.equal(result.position.exits.length,1);
+ assert.equal(result.position.remainingFraction,.3);
+});
+test('original entry stop and targets still work after timed entry; result explains why and where it exited',()=>{
+ let p=stepPaper(null,tick(1,6500),r).position;
+ p=stepPaper(p,tick(2,6600),r).position;
+ const loss=stepPaper(p,tick(3,6200),r);
+ const data=paperSummary(loss.position);
+ assert.equal(data.status,'CLOSED');
+ assert.equal(data.lastExitReason,'BELOW_ENTRY');
+ assert.equal(data.lastExitObservedFdvUsd,6200);
+ assert.match(data.reason,/below entry/i);
+});
+test('positive five-second volume prevents an arbitrary timed close at 60 seconds',()=>{
+ let p=stepPaper(null,tick(1,6500),r).position;
+ p=stepPaper(p,tick(2,6600),r).position;
+ const healthy={...metrics,buySol5s:2,sellSol5s:.5,buySol3s:.8};
+ const held=stepPaper(p,tick(3,8500,T+62000,{
+  intelligence:{state:'PINNED_MONITORING',metrics:healthy}}),r);
+ assert.equal(held.position.status,'OPEN');
 });
