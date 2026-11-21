@@ -2,6 +2,45 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## Trade-feed watchdog and quota-aware monitoring
+
+A connected PumpDev WebSocket, successful authentication, or subscription
+acknowledgment does **not** mean trade events are currently arriving. MEME
+RADAR tracks the most recent provider trade, the most recent token launch,
+launches since the last trade and the first live trade confirmation.
+
+The `/api/state` and `/api/health` endpoints expose `feed.status`:
+`HEALTHY` (actual recent trade received), `STALE` (trade-delivery gap while
+new launches continue), `QUOTA_LIMITED` (either an **explicit** provider
+quota error or a **locally enforced** estimated limit), `DISCONNECTED`,
+`QUIET`, `AWAITING_COVERAGE` and `AWAITING_TRADES`.
+
+`STALE` requires at least one confirmed subscription, a sufficiently old
+trade observation (45 seconds by default) AND at least three newly received
+launches after the latest trade. This is evidence of a trade stream that may
+have stopped, **not proof** that the provider quota was exhausted. A quiet
+market with no new launches is not falsely labelled as confirmed quota loss.
+The dashboard distinguishes TRANSPORT CONNECTED from TRADE DATA FLOWING and
+shows the time of the last received trade.
+
+In `STALE`, the engine stops new watchlist/paper qualification and freezes
+discovery rotations without dropping existing subscriptions. The first actual
+trade that resumes clears the stall automatically. With an explicit provider
+quota message, or with `ENFORCE_LOCAL_QUOTA=1` and the estimated trade-message
+allowance exhausted, it pauses new discoveries and protects subscription
+coverage for existing OPEN and PENDING_ENTRY primary/First Alert positions.
+It cannot guarantee that the provider will send further trades after quota
+exhaustion; unfilled exit intents stay pending rather than fabricating a sale.
+
+`ENFORCE_LOCAL_QUOTA=0` remains the default. The local count is an
+**estimate only** and is not incorrectly presented as confirmed account
+consumption. The quota status is not verified through the provider dashboard.
+
+Configure `TRADE_FEED_STALE_MS=45000` and
+`TRADE_FEED_MIN_LAUNCHES=3` if needed. Every status change is journaled as
+a `feed_health_transition` for future audit ZIPs. No account reset, real
+orders, or historical backfill.
+
 ## First Alert strategy — independent paper-only experiment
 
 MEME RADAR now compares **three strategies side by side on each token**:
