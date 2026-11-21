@@ -1170,21 +1170,22 @@ if(!demo){
  for(const [mint,p] of new Map([
   ...[...paperPositions].filter(([,p])=>p.status==='OPEN'),
   ...[...shadowPositions].filter(([,p])=>p.status==='OPEN'),
-  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN')
+  ...[...firstAlertPositions].filter(([,p])=>p.status==='OPEN'),
+  ...[...runnerHoldPositions].filter(([,p])=>p.status==='OPEN')
  ])){
   if(dismissedEntries.has(mint)||!isValidMint(mint))continue;
   let t=items.get(mint);
   if(!t){
-   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint);
-   const anchor=paper?.openedAt??alert?.alertAt??p.openedAt??Date.now();
+   const paper=paperPositions.get(mint),alert=firstAlertPositions.get(mint),hold=runnerHoldPositions.get(mint);
+   const anchor=paper?.openedAt??alert?.alertAt??hold?.openedAt??p.openedAt??Date.now();
    const original=pinnedEntries.get(mint);
    t=normalizeMetadataToken({mint,name:original?.name||'Recovered paper position',
     symbol:original?.symbol||'PAPER',marketCapSol:null});
-   t.launched=paper?.signalAt??alert?.alertAt??anchor;
+   t.launched=paper?.signalAt??alert?.alertAt??hold?.alertAt??anchor;
    t.entryPinnedAt=original?.pinnedAt??anchor;
    t.firstSignal=original?.firstSignal||{
     at:t.entryPinnedAt,setupType:'RECOVERED_OPEN_POSITION',
-    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??null};
+    capUsd:paper?.entryFdvUsd??alert?.alertFdvUsd??hold?.entryFdvUsd??null};
    t.stage='ENTRY_WATCH';
    pinnedEntries.set(mint,{mint,pinnedAt:t.entryPinnedAt,name:t.name,
     symbol:t.symbol,firstSignal:t.firstSignal});
@@ -1193,8 +1194,9 @@ if(!demo){
   // Snapshot could exist without a persisted pin or with stale token statuses.
   t.paperStatus=paperPositions.get(mint)?.status??null;
   t.firstAlertStatus=firstAlertPositions.get(mint)?.status??null;
+  t.runnerHoldStatus=runnerHoldPositions.get(mint)?.status??null;
   t.paperSeq=Math.max(t.paperSeq||0,positionSequenceFloor(
-   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint)));
+   paperPositions.get(mint),shadowPositions.get(mint),firstAlertPositions.get(mint),runnerHoldPositions.get(mint)));
   if(!isPinned(t)){
    t.entryPinnedAt=t.entryPinnedAt??p.openedAt??p.alertAt??Date.now();
    t.firstSignal=t.firstSignal??{at:t.entryPinnedAt,
@@ -1243,6 +1245,7 @@ function state(){
  const retries=allPinned.filter(t=>t.retryAfter>now);
  const uncoveredPaper=[...items.values()].filter(t=>t.paperStatus==='OPEN'&&!t.tracking);
  const uncoveredFirstAlert=[...items.values()].filter(t=>t.firstAlertStatus==='OPEN'&&!t.tracking);
+ const uncoveredRunnerHold=[...items.values()].filter(t=>t.runnerHoldStatus==='OPEN'&&!t.tracking);
  const capacityInfo={
   slots:maxSubscriptions,discoveryPaused:health.discoveryPaused||health.status==='STALE',
   discoveryPauseReason:health.discoveryPaused||health.status==='STALE'?health.reason:null,
@@ -1258,8 +1261,11 @@ function state(){
   pendingRequests:active.size-confirmed.size,confirmed:confirmed.size,
   unmonitoredOpenPaper:uncoveredPaper.length,
   unmonitoredOpenFirstAlert:uncoveredFirstAlert.length,
+  unmonitoredOpenRunnerHold:uncoveredRunnerHold.length,
   warning:[
    health.status==='STALE'||health.status==='QUOTA_LIMITED'?health.reason:null,
+   uncoveredRunnerHold.length?uncoveredRunnerHold.length+
+    ' OPEN Runner Hold positions lack live trade coverage; stops and exits cannot be observed.':null,
    uncoveredFirstAlert.length?uncoveredFirstAlert.length+
     ' OPEN First Alert positions lack live trade coverage; a sell cannot trigger a simulated exit until observations resume.':null,
    uncoveredPaper.length?uncoveredPaper.length+
@@ -1299,6 +1305,11 @@ function state(){
    shadow:(()=>{
     const p=shadowPositions.get(t.mint);
     const summary=shadowSummary(p,paperRules);
+    return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
+   })(),
+   runnerHold:(()=>{
+    const p=runnerHoldPositions.get(t.mint);
+    const summary=runnerHoldSummary(p);
     return summary?{...summary,monitoring:coverageSummary(p,t,health.status)}:null;
    })(),
    firstAlert:(()=>{
@@ -1347,6 +1358,7 @@ function state(){
   feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
   tradeQuality:tradeDedup.status(),
   rules:{entryMinUsd:rules.entryMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyMinUsd:rules.earlyMinUsd,breakoutMaxUsd:rules.breakoutMaxUsd,
