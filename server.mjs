@@ -78,7 +78,7 @@ const paperRules={...DEFAULT_PAPER_RULES,
  feeBpsPerSide:Number(process.env.PAPER_FEE_BPS||30),
  maxHoldMs:Number(process.env.PAPER_MAX_HOLD_MS||60000)
 };
-const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||5))));
+const maxPaperPositions=Math.max(1,Math.min(50,Math.floor(Number(process.env.MAX_OPEN_PAPER_POSITIONS||20))));
 for(const key of ['stakeUsd','entryMinUsd','entryMaxUsd','firstTargetUsd',
  'finalTargetUsd','firstTakeFraction','entrySlippageBps','exitSlippageBps','feeBpsPerSide','maxHoldMs']){
  if(!Number.isFinite(paperRules[key])||paperRules[key]<0)
