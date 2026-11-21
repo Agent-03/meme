@@ -12,6 +12,12 @@ export const DEFAULT_PAPER_RULES=Object.freeze({
  postTakeProfitTrailPct:0.12,postTpFadeMinDrawdownPct:0.05,
  postExitPeakStepPct:0.08,
  minBuyers3s:3,minBuySol3s:0.6,minBuySol5s:1,
+ fastVolumeEnabled:true,fastConfirmMs:650,fastMinQualifiedSamples:2,
+ fastMinSampleSpacingMs:180,fastMinBuySol5s:3.0,
+ fastMinBuyers3s:2,fastMinBuyers5s:2,fastMinBuys5s:3,
+ fastMinBuySol3s:0.6,fastMinNetSol3s:0.2,
+ fastBuySellRatio5s:1.5,fastMaxConcentration:0.85,
+ fastMaxDrawdownPct:0.10,fastMaxAgeMs:25000,
  minNetSol3s:0.25,maxWalletConcentration:0.8,
  hardStopBufferPct:0.005,armBreakEvenGainPct:0.01
 });
@@ -50,7 +56,62 @@ export function paperEntryFailures(x,r=DEFAULT_PAPER_RULES){
   reasons.push('CONCENTRATED_BUY_WALLET');
  return reasons;
 }
-function signalAligned(x,r){return paperEntryFailures(x,r).length===0}
+// Independent FAST_VOLUME route: it is not gated on the three-wallet Runner
+// label, but still requires genuine short-window BUY SOL, separate addresses,
+// positive flow, fresh provider data, and no risk/collapse state.
+// Qualifying at the current timestamp does NOT simulate a fill.
+export function fastVolumeFailures(x,r=DEFAULT_PAPER_RULES){
+ const m=x.intelligence?.metrics||{},reasons=[];
+ if(!r.fastVolumeEnabled)return ['FAST_VOLUME_DISABLED'];
+ if(x.tracking!==true||m.coverageConfirmed!==true)reasons.push('FAST_STREAM_UNVERIFIED');
+ if(['EXIT_WARNING','MOMENTUM_WEAKENING','DATA_GAP','DATA_STALE','NOT_MONITORED'].includes(x.intelligence?.state))
+  reasons.push('FAST_ADVERSE_SIGNAL');
+ if(x.entryDismissed||x.stage==='REJECTED'||x.stage==='EXPIRED')
+  reasons.push('FAST_TOKEN_INELIGIBLE');
+ if(!good(x.fdvUsd)||x.fdvUsd<r.entryMinUsd||x.fdvUsd>r.entryMaxUsd)
+  reasons.push('FAST_FDV_OUTSIDE_ENTRY_BAND');
+ if(!Number.isFinite(x.launchAt)||x.now-x.launchAt>r.fastMaxAgeMs)
+  reasons.push('FAST_LAUNCH_TOO_OLD');
+ if(!Number.isFinite(x.quoteAt)||x.now-x.quoteAt>r.quoteMaxAgeMs)
+  reasons.push('FAST_STALE_QUOTE');
+ if(!Number.isFinite(x.lastTradeAt)||x.now-x.lastTradeAt>1200)
+  reasons.push('FAST_STALE_TRADE_FEED');
+ if(!Number.isFinite(m.buySol5s)||m.buySol5s<r.fastMinBuySol5s)
+  reasons.push('FAST_INSUFFICIENT_5S_BUY_SOL');
+ if(!Number.isFinite(m.buySol3s)||m.buySol3s<r.fastMinBuySol3s)
+  reasons.push('FAST_INSUFFICIENT_3S_BUY_SOL');
+ if(!Number.isFinite(m.netSol3s)||m.netSol3s<r.fastMinNetSol3s)
+  reasons.push('FAST_WEAK_3S_NET_BUYING');
+ if(!Number.isFinite(m.sellSol5s)||
+  !Number.isFinite(m.buySol5s)||m.buySol5s<m.sellSol5s*r.fastBuySellRatio5s)
+  reasons.push('FAST_FIVE_SECOND_BUY_DOMINANCE_FAILED');
+ if(!Number.isFinite(m.uniqueBuyers3s)||m.uniqueBuyers3s<r.fastMinBuyers3s)
+  reasons.push('FAST_TOO_FEW_3S_BUYERS');
+ if(!Number.isFinite(m.uniqueBuyers5s)||m.uniqueBuyers5s<r.fastMinBuyers5s)
+  reasons.push('FAST_TOO_FEW_5S_BUYERS');
+ if(!Number.isFinite(m.buys5s)||m.buys5s<r.fastMinBuys5s)
+  reasons.push('FAST_TOO_FEW_5S_BUY_TRADES');
+ if(!Number.isFinite(m.buyWalletConcentration5s)||m.buyWalletConcentration5s>r.fastMaxConcentration)
+  reasons.push('FAST_CONCENTRATED_OR_UNVERIFIED_WALLET_FLOW');
+ if(!Number.isFinite(m.drawdownFromObservedPeakPct)||
+  m.drawdownFromObservedPeakPct>r.fastMaxDrawdownPct)
+  reasons.push('FAST_OBSERVED_DRAWDOWN_TOO_LARGE');
+ if(m.volumeFadeConfirmed===true)reasons.push('FAST_CONFIRMED_VOLUME_FADE');
+ return reasons;
+}
+export function paperEntryAssessment(x,r=DEFAULT_PAPER_RULES){
+ const normalFailures=paperEntryFailures(x,r);
+ const fastFailures=fastVolumeFailures(x,r);
+ const fastEligible=r.fastVolumeEnabled!==false&&fastFailures.length===0;
+ const normalEligible=normalFailures.length===0;
+ // If both qualify, take fast route only when its stronger flow is proven.
+ const mode=fastEligible?'FAST_VOLUME':normalEligible?'STANDARD':null;
+ return {mode,eligible:mode!==null,
+  normalFailures,fastFailures,
+  selectedFailures:mode?[]:normalFailures,
+  note:'Observations only; neither route verifies coordinated ownership, tradeability or an executable fill'};
+}
+function signalAligned(x,r){return paperEntryAssessment(x,r).eligible}
 const makeEvent=(action,p,now,extra={})=>({
  type:'paper_trade',at:now,mint:p.mint,action,
  status:p.status,entryFdvUsd:p.entryFdvUsd??null,
@@ -101,9 +162,10 @@ export function paperSummary(p,mark=null,r=DEFAULT_PAPER_RULES){
   lastExitReason:p.lastExitReason??p.exits?.at(-1)?.reason??null,
   lastExitObservedFdvUsd:p.lastExitObservedFdvUsd??p.exits?.at(-1)?.observedFdvUsd??null,
   lastExitAt:p.lastExitAt??p.exits?.at(-1)?.at??null,
-  confirmationMs:r.minSignalConfirmMs??0,
+  confirmationMs:p.route==='FAST_VOLUME'?r.fastConfirmMs??650:r.minSignalConfirmMs??0,
   pendingFailures:p.pendingFailures||[],
-  qualifiedSamples:p.qualifiedSamples??null,
+  qualifiedSamples:p.qualifiedSamples??null,route:p.route??'STANDARD',
+  routeConfirmationMs:p.route==='FAST_VOLUME'?r.fastConfirmMs:r.minSignalConfirmMs,
   postExitPeakObservedFdvUsd:p.postExitPeakObservedFdvUsd??null,
   postExitPeakAt:p.postExitPeakAt??null,
   targets:[r.firstTargetUsd,r.finalTargetUsd],
@@ -118,8 +180,9 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
  if(!r.enabled)return {position:p,events};
  const isTick=!!x.isNewTrade&&Number.isSafeInteger(x.seq);
  if(!p){
-  if(!isTick||!signalAligned(x,r))return {position:null,events};
-  p={mint:x.mint,status:'PENDING_ENTRY',signalAt:x.now,
+  const assessment=isTick?paperEntryAssessment(x,r):null;
+  if(!assessment?.eligible)return {position:null,events};
+  p={mint:x.mint,status:'PENDING_ENTRY',route:assessment.mode,signalAt:x.now,
    signalSequence:x.seq,signalFdvUsd:x.fdvUsd,
    expiresAt:x.now+r.maxEntryWaitMs,entryFdvUsd:null,
    qualifiedSamples:1,lastQualifiedAt:x.now,pendingFailures:[],
@@ -130,6 +193,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
    ruleSnapshot:{...r}};
   events.push(makeEvent('SIGNAL',p,x.now,{signalFdvUsd:x.fdvUsd,
    observedSequence:x.seq,setup:x.intelligence?.state,
+   route:p.route,
    evidence:{...x.intelligence?.metrics}}));
   return {position:p,events};
  }
@@ -139,7 +203,11 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   // Never treat the signaling tick as a fill. Wait for real time to pass,
   // sample real new trades, and require a healthy adjacent 3-second window.
   const nextTick=isTick&&x.seq>p.signalSequence;
-  const failures=nextTick?paperEntryFailures(x,r):p.pendingFailures||[];
+  const failures=nextTick?(p.route==='FAST_VOLUME'?
+   fastVolumeFailures(x,r):paperEntryFailures(x,r)):p.pendingFailures||[];
+  const confirmMs=p.route==='FAST_VOLUME'?r.fastConfirmMs:r.minSignalConfirmMs;
+  const sampleMin=p.route==='FAST_VOLUME'?r.fastMinQualifiedSamples:r.minQualifiedSamples;
+  const spacing=p.route==='FAST_VOLUME'?r.fastMinSampleSpacingMs:r.minSampleSpacingMs;
   if(nextTick){
    p.pendingFailures=failures;
    p.lastObservedFdvUsd=x.fdvUsd;
@@ -148,7 +216,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
     // sustained signal; require two fresh eligible samples after a lapse.
     p.qualifiedSamples=0;p.lastQualifiedAt=null;
    }else if(p.lastQualifiedAt===null||
-    x.now-(p.lastQualifiedAt??p.signalAt)>=(r.minSampleSpacingMs??650)){
+    x.now-(p.lastQualifiedAt??p.signalAt)>=(spacing??650)){
     p.qualifiedSamples=(p.qualifiedSamples??0)+1;
     p.lastQualifiedAt=x.now;
    }
@@ -160,14 +228,15 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
    events.push(makeEvent('CANCEL',p,x.now,{reason:p.reason,
     failedChecks:p.pendingFailures||[],qualifiedSamples:p.qualifiedSamples,
     waitedMs:x.now-p.signalAt}));
-  }else if(nextTick&&failures.includes('FDV_ABOVE_ENTRY_BAND')){
+  }else if(nextTick&&(failures.includes('FDV_ABOVE_ENTRY_BAND')||
+   p.route==='FAST_VOLUME'&&failures.includes('FAST_FDV_OUTSIDE_ENTRY_BAND')&&x.fdvUsd>r.entryMaxUsd)){
    p.status='CANCELLED';p.closedAt=x.now;p.reason='FDV_ABOVE_ENTRY_BAND';
    events.push(makeEvent('CANCEL',p,x.now,{reason:p.reason,failedChecks:failures,
     observedSequence:x.seq,waitedMs:x.now-p.signalAt}));
   }else if(nextTick&&!failures.length&&
-   x.now-p.signalAt>=(r.minSignalConfirmMs??0)&&
-   (p.qualifiedSamples||1)>=(r.minQualifiedSamples??1)&&
-   ((r.minPreviousBuySol3s??0)===0||
+   x.now-p.signalAt>=(confirmMs??0)&&
+   (p.qualifiedSamples||1)>=(sampleMin??1)&&
+   (p.route==='FAST_VOLUME'||(r.minPreviousBuySol3s??0)===0||
     (Number.isFinite(x.intelligence?.metrics?.buySolPrevious3s)&&
      x.intelligence.metrics.buySolPrevious3s>=r.minPreviousBuySol3s))){
     p.status='OPEN';p.openedAt=x.now;p.entrySequence=x.seq;p.entryFdvUsd=x.fdvUsd;
@@ -177,7 +246,7 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
     p.bestObservedFdvUsd=x.fdvUsd;
     p.reason='Paper opened after timed multi-observation confirmation; next live trade proxy';
     events.push(makeEvent('OPEN',p,x.now,{observedSequence:x.seq,
-     waitedMs:x.now-p.signalAt,qualifiedSamples:p.qualifiedSamples,
+     waitedMs:x.now-p.signalAt,qualifiedSamples:p.qualifiedSamples,route:p.route,
      observedPrevious3sBuySol:x.intelligence.metrics.buySolPrevious3s??null,
      assumedEntrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide}));
   }
