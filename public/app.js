@@ -836,7 +836,9 @@ function renderFocusPortfolio(){
   'FIRST ALERT SNIPER '+focusCap(sniper.min)+' – '+focusCap(sniper.max)+
    ' · HARD OBSERVED ENTRY CAP':'FIRST ALERT SNIPER DISABLED';
  if(profileLabel)profileLabel.textContent=original?.originalDirectAndPullback?
-  '2.1 ORIGINAL RESTORED · First Alert signals only · 12% chase cap · 2 BUY confirmations':
+  '2.1 ORIGINAL BASELINE · '+focusCap(state.focus?.entryMinUsd??6000)+
+   '–'+focusCap(state.focus?.entryMaxUsd??10000)+
+   ' · independent of Sniper · 2 BUY confirmations':
   '2.1 PROFILE NOT VERIFIED';
  const focus=state.focus||{},lab=state.strategyLab||{};
  $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
