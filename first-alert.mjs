@@ -113,6 +113,7 @@ export function stepFirstAlert(previous,x,r=DEFAULT_FIRST_ALERT_RULES,{newAlert=
      }),
      triggerAt:intent.triggerAt,triggerSequence:intent.triggerSequence,
      triggerFdvUsd:intent.triggerFdvUsd,triggerTradeSide:intent.triggerTradeSide,
+     coverageGapAfterTrigger:!!intent.coverageGapAfterTrigger,
      waitMs:x.now-intent.triggerAt
     };
     p.exits.push(exit);p.status='CLOSED';p.closedAt=x.now;
