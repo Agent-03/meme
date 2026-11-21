@@ -641,6 +641,7 @@ function handleMessage(raw){
     if(t.tracking)coverageGap(t,Date.now(),'provider_auth_lost');
     t.tracking=false;
     updateSignal(t,Date.now());
+    updatePaper(t,Date.now(),false);
    }
    active.clear();confirmed.clear();requestedAt.clear();
   }
@@ -698,6 +699,7 @@ function connect(){
    if(t.tracking)coverageGap(t,Date.now(),'websocket_disconnected');
    t.tracking=false;
    updateSignal(t,Date.now());
+   updatePaper(t,Date.now(),false);
   }
   active.clear();confirmed.clear();requestedAt.clear();
   if(!shuttingDown)setTimeout(connect,retry).unref?.();retry=Math.min(30000,retry*2);emit();
