@@ -374,6 +374,21 @@ async function refreshSolPrice(){
  emit();
 }
 restoreSnapshot();
+// Entries are durable even if the recent-trade snapshot is missing or incomplete.
+if(!demo){
+ for(const [mint,pin] of pinnedEntries){
+  if(items.has(mint)||dismissedEntries.has(mint)||
+   !/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(mint))continue;
+  const t=normalizeMetadataToken({mint,name:pin.name,symbol:pin.symbol});
+  t.launched=pin.pinnedAt;
+  t.entryPinnedAt=pin.pinnedAt;
+  t.entryDismissed=false;
+  t.stage='ENTRY_WATCH';
+  t.decisionReason='Pinned entry restored from durable watchlist; live subscription pending';
+  items.set(mint,t);
+  enqueueMetadata(t);
+ }
+}
 if(!demo){connect();void refreshSolPrice();setInterval(refreshSolPrice,60000).unref?.();setInterval(saveSnapshot,2000).unref?.()}
 else{
  solUsd=150;solUsdTime=Date.now();solUsdSource='synthetic demo';
