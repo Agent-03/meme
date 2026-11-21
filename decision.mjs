@@ -157,7 +157,13 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&liveEligible(t))
   .sort((a,b)=>subscriptionPriority(b,solUsd,rules,now)-
    subscriptionPriority(a,solUsd,rules,now));
- const fresh=regular.filter(t=>t.stage==='QUEUED'&&now-t.launched<=30000);
+ // Reserve discovery capacity through the initial observation, not only until ack.
+ // Otherwise newly acknowledged samples would be evicted immediately by old pinned Entries.
+ const fresh=regular.filter(t=>
+  (t.stage==='QUEUED'&&now-t.launched<=30000)||
+  (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
+   now-t.startedTrackingAt<Math.min(15000,rules.maxSampleMs)&&
+   now-t.launched<=45000));
  const reserve=Math.min(Math.max(0,Math.floor(Number(discoveryReserve)||0)),fresh.length,
   Math.max(0,slots-(pins.length?1:0)));
  const pinnedSelected=pins.slice(0,Math.max(0,slots-reserve));
