@@ -59,6 +59,27 @@ test('real server provider->dedup->market->paper ledger->stop->journal pipeline'
   assert.equal(state.firstAlert.enabled,true);
   assert.equal(state.runnerHold.enabled,true);
   assert.equal(state.strategyLab.rows.length,6);
+  const allTradeResponse=await fetch(url+'/api/trades?strategy=all&limit=50');
+  assert.equal(allTradeResponse.status,200);
+  const history=await allTradeResponse.json();
+  assert.equal(history.byStrategy.primary.closed,1);
+  assert.equal(history.byStrategy.shadow.closed,1);
+  assert.ok(history.byStrategy.firstAlert.total>=1);
+  assert.ok(history.byStrategy.runnerHold.total>=1);
+  assert.ok(history.rows.some(x=>x.mint===MINT&&x.strategy==='primary'&&
+   x.status==='CLOSED'));
+  const primaryHistory=await(await fetch(url+'/api/trades?strategy=primary&status=CLOSED')).json();
+  assert.equal(primaryHistory.total,1);
+  assert.equal(primaryHistory.rows[0].entryFdvUsd,token.paper.entryFdvUsd);
+  assert.equal(primaryHistory.rows[0].exitDetails[0].observedFdvUsd,
+   token.paper.exits[0].observedFdvUsd);
+  assert.equal((await fetch(url+'/api/trades?strategy=invalid')).status,400);
+  const csvResponse=await fetch(url+'/api/trades?strategy=primary&format=csv');
+  assert.equal(csvResponse.status,200);
+  assert.match(csvResponse.headers.get('content-type'),/text\/csv/);
+  const csv=await csvResponse.text();
+  assert.match(csv,/ENTRY/);
+  assert.match(csv,/EXIT_1/);
   assert.equal(state.strategyLab.executionVerified,false);
   assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').closed,1);
   assert.equal(state.strategyLab.rows.find(x=>x.key==='primary').modeledClosed,1);

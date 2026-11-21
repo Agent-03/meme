@@ -214,6 +214,20 @@ test('First Runner is displayed as a fifth independent paper strategy',()=>{
  assert.match(js,/FIRST RUNNER SIGNAL/);
 });
 
+test('trade history UI displays all six saved ledgers with paging, status filtering and exit-leg drilldown',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ for(const id of ['tradeHistory','historyRows','historyStrategyTabs','historyStatus',
+  'historySearch','historyPageSize','historyPrev','historyNext','historyExport'])
+  assert.ok(html.includes('id="'+id+'"'),'missing full-ledger UI '+id);
+ for(const field of ['/api/trades','HISTORY_STRATEGIES','exitDetails','pendingExit',
+  'renderTradeHistory','refreshTradeHistory','selectHistoryStrategy','aria-expanded'])
+  assert.ok(js.includes(field),'missing full trade history behavior '+field);
+ assert.ok(css.includes('.history-table'));
+ assert.ok(css.includes('.history-tabs'));
+ assert.ok(html.includes('not only recently visible tokens'));
+});
 test('Update F dashboard shows complete six-strategy execution-quality scoreboard and warnings',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
