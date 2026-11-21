@@ -304,9 +304,11 @@ test('early candidate can receive a real future First Alert and retry old defens
  p=stepSelectiveV21(p,earlyTick(6,6600),R).position;
  assert.equal(p.status,'PENDING_ENTRY');
  p=stepSelectiveV21(p,earlyTick(7,6650),R).position;
+ assert.equal(p.status,'PENDING_ENTRY','Old 350ms confirmation remains intact');
+ p=stepSelectiveV21(p,earlyTick(8,6670),R).position;
  assert.equal(p.status,'OPEN');
  assert.equal(p.mode,'DIRECT_CONFIRMATION');
- assert.equal(p.entryFdvUsd,6650);
+ assert.equal(p.entryFdvUsd,6670);
  assert.equal(v21PaperAccount(new Map([[mint,p]])).cashUsd,950);
 });
 test('early candidate that timed out can be rearmed only by a genuine new First Alert signal',()=>{
