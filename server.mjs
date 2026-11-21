@@ -11,7 +11,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
-import {captureExecutionEvidence} from './execution.mjs';
+import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
@@ -240,6 +240,7 @@ function paperStats(){
   unresolved:all.filter(p=>p.status==='UNRESOLVED').length,
   closedWithPositiveProxy:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
   totalClosedRealizedProxyPnlUsd:Math.round(closed.reduce((n,p)=>n+(p.realizedProxyPnlUsd||0),0)*100)/100,
+  executionQuality:summarizeExecutionCohort(all),
   stakeUsd:paperRules.stakeUsd,confirmationMs:paperRules.minSignalConfirmMs,
    fastVolume:{enabled:paperRules.fastVolumeEnabled,confirmationMs:paperRules.fastConfirmMs,
     minFiveSecondBuySol:paperRules.fastMinBuySol5s,minimumBuySellRatio:paperRules.fastBuySellRatio5s},
