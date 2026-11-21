@@ -37,7 +37,8 @@ const journal=journalEnabled?new EventJournal({
 let shuttingDown=false;
 function record(event){if(journal&&!shuttingDown)journal.append(event)}
 function journalState(){return journal?journal.status():{
- enabled:false,storage:null,queued:0,written:0,dropped:0,writeFailures:0,
+ enabled:false,storage:null,queued:0,inflight:0,buffered:0,written:0,dropped:0,
+ writeFailures:0,healthy:false,fullyFlushed:false,hasKnownGaps:false,
  lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
 }};
 const apiKey=process.env.PUMPDEV_API_KEY||'';
@@ -708,6 +709,23 @@ function updateSignal(t,now=Date.now()){
  }
  return next.changed;
 }
+const diagnosticSummaryMs=Number(process.env.PAPER_DIAGNOSTIC_SUMMARY_MS??60000);
+if(!Number.isFinite(diagnosticSummaryMs)||diagnosticSummaryMs<5000||
+ diagnosticSummaryMs>3600000)throw Error('Invalid PAPER_DIAGNOSTIC_SUMMARY_MS');
+const diagnosticCounters={checks:0,unchanged:0,transitions:0};
+let diagnosticSummaryAt=Date.now();
+function writeDiagnosticSummary(now=Date.now()){
+ if(now-diagnosticSummaryAt<diagnosticSummaryMs)return;
+ if(diagnosticCounters.checks>0)record({
+  type:'paper_diagnostic_summary',at:now,periodStartAt:diagnosticSummaryAt,
+  periodMs:now-diagnosticSummaryAt,checked:diagnosticCounters.checks,
+  suppressedUnchanged:diagnosticCounters.unchanged,
+  materialTransitions:diagnosticCounters.transitions,
+  note:'Change-only diagnostic events; unchanged periodic checks summarized without rewriting individual token diagnostics'
+ });
+ diagnosticCounters.checks=0;diagnosticCounters.unchanged=0;diagnosticCounters.transitions=0;
+ diagnosticSummaryAt=now;
+}
 function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
  if(!isPinned(t)||paperPositions.has(t.mint)||!paperRules.enabled)return;
  const assessment=paperEntryAssessment(x,paperRules);
@@ -728,10 +746,12 @@ function updatePaperDiagnostic(t,x,now,capacityBlocked=false){
  t.paperDiagnostic=report;
  const signature=status+'|'+assessment.mode+'|'+assessment.normalFailures.join(',')+'|'+
   assessment.fastFailures.join(',');
- if(signature!==t.paperDiagnosticLogKey||now-(t.paperDiagnosticLoggedAt||0)>=5000){
+ diagnosticCounters.checks++;
+ if(signature!==t.paperDiagnosticLogKey){
+  diagnosticCounters.transitions++;
   t.paperDiagnosticLogKey=signature;t.paperDiagnosticLoggedAt=now;
   record({type:'paper_entry_diagnostic',mint:t.mint,...report,at:now});
- }
+ }else diagnosticCounters.unchanged++;
 }
 function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!paperRules.enabled)return false;
@@ -1335,7 +1355,7 @@ else{
   emit();
  },270).unref?.();
 }
-setInterval(()=>{observeFeedState();sync();writeOutcomeCheckpoints();emit()},1000).unref?.();
+setInterval(()=>{observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();emit()},1000).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -1355,6 +1375,9 @@ function state(){
   discoverySelected:plan.discoveryActive,
   discoveryWaiting:plan.discoveryWaiting,
   freshLaunchesWaiting:plan.freshnessWaiting,
+  protectedTotal:plan.protectedTotal,protectedSelected:plan.protectedSelected,
+  protectedWaiting:plan.protectedWaiting.length,
+  agedPinnedWaiting:plan.agedPinnedWaiting,
   pinnedTotal:allPinned.length,
   pinnedSelected:allPinned.filter(t=>desired.has(t.mint)).length,
   pinnedWaiting:pinnedWaiting.length,retryingPinned:retries.length,
@@ -1375,6 +1398,8 @@ function state(){
     ' OPEN paper positions have no confirmed trade stream; stops cannot be simulated until coverage returns.':null,
    pinnedWaiting.length?pinnedWaiting.length+
     ' pinned Entries are awaiting provider capacity.':null,
+   plan.protectedWaiting.length?plan.protectedWaiting.length+
+    ' open/pending strategies cannot be monitored: all subscription slots are required.':null,
    plan.freshnessWaiting?plan.freshnessWaiting+
     ' new launches cannot receive initial trade samples because subscription slots are occupied.':null
   ].filter(Boolean).join(' · ')||null
@@ -1463,7 +1488,8 @@ function state(){
    source:'local estimate; PumpDev dashboard is authoritative',
    note:'May differ if other apps share the key, provider drops events, or earlier usage was not observed.'
   },
-  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,journal:journalState(),
+  feed:health,price:{solUsd,at:solUsdTime,source:solUsdSource},capacity:capacityInfo,
+  diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
   runnerHold:summarizeRunnerHold(runnerHoldPositions,firstAlertPositions,runnerHoldRules.enabled),
