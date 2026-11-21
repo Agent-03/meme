@@ -154,46 +154,84 @@ export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.
  return tier+close+(t.tracking?180:0)+Math.max(0,200-age/1000);
 }
 
+// A paper position waiting for an entry or exit observation is mandatory
+// coverage even when it has no Entries pin. Never silently displace it for
+// fresh discovery or a dormant pinned watchlist token.
+export function requiresTradeCoverage(t){
+ return !t.entryDismissed&&(
+  ['OPEN','PENDING_ENTRY'].includes(t.paperStatus)||
+  ['OPEN','PENDING_ENTRY'].includes(t.firstAlertStatus)||
+  t.shadowStatus==='OPEN'||
+  t.runnerHoldStatus==='OPEN'||
+  ['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)
+ );
+}
 export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT_RULES,now=Date.now(),discoveryReserve=rules.discoveryReserve){
  const slots=clamp(Math.floor(Number(capacity)||0),0,1000);
- const liveEligible=t=>Number.isFinite(subscriptionPriority(t,solUsd,rules,now));
- const pins=tokens.filter(t=>!t.entryDismissed&&
-  (Number.isFinite(t.entryPinnedAt)||['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)))
-  .sort((a,b)=>Number(b.paperStatus==='OPEN'||b.firstAlertStatus==='OPEN'||b.runnerHoldStatus==='OPEN'||['OPEN','PENDING_ENTRY'].includes(b.firstRunnerStatus))-
-   Number(a.paperStatus==='OPEN'||a.firstAlertStatus==='OPEN'||a.runnerHoldStatus==='OPEN'||['OPEN','PENDING_ENTRY'].includes(a.firstRunnerStatus))||
-   Number(b.tracking)-Number(a.tracking)||
-   a.entryPinnedAt-b.entryPinnedAt);
- const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&
-  !['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)&&liveEligible(t))
-  .sort((a,b)=>subscriptionPriority(b,solUsd,rules,now)-
-   subscriptionPriority(a,solUsd,rules,now));
- // Reserve discovery capacity through the initial observation, not only until ack.
- // Otherwise newly acknowledged samples would be evicted immediately by old pinned Entries.
- const fresh=regular.filter(t=>
-  (t.stage==='QUEUED'&&now-t.launched<=30000)||
+ const requestedReserve=clamp(Math.floor(Number(discoveryReserve)||0),0,slots);
+ const eligible=tokens.filter(t=>t&&!t.entryDismissed&&
+  Number.isFinite(subscriptionPriority(t,solUsd,rules,now)));
+ const mandatory=eligible.filter(requiresTradeCoverage)
+  .sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
+   (a.entryPinnedAt??a.launched??0)-(b.entryPinnedAt??b.launched??0)||
+   a.mint.localeCompare(b.mint));
+ const selectedMandatory=mandatory.slice(0,slots);
+ const chosen=new Set(selectedMandatory.map(t=>t.mint));
+ // Recently created samples get discovery priority for their initial data,
+ // rather than automatically losing it as soon as an ACK arrives.
+ const candidates=eligible.filter(t=>!chosen.has(t.mint)&&!requiresTradeCoverage(t));
+ const fresh=candidates.filter(t=>
+  (t.stage==='QUEUED'&&now-t.launched<=30000&&now>=t.launched)||
   (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
    now-t.startedTrackingAt<Math.min(15000,rules.maxSampleMs)&&
-   now-t.launched<=45000));
- const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN'||t.firstAlertStatus==='OPEN'||t.runnerHoldStatus==='OPEN'||['OPEN','PENDING_ENTRY'].includes(t.firstRunnerStatus)).length;
- // A new launch should not evict a live OPEN paper position whose stop/TP
- // depends on receiving future trade observations. Report the capacity conflict
- // instead of pretending both streams can be monitored at once.
- const protectedPins=Math.max(pins.length?1:0,Math.min(openPaperCount,slots));
- const reserve=Math.min(Math.max(0,Math.floor(Number(discoveryReserve)||0)),fresh.length,
-  Math.max(0,slots-protectedPins));
- const pinnedSelected=pins.slice(0,Math.max(0,slots-reserve));
- const remaining=Math.max(0,slots-pinnedSelected.length);
- // Deliberately reserve first opportunities for newly launched, not continuously held older monitors.
- const discoverySelected=regular.slice(0,remaining);
- const selected=[...pinnedSelected,...discoverySelected];
+   now-t.launched<=45000&&now>=t.launched))
+  .sort((a,b)=>{
+   const aInitial=a.stage==='QUEUED'?1:0,bInitial=b.stage==='QUEUED'?1:0;
+   return bInitial-aInitial||Number(b.tracking)-Number(a.tracking)||
+    b.launched-a.launched||a.mint.localeCompare(b.mint);
+  });
+ const room=Math.max(0,slots-selectedMandatory.length);
+ const freshSelected=fresh.slice(0,Math.min(requestedReserve,room));
+ for(const t of freshSelected)chosen.add(t.mint);
+ // Aged pinned Entries remain visible in the watchlist but are soft
+ // monitoring priorities. They must not occupy all discovery capacity.
+ const remaining=candidates.filter(t=>!chosen.has(t.mint));
+ const rank=t=>{
+  const priority=subscriptionPriority(t,solUsd,rules,now);
+  if(!Number.isFinite(t.entryPinnedAt))return priority;
+  const age=now-t.entryPinnedAt;
+  // During active discovery, pin importance decays after two minutes.
+  // An OPEN/pending position NEVER reaches this optional-pin lane.
+  return age>=120000?6800+(t.tracking?150:0):100000+(t.tracking?500:0);
+ };
+ remaining.sort((a,b)=>rank(b)-rank(a)||
+  Number(b.tracking)-Number(a.tracking)||
+  b.launched-a.launched||a.mint.localeCompare(b.mint));
+ const selected=[...selectedMandatory,...freshSelected,
+  ...remaining.slice(0,Math.max(0,room-freshSelected.length))];
+ const selectedSet=new Set(selected.map(t=>t.mint));
+ const pinned=eligible.filter(t=>Number.isFinite(t.entryPinnedAt));
+ const regular=eligible.filter(t=>!Number.isFinite(t.entryPinnedAt)&&!requiresTradeCoverage(t));
+ const selectedFreshCount=fresh.filter(t=>selectedSet.has(t.mint)).length;
  return {
-  mints:selected.map(t=>t.mint),capacity:slots,reserveRequested:Number(discoveryReserve)||0,
-  reservedForFreshLaunches:reserve,pinnedTotal:pins.length,pinnedActive:pinnedSelected.length,
-  pinnedWaiting:pins.filter(t=>!pinnedSelected.includes(t)).map(t=>t.mint),
-  discoveryActive:discoverySelected.length,
-  discoveryWaiting:regular.filter(t=>!discoverySelected.includes(t)).length,
-  freshnessWaiting:fresh.filter(t=>!discoverySelected.includes(t)).length,
-  capacityConflict:pins.length>pinnedSelected.length
+  mints:selected.map(t=>t.mint),capacity:slots,
+  reserveRequested:Number(discoveryReserve)||0,
+  reservedForFreshLaunches:freshSelected.length,
+  pinnedTotal:pinned.length,
+  pinnedActive:pinned.filter(t=>selectedSet.has(t.mint)).length,
+  pinnedWaiting:pinned.filter(t=>!selectedSet.has(t.mint)).map(t=>t.mint),
+  discoveryActive:regular.filter(t=>selectedSet.has(t.mint)).length,
+  discoveryWaiting:regular.filter(t=>!selectedSet.has(t.mint)).length,
+  freshnessWaiting:fresh.length-selectedFreshCount,
+  protectedTotal:mandatory.length,
+  protectedSelected:selectedMandatory.length,
+  protectedWaiting:mandatory.slice(slots).map(t=>t.mint),
+  agedPinnedWaiting:pinned.filter(t=>!selectedSet.has(t.mint)&&
+   Number.isFinite(t.entryPinnedAt)&&now-t.entryPinnedAt>=120000).length,
+  capacityConflict:mandatory.length>slots,
+  note:mandatory.length>slots?
+   'Mandatory open/pending monitoring exceeds total slots; some protections are unavailable. Discovery cannot fix provider capacity.':
+   'Open and pending positions outrank all sampling. Fresh discovery reserve precedes optional long-lived pins.'
  };
 }
 export function chooseSubscriptions(tokens,capacity,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
