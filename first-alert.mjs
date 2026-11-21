@@ -1,5 +1,5 @@
 // Independent, observation-driven first-alert paper strategy.
-import {assessEntryExecution,assessExitExecution,summarizeExecution} from './execution.mjs';
+import {assessEntryExecution,assessExitExecution,summarizeExecution,summarizeExecutionCohort} from './execution.mjs';
 // No wallet, transaction submission or executable-order route.
 const valid=x=>typeof x==='number'&&Number.isFinite(x);
 const good=x=>valid(x)&&x>0;
@@ -205,6 +205,7 @@ export function summarizeFirstAlert(firstAlerts,paperPositions,enabled=true){
   pendingExits:all.filter(p=>p.status==='OPEN'&&p.pendingExit).length,
   winners:closed.filter(p=>p.realizedProxyPnlUsd>0).length,
   totalClosedRealizedProxyPnlUsd:sum(closed),
+  executionQuality:summarizeExecutionCohort(all),
   firstSellExits:closed.filter(p=>p.lastExitReason==='FIRST_OBSERVED_SELL').length,
   belowEntryExits:closed.filter(p=>p.lastExitReason==='FDV_BELOW_ENTRY').length,
   pairedWithPaper:paired.length,pairedFirstAlertPnlUsd:sum(paired),
