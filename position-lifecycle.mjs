@@ -8,7 +8,7 @@ export function positionSequenceFloor(...positions){
  let floor=0;
  for(const p of positions)if(p){
   floor=Math.max(floor,
-   ...['alertSequence','entrySequence','signalSequence','lastExitSequence']
+   ...['alertSequence','entrySequence','signalSequence','lastExitSequence','lastObservedSequence']
     .map(k=>floorValue(p[k])),
    floorValue(p.pendingExit?.triggerSequence),
    ...(p.exits||[]).map(e=>floorValue(e.observedSequence)));
@@ -40,7 +40,6 @@ export function transitionPositionOnDismiss(p,{at,strategy='paper_trade'}={}){
   remainingFraction:p.remainingFraction??0,
   pendingExit:result.pendingExit??null,
   ...(type==='shadow_trade'?{strategy:'FAST_MOMENTUM_FAILURE',shadowOnly:true}:{}),
-  ...(type==='runner_hold_trade'?{strategy:'RUNNER_HOLD',shadowOnly:true}:{}),
   ...(type==='first_alert_trade'?{strategy:'FIRST_ALERT_ANY_SELL',
    shadowOnly:true,alertAt:p.alertAt??null}:{}),
   ...(type==='runner_hold_trade'?{strategy:'RUNNER_HOLD',shadowOnly:true,
