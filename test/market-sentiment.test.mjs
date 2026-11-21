@@ -217,16 +217,23 @@ test('future $10K and later $20K events cannot leak into earlier regime scores',
  engine.calculate(observations,BASE+2200);
  const before=engine.status();
  const f=BASE+100000;
- trade(observations,MINTS[0],f,'buy',.5,90);
- trade(observations,MINTS[0],f+100,'buy',.5,110);
- trade(observations,MINTS[0],f+200,'buy',.5,210);
- trade(observations,MINTS[0],f+300,'buy',.5,215);
- assert.equal(observations.tokens.get(MINTS[0]).observedTenKCrossedAt,f+100);
- assert.equal(observations.tokens.get(MINTS[0]).observedRunnerContinuedAt,f+300);
+ // The base bullish fixture already crosses $10K. Use a NEW fifth
+ // token with crossings ONLY in the future, so this test fails if
+ // its future runner activity leaks into an earlier score.
+ observations.launch({mint:MINTS[4],at:f-100});
+ observations.coverage({mint:MINTS[4],at:f-50,kind:'CONFIRMED'});
+ trade(observations,MINTS[4],f,'buy',.5,90);
+ trade(observations,MINTS[4],f+100,'buy',.5,110);
+ trade(observations,MINTS[4],f+200,'buy',.5,210);
+ trade(observations,MINTS[4],f+300,'buy',.5,215);
+ assert.equal(observations.tokens.get(MINTS[4]).observedTenKCrossedAt,f+100);
+ assert.equal(observations.tokens.get(MINTS[4]).observedRunnerContinuedAt,f+300);
  engine.calculate(observations,BASE+2500);
  const after=engine.status();
- assert.equal(after.breakouts.observedTenKCrossers,0);
- assert.equal(after.breakouts.observedTenKToTwentyKContinuations,0);
+ assert.equal(after.breakouts.observedTenKCrossers,
+  before.breakouts.observedTenKCrossers);
+ assert.equal(after.breakouts.observedTenKToTwentyKContinuations,
+  before.breakouts.observedTenKToTwentyKContinuations);
  assert.equal(after.score,before.score);
  assert.deepEqual(after.factors,before.factors);
  assert.equal(after.coverage.coveredTrades3m,before.coverage.coveredTrades3m);
