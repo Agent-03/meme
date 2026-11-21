@@ -34,9 +34,9 @@ const maps=()=>({
 });
 test('all-strategy history reads ALL saved maps, including cancelled, open and pending',()=>{
  const result=listTradeHistory(maps());
- assert.equal(HISTORY_STRATEGIES.length,8);
+ assert.equal(HISTORY_STRATEGIES.length,9);
  assert.equal(result.total,8);
- assert.deepEqual(Object.values(result.byStrategy).map(x=>x.total),[2,1,1,1,1,1,1]);
+ assert.deepEqual(Object.values(result.byStrategy).map(x=>x.total),[2,1,1,1,1,1,1,0]);
  assert.equal(result.byStrategy.primary.open,1);
  assert.equal(result.byStrategy.firstAlert.cancelled,1);
  assert.equal(result.byStrategy.firstRunner.pending,1);
