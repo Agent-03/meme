@@ -350,6 +350,9 @@ function makeInspector(t){
  const liveSignalMetrics=e('div','fast-signal-metrics');
  liveSignalPanel.append(liveSignalStatus,liveSignalText,liveSignalMetrics);
  overview.append(liveSignalPanel);
+ overview.append(e('div','detail-label','FOCUSED EARLY-CAP ENTRY CHECK'));
+ const focusCheck=e('div','reason-panel','Awaiting a confirmed trade at $4K–$5.5K FDV.');
+ overview.append(focusCheck);
  const warnings=e('div','warning-panel');overview.append(warnings);
  overview.append(e('div','detail-label','CREATOR-DECLARED LINKS · UNVERIFIED'));
  const links=e('div','links');overview.append(links);
@@ -414,7 +417,7 @@ function makeInspector(t){
  compare.append(compareCards);
  grid.append(compare,overview,metrics,risks);
  $('detail').replaceChildren(grid);
- return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
+ return {mint:t.mint,imageBox,name,mintEl:mint,description,decisionPanel,warnings,links,social,socialText,fdv,chart,widgets,totals,lifetimeNote,facts,entryText,dismissButton,replayLink,liveSignalPanel,liveSignalStatus,liveSignalText,liveSignalMetrics,focusCheck,strategyCards,lastImage:t.image||null,linksHash:null,evidenceHash:null,chartHash:null};
 }
 function updateInspector(t){
  if(!inspector||inspector.mint!==t.mint)inspector=makeInspector(t);
@@ -434,6 +437,16 @@ function updateInspector(t){
   '  ·  PREVIOUS 3S BUY '+displayVol(metrics.buySolPrevious3s)+
   '  ·  DISTINCT BUYERS '+num(metrics.uniqueBuyers3s??0,0)+
   '  ·  CURRENT 3S SELL '+displayVol(metrics.sellSol3s);
+ const check=t.earlyCapDiagnostic??null,lower=state.focus?.entryMinUsd??4000,
+  upper=state.focus?.entryMaxUsd??5500;
+ o.focusCheck.textContent=check?
+  'LAST IN-BAND OBSERVATION '+usd(check.fdvUsd)+' · '+
+  (check.eligible?'FLOW QUALIFIED · NEXT DISTINCT OBSERVED TRADE REQUIRED':
+   'NO ENTRY · '+(check.failures||[]).join(' · ').replaceAll('_',' '))+
+  ' · 3S BUY '+num(check.buySol3s,3)+' SOL · WALLETS '+
+  num(check.buyerWallets3s,0):
+  'NO IN-BAND CHECK YET · WATCHING '+usd(lower)+'–'+usd(upper)+
+  ' FDV · requires fresh trade, buy participation, complete observed flow and next distinct trade.';
  function renderStrategy(key,position){
   const card=o.strategyCards[key];
   const quality=position?.execution??null;
