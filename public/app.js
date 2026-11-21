@@ -615,9 +615,29 @@ function render(){
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
  $('connection').replaceChildren(e('span','dot'),document.createTextNode(online?'CONNECTED':'RECONNECTING'));
- $('streamStatus').textContent=offline?'Local dashboard offline':online?'PumpDev stream connected':'Reconnecting…';
- $('streamNote').textContent=state.mode==='DEMO'?'SYNTHETIC DATA':state.authed?'Authenticated trade monitoring':'Launch only · waiting for trade authentication';
+ const feed=state.feed||{};
+ const feedStatus=offline?'DISCONNECTED':feed.status||'AWAITING_TRADES';
+ const serious=feedStatus==='STALE'||feedStatus==='QUOTA_LIMITED';
+ $('streamStatus').textContent=offline?'Local dashboard offline':
+  feedStatus==='QUOTA_LIMITED'?'TRADE DATA QUOTA LIMITED':
+  feedStatus==='STALE'?'TRADE FEED STALLED · LAUNCHES STILL ARRIVING':
+  online?'PumpDev transport connected':'Reconnecting…';
+ const lastTradeAge=Number.isFinite(feed.tradeAgeMs)?
+  ' · LAST TRADE '+num(feed.tradeAgeMs/1000,0)+'s ago':' · NO TRADE OBSERVED YET';
+ $('streamNote').textContent=state.mode==='DEMO'?'SYNTHETIC DATA':
+  serious?(feed.reason+lastTradeAge):
+  state.authed?'Authenticated trade monitoring'+lastTradeAge:
+  'Launch only · waiting for trade authentication';
  $('streamType').textContent=state.mode==='DEMO'?'SYNTHETIC DEMO':state.authed?'AUTHENTICATED':'LAUNCH-ONLY';
+ const statusLabel={
+  HEALTHY:'TRADES FLOWING',STALE:'TRADES STALE',QUOTA_LIMITED:'QUOTA LIMITED',
+  DISCONNECTED:'FEED DISCONNECTED',AWAITING_COVERAGE:'NO TRADE COVERAGE',
+  AWAITING_TRADES:'AWAITING TRADES',QUIET:'FEED QUIET'
+ };
+ const healthEl=$('feedHealthStatus');
+ healthEl.textContent=statusLabel[feedStatus]||feedStatus;
+ healthEl.dataset.status=feedStatus;
+ $('streamStatus').dataset.feedStatus=feedStatus;
  const journal=state.journal||{};
  const recLabel=journal.enabled?
   journal.dropped||journal.lastError?'REC DEGRADED':
@@ -667,8 +687,12 @@ function render(){
   (capacity.pinnedWaiting?' · '+capacity.pinnedWaiting+' PINNED WAITING':'');
  $('watches').textContent=num(tokens.filter(t=>t.social?.classification==='SOCIAL_WATCH').length,0);
  $('priceLabel').textContent=state.price?.solUsd?'SOL/USD '+usd(state.price.solUsd)+' · indicative FDV':'USD quote unavailable · only SOL FDV';
- $('quotaNote').textContent=state.quota?.source||'Local usage is an estimate; provider usage is authoritative';
+ $('quotaNote').textContent=(state.quota?.source||'Local usage is an estimate')+
+  (state.quota?.providerQuotaConfirmed?' · PROVIDER CONFIRMED LIMIT':
+   state.quota?.localQuotaReached?' · LOCAL COUNTER REACHED (NOT PROVIDER CONFIRMED)':'')+
+  (capacity.discoveryPaused?' · NEW DISCOVERY PAUSED':'');
  const warnings=[state.notice,capacity.warning,
+  serious&&!capacity.warning?feed.reason:null,
   state.journal?.lastError,
   state.journal?.dropped?state.journal.dropped+' observations NOT recorded: storage queue overflow':null
  ].filter(Boolean);
