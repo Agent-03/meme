@@ -18,6 +18,7 @@ export function normalizeTrade(event,receivedAt=Date.now()){
   wallet:typeof event.traderPublicKey==='string'?event.traderPublicKey:'',
   sol:quoteIsSol?(nonnegative(event.solAmount)??nonnegative(event.quoteAmount)):null,
   capSol:normalizeMarketCap(event),
+  tokenAmount:nonnegative(event.tokenAmount),
   signature:typeof event.signature==='string'?event.signature:''
  };
 }
