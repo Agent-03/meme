@@ -10,6 +10,7 @@ const safeN=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
 const total=(a,key)=>a.reduce((sum,t)=>sum+(safeN(t[key])??0),0);
 const normalize=(x,min,max)=>Math.max(min,Math.min(max,x));
 export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
+ const pinned=Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed;
  const trades=t.trades||[],m5=rollup(trades,5000,now),m15=rollup(trades,15000,now),m30=rollup(trades,30000,now);
  const capUsd=safeN(t.capSol)!==null&&safeN(solUsd)!==null&&solUsd>0?t.capSol*solUsd:null;
  const inZone=capUsd!==null&&capUsd>=rules.entryMinUsd&&capUsd<=rules.entryMaxUsd;
@@ -52,14 +53,20 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   Math.min(25,Math.max(0,(m15.buySol??0)-(m15.sellSol??0))*24)+
   Math.min(15,(m15.buyShare??0)*15)+(m5.buys>0?10:0)),0,100);
  let stage=t.stage||'QUEUED',reason=t.decisionReason||'New launch: waiting for initial trade sample';
- if(stage==='REJECTED'||stage==='EXPIRED'){
+ if((stage==='REJECTED'||stage==='EXPIRED')&&!pinned){
   return {stage,reason,strength,capUsd,inZone,qualified:false,warnings,
    creator:{wallet:creator||null,sells:creatorSales.length,sellSol:total(creatorSales,'sol'),
     initialBuySol:t.creatorInitialBuySol??null,absorbed:creatorAbsorbed,postSaleBuyers:new Set(postCreatorSell.map(x=>x.wallet).filter(Boolean)).size},
    early:{wallets:earlyWallets.size,buySol:earlyVol,shareOfObservedEarlyBuySol:earlyAllVol>0?earlyVol/earlyAllVol:null,linkedOwnerConfirmed:false,coverage:'partial'},
    dropPct:drop,flow:{'5s':m5,'15s':m15,'30s':m30}};
  }
- if(collapse){
+ if(pinned){
+  stage='ENTRY_WATCH';
+  reason=collapse?
+   'RISK ALERT: severe observed valuation decline and selling; remains pinned until manually dismissed':
+   qualified?'Entry criteria currently active; long-term subscription pinned until dismissal':
+   'Entry signal no longer active; long-term subscription remains pinned until dismissed';
+ }else if(collapse){
   stage='REJECTED';reason='Rug-like collapse suspected: >=40% observed FDV drop plus heavy selling (not proof of fraud)';
  }else if(t.startedTrackingAt!==null&&t.startedTrackingAt!==undefined&&t.tracking){
   if(qualified){stage='ENTRY_WATCH';reason='In $9K–$10K zone with sustained buying from distinct wallets and positive SOL flow';}
@@ -80,6 +87,8 @@ export function analyzeToken(t,now=Date.now(),solUsd=null,rules=DEFAULT_RULES){
   dropPct:drop,flow:{'5s':m5,'15s':m15,'30s':m30}};
 }
 export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.now()){
+ if(t.entryDismissed)return -Infinity;
+ if(Number.isFinite(t.entryPinnedAt))return 100000+(t.tracking?500:0);
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
  const usd=typeof t.capSol==='number'&&typeof solUsd==='number'?t.capSol*solUsd:null;
  // Very high FDV launches are outside this experimental early-entry strategy.
