@@ -60,3 +60,25 @@ test('browser frontend parses as JavaScript',()=>{
  assert.ok(css.includes('.lane-grid[data-active-lane="entry"]'));
  assert.ok(js.includes("activeLane=button.dataset.laneTab"));
 });
+
+
+test('automation-first dashboard has no landing hero and preserves all three scrollable lanes',()=>{
+ const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
+ const css=readFileSync(new URL('../public/app.css',import.meta.url),'utf8');
+ const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
+ assert.ok(!html.includes('class="hero"'),'Landing hero should be removed');
+ assert.ok(!html.includes('class="stats"'),'Oversized stats cards should be removed');
+ for(const id of ['streamStatus','activityFeed','launchList','subscriptionList','entryList']){
+  assert.ok(html.includes('id="'+id+'"'),'Missing automation element '+id);
+ }
+ assert.ok(css.includes('overflow-y:auto'),'Scroll containers must allow vertical wheel scrolling');
+ assert.ok(css.includes('overscroll-behavior-y:contain'),'Lane scroll should not leak to page');
+ assert.ok(js.includes('function drawLane('),'Stable DOM reconciliation required');
+ assert.ok(!js.includes('scroll.replaceChildren(fragment)'),'Do not replace the scroll container during live updates');
+ assert.ok(js.includes('function updateNumber('),'Real number animation helper must be present');
+ assert.ok(js.includes('duration:105'),'Fast 105ms transitions required');
+ assert.ok(js.includes('function observeActivity('),'Ticker must be backed by actual stream state');
+ assert.ok(js.includes("function dismissEntry("),'Manual dismissal must remain available');
+ assert.ok(css.includes('border-radius:12px'),'Compact rounded token cards required');
+ assert.ok(css.includes('prefers-reduced-motion'),'Honor reduced motion preference');
+});
