@@ -143,8 +143,13 @@ export function stepPaper(previous,x,r=DEFAULT_PAPER_RULES){
   if(nextTick){
    p.pendingFailures=failures;
    p.lastObservedFdvUsd=x.fdvUsd;
-   if(!failures.length&&x.now-(p.lastQualifiedAt??p.signalAt)>=r.minSampleSpacingMs){
-    p.qualifiedSamples=(p.qualifiedSamples||1)+1;
+   if(failures.length){
+    // Do not let two separated volume bursts combine into an apparently
+    // sustained signal; require two fresh eligible samples after a lapse.
+    p.qualifiedSamples=0;p.lastQualifiedAt=null;
+   }else if(p.lastQualifiedAt===null||
+    x.now-(p.lastQualifiedAt??p.signalAt)>=(r.minSampleSpacingMs??650)){
+    p.qualifiedSamples=(p.qualifiedSamples??0)+1;
     p.lastQualifiedAt=x.now;
    }
   }
