@@ -369,7 +369,7 @@ function makeInspector(t){
   ['runnerHold','RUNNER HOLD','Same First Alert entry; protective and flow-aware exits'],
   ['firstRunner','FIRST RUNNER','First confirmed runner signal; next observed trade'],
   ['selectiveFirstAlert','SELECTIVE FIRST ALERT 2.0','Original selective entry screen, unchanged'],
-  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','Defensive / pullback / $8K–$11K strong continuation; $50 paper entry']
+  ['selectiveV21','SELECTIVE FIRST ALERT 2.1','$3K–$6K early confirmation / old defensive fallback; $50 paper']
  ]){
   const surface=e('div','strategy-card'),heading=e('div','strategy-card-heading',name);
   const status=e('div','strategy-card-status','NO TRADE');
@@ -442,6 +442,14 @@ function updateInspector(t){
    position.pendingExit?'WAITING FOR NEXT OBSERVED FILL PROXY':null,
    key==='runnerHold'?'IGNORED SMALL SELLS '+num(position.ignoredSmallSells??0,0):null,
    key==='selectiveV21'&&position.mode?'MODE '+position.mode.replaceAll('_',' '):null,
+   key==='selectiveV21'&&position.earlyScoutFdvUsd?
+    'EARLY SCOUT AT '+usd(position.earlyScoutFdvUsd):null,
+   key==='selectiveV21'&&position.entryEarlyEvidence?
+    'EARLY BUY FLOW '+num(position.entryEarlyEvidence.evidence?.buySol3s,2)+
+     ' SOL/3s · NET '+num(position.entryEarlyEvidence.evidence?.netSol3s,2)+
+     ' SOL · SCORE '+num(position.entryEarlyEvidence.score,0)+'/100':null,
+   key==='selectiveV21'&&position.earlyPromotedToBaseline?
+    'EARLY SCOUT DID NOT BUY · FALLBACK TO ORIGINAL FIRST ALERT':null,
    key==='selectiveV21'&&position.entryContinuationEvidence?
     'CONTINUATION QUALITY '+num(position.entryContinuationEvidence.adjustedScore,0)+
     ' /100 · 3S BUY '+num(position.entryContinuationEvidence.evidence?.buySol3s,2)+' SOL':null,
@@ -592,6 +600,15 @@ function focusTradeCard(r){
    ' · Entry: '+focusCap(r.entryFdvUsd)+
    ' · Stake: '+focusCap(r.stakeUsd)));
   if(r.reason)detail.append(e('p',null,r.reason));
+  if(r.entryEarlyEvidence){
+   const evidence=r.entryEarlyEvidence.evidence||{};
+   detail.append(e('p',null,'EARLY 3K–6K · score '+
+    num(r.entryEarlyEvidence.score,0)+'/100 · 3s buying '+
+    num(evidence.buySol3s,2)+' SOL · net '+
+    num(evidence.netSol3s,2)+' SOL · buyers '+
+    num(evidence.uniqueBuyers3s,0)+' · first scout FDV '+
+    focusCap(r.earlyScoutFdvUsd)));
+  }
   if(r.entryContinuationEvidence){
    const evidence=r.entryContinuationEvidence;
    detail.append(e('p',null,'STRONG CONTINUATION · quality '+
@@ -688,6 +705,12 @@ function renderPaperAccount(){
 }
 function renderFocusPortfolio(){
  renderPaperAccount();
+ const early=state.focus?.selectiveV21?.early;
+ const earlyLabel=$('focusEarly');
+ if(earlyLabel)earlyLabel.textContent=early?.enabled?
+  '2.1 EARLY SCOUT '+focusCap(early.entryRangeUsd?.[0])+' – '+
+  focusCap(early.entryRangeUsd?.[1])+' FDV · strong buying + 2 later BUYs':
+  '2.1 early scout off';
  const focus=state.focus||{},lab=state.strategyLab||{};
  $('focusBand').textContent=focusCap(focus.entryMinUsd??6000)+' – '+
   focusCap(focus.entryMaxUsd??10000)+' FDV';
@@ -698,7 +721,7 @@ function renderFocusPortfolio(){
   ' · '+(state.marketPulse?.status||'UNAVAILABLE')+' (observation only)';
  $('focusIntegrity').textContent=state.journal?.hasKnownGaps?
   'Journal gaps: reconstructed returns may be incomplete. No verified fills.':
-  'Three entry strategies share observed alerts. Selective 2.1 can enter strong $8K–$11K continuations; $50 paper only. No verified fills.';
+  'First Alert + Selective 2.0 remain unchanged at $6K–$10K. 2.1 independently scouts $3K–$6K before the alert, then uses the older defensive fallback. No verified fills.';
  for(const key of FOCUS_KEYS){
   const card=document.querySelector('.focus-card[data-focus="'+key+'"]');
   const result=lab.rows?.find(x=>x.key===key);

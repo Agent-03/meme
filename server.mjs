@@ -16,7 +16,7 @@ import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperP
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
 import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSelectiveFirstAlert,DEFAULT_SELECTIVE_FIRST_ALERT_RULES} from './selective-first-alert.mjs';
-import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
+import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,assessV21EarlyScout,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
 import {v21PaperAccount,DEFAULT_V21_ACCOUNT_RULES} from './selective-v21-account.mjs';
 import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
@@ -193,12 +193,31 @@ if(!(v21AccountRules.startingCashUsd>0&&v21AccountRules.stakeUsd>0&&
  throw Error('Invalid $1,000 paper account / $50 entry settings');
 const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  enabled:firstAlertRules.enabled&&process.env.SELECTIVE_V21_ENABLED!=='0',
+ // Retire new high-valuation continuation entries even if older local .env
+ // still contains SELECTIVE_V21_CONTINUATION_ENABLED=1. Historical rule
+ // snapshots, exits and existing positions remain untouched.
+ continuationEnabled:false,
+ earlyEnabled:process.env.SELECTIVE_V21_EARLY_ENABLED!=='0',
+ earlyMinFdvUsd:Number(process.env.SELECTIVE_V21_EARLY_MIN_FDV_USD??3000),
+ earlyMaxFdvUsd:Number(process.env.SELECTIVE_V21_EARLY_MAX_FDV_USD??6000),
+ earlySignalWindowMs:Number(process.env.SELECTIVE_V21_EARLY_SIGNAL_WINDOW_MS??20000),
+ earlyMaxWaitMs:Number(process.env.SELECTIVE_V21_EARLY_MAX_WAIT_MS??12000),
+ earlyMinBuySol3s:Number(process.env.SELECTIVE_V21_EARLY_MIN_BUY_SOL_3S??.75),
+ earlyMinNetSol3s:Number(process.env.SELECTIVE_V21_EARLY_MIN_NET_SOL_3S??.35),
+ earlyMinBuys3s:Number(process.env.SELECTIVE_V21_EARLY_MIN_BUYS_3S??3),
+ earlyMinBuyers3s:Number(process.env.SELECTIVE_V21_EARLY_MIN_BUYERS_3S??2),
+ earlyMaxSellBuyRatio:Number(process.env.SELECTIVE_V21_EARLY_MAX_SELL_BUY_RATIO??.4),
+ earlyMaxWalletShare:Number(process.env.SELECTIVE_V21_EARLY_MAX_WALLET_SHARE??.8),
+ earlyMaxSpikePct3s:Number(process.env.SELECTIVE_V21_EARLY_MAX_SPIKE_PCT_3S??.70),
+ earlyMinQuality:Number(process.env.SELECTIVE_V21_EARLY_MIN_QUALITY??58),
+ earlyMaxChasePct:Number(process.env.SELECTIVE_V21_EARLY_MAX_CHASE_PCT??.45),
+ earlyConfirmSpacingMs:Number(process.env.SELECTIVE_V21_EARLY_CONFIRM_SPACING_MS??180),
  stakeUsd:v21AccountRules.stakeUsd,
  minBuySol3s:Number(process.env.SELECTIVE_V21_MIN_BUY_SOL_3S??.75),
  minimumQualityScore:Number(process.env.SELECTIVE_V21_MIN_QUALITY_SCORE??60),
  directWindowMs:Number(process.env.SELECTIVE_V21_DIRECT_WINDOW_MS??5000),
  recoveryWindowMs:Number(process.env.SELECTIVE_V21_RECOVERY_WINDOW_MS??25000),
- continuationEnabled:process.env.SELECTIVE_V21_CONTINUATION_ENABLED!=='0',
+ // Deliberately no new late-continuation entries in the early-scout release.
  continuationMinFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MIN_FDV_USD??8000),
  continuationMaxFdvUsd:Number(process.env.SELECTIVE_V21_CONTINUATION_MAX_FDV_USD??11000),
  continuationWindowMs:Number(process.env.SELECTIVE_V21_CONTINUATION_WINDOW_MS??25000),
@@ -218,7 +237,7 @@ const v21Rules={...DEFAULT_SELECTIVE_V21_RULES,
  exitSlippageBps:firstAlertRules.exitSlippageBps,
  feeBpsPerSide:firstAlertRules.feeBpsPerSide
 };
-if(!Object.entries(v21Rules).every(([k,v])=>['enabled','continuationEnabled'].includes(k)||Number.isFinite(v))||
+if(!Object.entries(v21Rules).every(([k,v])=>['enabled','continuationEnabled','earlyEnabled'].includes(k)||Number.isFinite(v))||
  v21Rules.minimumQualityScore<0||v21Rules.minimumQualityScore>100||
  v21Rules.directWindowMs<1000||v21Rules.recoveryWindowMs<v21Rules.directWindowMs||
  v21Rules.recoveryWindowMs>300000||v21Rules.minBuySol3s<=0||
@@ -242,7 +261,21 @@ if(!Object.entries(v21Rules).every(([k,v])=>['enabled','continuationEnabled'].in
  v21Rules.continuationMinAdjustedQuality<0||
  v21Rules.continuationMinAdjustedQuality>100||
  v21Rules.continuationConfirmSpacingMs<1||
- v21Rules.continuationConfirmSpacingMs>=v21Rules.minimumConfirmSpacingMs)
+ v21Rules.continuationConfirmSpacingMs>=v21Rules.minimumConfirmSpacingMs||
+ v21Rules.earlyMinFdvUsd<1000||v21Rules.earlyMaxFdvUsd<=v21Rules.earlyMinFdvUsd||
+ v21Rules.earlyMaxFdvUsd>10000||
+ v21Rules.earlySignalWindowMs<1000||v21Rules.earlySignalWindowMs>60000||
+ v21Rules.earlyMaxWaitMs<1000||v21Rules.earlyMaxWaitMs>v21Rules.recoveryWindowMs||
+ v21Rules.earlyMinBuySol3s<=0||v21Rules.earlyMinNetSol3s<=0||
+ v21Rules.earlyMaxSellBuyRatio<=0||v21Rules.earlyMaxSellBuyRatio>1||
+ v21Rules.earlyMaxWalletShare<=0||v21Rules.earlyMaxWalletShare>1||
+ v21Rules.earlyMaxSpikePct3s<=0||v21Rules.earlyMaxSpikePct3s>2||
+ v21Rules.earlyMinQuality<0||v21Rules.earlyMinQuality>100||
+ v21Rules.earlyMaxChasePct<0||v21Rules.earlyMaxChasePct>1||
+ !Number.isSafeInteger(v21Rules.earlyMinBuys3s)||v21Rules.earlyMinBuys3s<2||
+ !Number.isSafeInteger(v21Rules.earlyMinBuyers3s)||v21Rules.earlyMinBuyers3s<2||
+ v21Rules.earlyConfirmSpacingMs<1||
+ v21Rules.earlyConfirmSpacingMs>=v21Rules.minimumConfirmSpacingMs)
  throw Error('Invalid SELECTIVE_V21 strategy settings');
 const firstRunnerRules={...DEFAULT_FIRST_RUNNER_RULES,
  enabled:!focusEnabled&&process.env.FIRST_RUNNER_ENABLED!=='0',
@@ -1167,7 +1200,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,tradeSol=null){
  if(!v21Rules.enabled)return false;
  const prior=v21Positions.get(t.mint)||null;
- if(!prior&&!newAlert)return false;
+ if(!prior&&!newAlert&&!isNewTrade)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
  const x={mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
@@ -1176,16 +1209,39 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
   entryDismissed:!!t.entryDismissed,quoteAt:solUsdTime,
   executionEvidence:isNewTrade?executionEvidence:null,
   metrics:t.intelligence?.metrics??null,
-  spikePct3s:observedSpikePct3s(t,now,cap)};
+  spikePct3s:observedSpikePct3s(t,now,cap),
+  stage:t.stage,launchAt:t.launched,firstConfirmedAt:t.firstConfirmedAt,
+  coverageGaps:t.coverageGaps,creatorSellCount:t.decision?.creator?.sells??null
+ };
+ // A 3K-6K candidate must be identified from THIS genuine observed trade,
+ // before the first normal $6K-$10K First Alert even exists. We do not
+ // change the normal First Alert or Selective 2.0 signal conditions.
+ const earlyScout=!prior&&!newAlert&&isNewTrade&&!t.firstSignal?
+  assessV21EarlyScout(x,v21Rules):null;
+ const earlySignal=earlyScout?.eligible===true;
+ if(!prior&&!newAlert&&!earlySignal)return false;
+ const signal=newAlert?t.firstSignal:earlySignal?{
+  at:now,capUsd:fdvUsd,setupType:'EARLY_FLOW_SCOUT',
+  alertSource:'INDEPENDENT_V21_EARLY_SCOUT',
+  evidence:earlyScout.evidence,qualityScore:earlyScout.score,
+  observedSequence:x.seq
+ }:null;
  const before=v21PaperAccount(v21Positions,v21AccountRules);
  const {position,events,changed}=advanceSelectiveV21Ledger(v21Positions,x,v21Rules,
-  {newAlert,firstSignal:newAlert?t.firstSignal:null,canFund:before.canEnter});
+  {newAlert:(!prior&&(newAlert||earlySignal)),firstSignal:signal,
+   baselineAlert:!!prior&&newAlert,baselineSignal:newAlert?t.firstSignal:null,
+   canFund:before.canEnter});
  if(!position)return false;
  if(changed){
   t.selectiveV21Status=position.status;
   if(!events.length)queueV21Save();
  }
  if(events.length){
+  if(earlySignal)record({type:'selective_v21_early_scouter',mint:t.mint,at:now,
+   action:'EARLY_CANDIDATE_ONLY',firstObservedFdvUsd:fdvUsd,
+   observedSequence:x.seq,evidence:earlyScout.evidence,
+   score:earlyScout.score,paperOnly:true,
+   note:'First early scout observation is not a paper purchase; future BUY confirmations required'});
   for(const e of events)record(e);
   saveV21Positions();emit();
  }
@@ -1925,7 +1981,16 @@ function state(){
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
     minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
-    continuation:{enabled:v21Rules.continuationEnabled,
+    early:{enabled:v21Rules.earlyEnabled,
+     entryRangeUsd:[v21Rules.earlyMinFdvUsd,v21Rules.earlyMaxFdvUsd],
+     minBuySol3s:v21Rules.earlyMinBuySol3s,
+     minNetSol3s:v21Rules.earlyMinNetSol3s,
+     minBuys3s:v21Rules.earlyMinBuys3s,
+     minBuyers3s:v21Rules.earlyMinBuyers3s,
+     maxSellBuyRatio:v21Rules.earlyMaxSellBuyRatio,
+     confirmSpacingMs:v21Rules.earlyConfirmSpacingMs,
+     maxWatchMs:v21Rules.earlyMaxWaitMs},
+    continuation:{enabled:v21Rules.continuationEnabled,retired:true,
      entryRangeUsd:[v21Rules.continuationMinFdvUsd,v21Rules.continuationMaxFdvUsd],
      minBuySol3s:v21Rules.continuationMinBuySol3s,
      minNetSol3s:v21Rules.continuationMinNetBuySol3s,

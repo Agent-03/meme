@@ -18,6 +18,13 @@ export const DEFAULT_SELECTIVE_V21_RULES=Object.freeze({
  continuationMinBuys3s:4,continuationMinBuyers3s:3,
  continuationMaxSellBuyRatio:.35,continuationMaxWalletShare:.80,
  continuationMinAdjustedQuality:65,continuationConfirmSpacingMs:120,
+ earlyEnabled:true,earlyMinFdvUsd:3000,earlyMaxFdvUsd:6000,
+ earlySignalWindowMs:20000,earlyMaxWaitMs:12000,
+ earlyMinBuySol3s:.75,earlyMinNetSol3s:.35,
+ earlyMinBuys3s:3,earlyMinBuyers3s:2,
+ earlyMaxSellBuyRatio:.4,earlyMaxWalletShare:.8,
+ earlyMaxSpikePct3s:.70,earlyMinQuality:58,
+ earlyMaxChasePct:.45,earlyConfirmSpacingMs:180,
  minPullbackPct:.08,maxPullbackPct:.35,minReclaimPct:.04,
  maxReclaimBouncePct:.15,hardStopPct:.05,
  trailArmGainPct:.15,trailingStopPct:.10,
@@ -123,6 +130,53 @@ export function assessV21Continuation(x,r=DEFAULT_SELECTIVE_V21_RULES){
    observedSpikePct3s:finite(x.spikePct3s)?x.spikePct3s:null},
   note:'Paper-only $8K-$11K continuation: raw score spike penalty waived only behind strict buy-flow checks. No guaranteed executable fill.'};
 }
+// Independent early scout at an actually observed $3K-$6K FDV.
+// No same-observation entry. Fail closed if early launch coverage is unknown.
+export function assessV21EarlyScout(x,r=DEFAULT_SELECTIVE_V21_RULES){
+ const m=x.metrics||{},failures=[],quality=scoreV21Runner(x);
+ if(!r.earlyEnabled)failures.push('EARLY_DISABLED');
+ if(!freshTrade(x,r)||m.coverageConfirmed!==true||m.volumeComplete3s!==true||
+  !finite(m.lastTradeAgeMs)||m.lastTradeAgeMs>1500)
+  failures.push('EARLY_COVERAGE_UNVERIFIED');
+ if(!finite(x.fdvUsd)||x.fdvUsd<r.earlyMinFdvUsd||
+  x.fdvUsd>r.earlyMaxFdvUsd)failures.push('EARLY_OUTSIDE_FDV_BAND');
+ if(x.tradeSide!=='buy')failures.push('EARLY_NOT_BUY');
+ if(!finite(x.launchAt)||!finite(x.firstConfirmedAt)||
+  x.now<x.launchAt||x.now-x.launchAt>r.earlySignalWindowMs||
+  x.firstConfirmedAt-x.launchAt>5000||x.firstConfirmedAt<x.launchAt||
+  !Number.isSafeInteger(x.coverageGaps)||x.coverageGaps!==0)
+  failures.push('EARLY_LAUNCH_COVERAGE_INCOMPLETE');
+ if(!Number.isSafeInteger(x.creatorSellCount)||x.creatorSellCount!==0)
+  failures.push('EARLY_CREATOR_SOLD');
+ if(!finite(m.buySol3s)||m.buySol3s<r.earlyMinBuySol3s)
+  failures.push('EARLY_WEAK_3S_BUYING');
+ if(!finite(m.netSol3s)||m.netSol3s<r.earlyMinNetSol3s)
+  failures.push('EARLY_WEAK_3S_NET_BUYING');
+ if(!Number.isSafeInteger(m.buys3s)||m.buys3s<r.earlyMinBuys3s)
+  failures.push('EARLY_INSUFFICIENT_BUY_TRADES');
+ if(!Number.isSafeInteger(m.uniqueBuyers3s)||m.uniqueBuyers3s<r.earlyMinBuyers3s)
+  failures.push('EARLY_INSUFFICIENT_BUYERS');
+ if(!finite(m.sellSol3s)||m.sellSol3s<0||
+  !finite(m.buySol3s)||m.sellSol3s>m.buySol3s*r.earlyMaxSellBuyRatio)
+  failures.push('EARLY_EXCESSIVE_SELLING');
+ if(!finite(m.buyWalletConcentration5s)||
+  m.buyWalletConcentration5s>r.earlyMaxWalletShare)
+  failures.push('EARLY_CONCENTRATED_BUYING');
+ if(!finite(x.spikePct3s)||x.spikePct3s>r.earlyMaxSpikePct3s)
+  failures.push('EARLY_EXCESSIVE_3S_SPIKE');
+ if(quality.score<r.earlyMinQuality)failures.push('EARLY_QUALITY_TOO_LOW');
+ if(x.stage==='REJECTED'||x.stage==='EXPIRED'||x.entryDismissed)
+  failures.push('EARLY_TERMINAL_MONITORING');
+ return {eligible:failures.length===0,failures,score:quality.score,
+  evidence:{at:x.now,observedSequence:x.seq,fdvUsd:x.fdvUsd,
+   buySol3s:m.buySol3s??null,netSol3s:m.netSol3s??null,
+   sellSol3s:m.sellSol3s??null,buys3s:m.buys3s??null,
+   uniqueBuyers3s:m.uniqueBuyers3s??null,
+   concentration5s:m.buyWalletConcentration5s??null,
+   firstConfirmedAt:x.firstConfirmedAt,coverageGaps:x.coverageGaps,
+   spikePct3s:x.spikePct3s??null},
+  note:'Paper only. An early candidate is not a purchase; separate future buys required.'};
+}
 const updatedPeak=(p,x)=>{
  p.lastObservedFdvUsd=x.fdvUsd;
  p.peakAfterAlertUsd=Math.max(p.peakAfterAlertUsd??0,x.fdvUsd);
@@ -140,7 +194,8 @@ const confirmBuy=(p,x,r,mode)=>{
   p.confirmMode=mode;p.confirmBuys=1;p.firstConfirmAt=x.now;p.firstConfirmSequence=x.seq;
   return false;
  }
- const minimumSpacing=mode==='STRONG_CONTINUATION'?
+ const minimumSpacing=mode==='EARLY_FLOW_CONFIRMATION'?
+  r.earlyConfirmSpacingMs:mode==='STRONG_CONTINUATION'?
   r.continuationConfirmSpacingMs:r.minimumConfirmSpacingMs;
  if(x.seq<=p.firstConfirmSequence||x.now-p.firstConfirmAt<minimumSpacing)
   return false;
@@ -148,7 +203,8 @@ const confirmBuy=(p,x,r,mode)=>{
  return p.confirmBuys>=r.minimumConfirmationBuys;
 };
 export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
- {newAlert=false,firstSignal=null,canFund=true}={}){
+ {newAlert=false,firstSignal=null,canFund=true,
+  baselineAlert=false,baselineSignal=null}={}){
  const p=previous?structuredClone(previous):null,events=[];
  if(!r.enabled)return {position:p,events};
  if(!p){
@@ -157,6 +213,11 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   const q=scoreV21Runner(x);
   const pos={mint:x.mint,strategy:'SELECTIVE_FIRST_ALERT_V21',status:'WATCHING',
    alertAt:at,alertSequence:x.seq,
+   alertSource:firstSignal.setupType==='EARLY_FLOW_SCOUT'?'EARLY_SCOUT':'FIRST_ALERT',
+   earlyScoutAt:firstSignal.setupType==='EARLY_FLOW_SCOUT'?at:null,
+   earlyScoutFdvUsd:firstSignal.setupType==='EARLY_FLOW_SCOUT'?
+    (positive(firstSignal.capUsd)?firstSignal.capUsd:x.fdvUsd):null,
+   baselineSignalAt:null,earlyPromotedToBaseline:false,
    alertFdvUsd:positive(firstSignal.capUsd)?firstSignal.capUsd:x.fdvUsd,
    setupType:firstSignal.setupType||'UNKNOWN',openedAt:null,closedAt:null,
    entryFdvUsd:null,entrySequence:null,entryTradeSide:null,
@@ -170,11 +231,38 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
    confirmBuys:0,firstConfirmAt:null,confirmMode:null,
    qualityAtAlert:q,latestQuality:q,entryQuality:null,mode:null,
    screeningReasons:[],continuationScreen:null,continuationScreenSignature:null,
-   entryContinuationEvidence:null,ruleSnapshot:{...r},rulesetVersion:'2.1-continuation-v1',
+   entryContinuationEvidence:null,entryEarlyEvidence:null,
+   earlyScreen:null,ruleSnapshot:{...r},
+   rulesetVersion:firstSignal.setupType==='EARLY_FLOW_SCOUT'?
+    '2.1-early-3k6k-v1':r.continuationEnabled?
+    '2.1-continuation-v1':'2.1-defense-v1',
    reason:'Watching fresh trades for stable buy confirmation or measured pullback/reclaim'};
   events.push(journalEvent(pos,'ALERT',x.now,{observedSequence:x.seq,
    quality:q,reason:pos.reason}));
   return {position:pos,events};
+ }
+ // If the independent 3K-6K scout never entered, a future REAL
+ // First Alert may re-arm the old defensive 6K-10K setup (no same-tick fill).
+ if(baselineAlert&&baselineSignal&&
+  p.alertSource==='EARLY_SCOUT'&&p.openedAt===null&&
+  ['WATCHING','PENDING_ENTRY','CANCELLED'].includes(p.status)){
+  p.earlyPromotedToBaseline=true;p.baselineSignalAt=x.now;
+  p.alertSource='FIRST_ALERT';p.setupType=baselineSignal.setupType||'UNKNOWN';
+  p.alertAt=x.now;p.alertSequence=x.seq;
+  p.alertFdvUsd=positive(baselineSignal.capUsd)?baselineSignal.capUsd:x.fdvUsd;
+  p.status='WATCHING';p.closedAt=null;p.lastObservationSequence=x.seq;
+  p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
+  p.sawRiskSignal=false;p.confirmedPullback=false;
+  p.pullbackLowFdvUsd=null;p.pullbackSequence=null;
+  p.highWaterFdvUsd=positive(x.fdvUsd)?x.fdvUsd:null;
+  p.qualityAtAlert=scoreV21Runner(x);
+  p.reason='Observed real First Alert; waiting for fresh future buy confirmation';
+  events.push(journalEvent(p,'BASELINE_ALERT',x.now,{
+   observedSequence:x.seq,earlyScoutAt:p.earlyScoutAt,
+   originalEarlyScoutFdvUsd:p.earlyScoutFdvUsd,
+   baselineAlertFdvUsd:p.alertFdvUsd,
+   note:'No paper buy on baseline signal observation'}));
+  return {position:p,events};
  }
  // Continue outcome observations on previously excluded trades if token remains
  // covered by the baseline subscriptions. Lack of later observations is unknown.
@@ -193,9 +281,12 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   return {position:p,events};
  }
  if(p.status==='WATCHING'||p.status==='PENDING_ENTRY'){
-  if(x.now>p.alertAt+r.recoveryWindowMs){
+  const maxWatch=p.alertSource==='EARLY_SCOUT'?
+   Math.min(r.earlyMaxWaitMs,r.recoveryWindowMs):r.recoveryWindowMs;
+  if(x.now>p.alertAt+maxWatch){
    p.status='CANCELLED';p.closedAt=x.now;
-   p.reason='NO_CONFIRMED_ENTRY_WITHIN_RECOVERY_WINDOW';
+   p.reason=p.alertSource==='EARLY_SCOUT'?
+    'NO_EARLY_ENTRY_WITHIN_SIGNAL_WINDOW':'NO_CONFIRMED_ENTRY_WITHIN_RECOVERY_WINDOW';
    events.push(journalEvent(p,'CANCEL',x.now,{reason:p.reason,
     screeningReasons:p.screeningReasons}));
    return {position:p,events};
@@ -244,6 +335,13 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   const direct=x.now<=p.alertAt+r.directWindowMs&&
    !p.sawRiskSignal&&x.fdvUsd<=p.alertFdvUsd*(1+r.maxChasePct)&&
    finite(x.spikePct3s)&&x.spikePct3s<r.maxSpikePct3s;
+  const early=assessV21EarlyScout(x,r);
+  const earlyInTime=p.alertSource==='EARLY_SCOUT'&&
+   x.now<=p.alertAt+r.earlyMaxWaitMs;
+  const earlyWithinChase=positive(p.earlyScoutFdvUsd)&&
+   x.fdvUsd<=p.earlyScoutFdvUsd*(1+r.earlyMaxChasePct);
+  const earlyReady=earlyInTime&&earlyWithinChase&&early.eligible;
+  if(p.alertSource==='EARLY_SCOUT')p.earlyScreen=early;
   const continuationWindow=x.now<=p.alertAt+r.continuationWindowMs;
   const withinContinuationBand=x.fdvUsd>=r.continuationMinFdvUsd&&
    x.fdvUsd<=r.continuationMaxFdvUsd;
@@ -268,19 +366,26 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   // The continuation lane is allowed only inside the strict FDV ceiling.
   // When an actual pullback/reclaim is available, preserve its distinct
   // research entry mode; continuation is for runners that never retrace.
-  const setup=direct?'DIRECT_CONFIRMATION':
+  const setup=earlyReady?'EARLY_FLOW_CONFIRMATION':
+   p.alertSource==='EARLY_SCOUT'?null:
+   direct?'DIRECT_CONFIRMATION':
    recovery?'PULLBACK_RECLAIM':
    strongContinuation?'STRONG_CONTINUATION':null;
   const evaluated=entryFailuresV21(x,r);
   p.latestQuality=evaluated.quality;
-  p.screeningReasons=setup==='STRONG_CONTINUATION'?
+  p.screeningReasons=p.alertSource==='EARLY_SCOUT'?
+   (earlyWithinChase?early.failures:['EARLY_CHASE_LIMIT_EXCEEDED']):
+   setup==='STRONG_CONTINUATION'?
    continuation.failureReasons:evaluated.failures;
-  const entryFailures=setup==='STRONG_CONTINUATION'?
+  const entryFailures=setup==='EARLY_FLOW_CONFIRMATION'?
+   early.failures:setup==='STRONG_CONTINUATION'?
    continuation.failureReasons:evaluated.failures;
   if(!setup||entryFailures.length){
    p.status='WATCHING';p.confirmBuys=0;p.confirmMode=null;p.firstConfirmAt=null;
-   p.reason=!setup?'WAITING_FOR_DIRECT_RECLAIM_OR_STRONG_CONTINUATION':
-    'SCREENED: '+evaluated.failures.join(', ');
+   p.reason=!setup?(p.alertSource==='EARLY_SCOUT'?
+    'WAITING_FOR_STRONG_EARLY_FLOW_BELOW_6K':
+    'WAITING_FOR_DIRECT_OR_OBSERVED_RECLAIM'):
+    'SCREENED: '+entryFailures.join(', ');
    return {position:p,events};
   }
   p.status='PENDING_ENTRY';
@@ -299,6 +404,8 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
   p.entryQuality=evaluated.quality;p.entryLagMs=x.now-p.alertAt;
   p.entryContinuationEvidence=setup==='STRONG_CONTINUATION'?
    structuredClone(continuation):null;
+  p.entryEarlyEvidence=setup==='EARLY_FLOW_CONFIRMATION'?
+   structuredClone(early):null;
   p.entryExecution=assessEntryExecution({
    stakeUsd:p.stakeUsd,fdvUsd:x.fdvUsd,evidence:x.executionEvidence,
    entrySlippageBps:r.entrySlippageBps,feeBpsPerSide:r.feeBpsPerSide});
@@ -309,6 +416,7 @@ export function stepSelectiveV21(previous,x,r=DEFAULT_SELECTIVE_V21_RULES,
    entryMode:setup,entryQuality:p.entryQuality,entryExecution:p.entryExecution,
    stakeUsd:p.stakeUsd,
    continuationEvidence:p.entryContinuationEvidence,
+   earlyEvidence:p.entryEarlyEvidence,
    note:'Cash allocation: $50 of separate $1,000 virtual account; no wallet order'}));
   return {position:p,events};
  }
@@ -396,6 +504,11 @@ export function selectiveV21Summary(p){
   entryFdvUsd:p.entryFdvUsd,entryLagMs:p.entryLagMs??null,mode:p.mode,
   entryTradeSide:p.entryTradeSide,qualityAtAlert:p.qualityAtAlert,
   entryContinuationEvidence:p.entryContinuationEvidence??null,
+  entryEarlyEvidence:p.entryEarlyEvidence??null,
+  earlyScreen:p.earlyScreen??null,earlyScoutAt:p.earlyScoutAt??null,
+  earlyScoutFdvUsd:p.earlyScoutFdvUsd??null,
+  earlyPromotedToBaseline:!!p.earlyPromotedToBaseline,
+  alertSource:p.alertSource??'FIRST_ALERT',
   continuationScreen:p.continuationScreen??null,rulesetVersion:p.rulesetVersion??'2.1-original',
   latestQuality:p.latestQuality,entryQuality:p.entryQuality,
   screeningReasons:p.screeningReasons,reason:p.reason,stakeUsd:p.stakeUsd,
@@ -424,6 +537,10 @@ export function summarizeSelectiveV21(ledger,firstAlerts,enabled=true){
   closedRecovery:closed.filter(p=>p.mode==='PULLBACK_RECLAIM').length,
   enteredContinuation:all.filter(p=>p.mode==='STRONG_CONTINUATION').length,
   closedContinuation:closed.filter(p=>p.mode==='STRONG_CONTINUATION').length,
+  enteredEarly:all.filter(p=>p.mode==='EARLY_FLOW_CONFIRMATION').length,
+  closedEarly:closed.filter(p=>p.mode==='EARLY_FLOW_CONFIRMATION').length,
+  earlyProxyPnlUsd:sum(closed.filter(p=>p.mode==='EARLY_FLOW_CONFIRMATION')),
+  earlyCandidates:all.filter(p=>p.earlyScoutAt!=null).length,
   continuationProxyPnlUsd:sum(closed.filter(p=>p.mode==='STRONG_CONTINUATION')),
   seenContinuationCandidates:all.filter(p=>p.continuationScreen!==null).length,
   rejectedWithTenKObservation:rejected.filter(p=>p.observedTenK).length,

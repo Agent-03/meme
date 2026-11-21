@@ -2,6 +2,85 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
+## CURRENT: Selective 2.1 early-scout experiment ($3K–$6K FDV)
+
+The previous $8K–$11K high-valuation STRONG_CONTINUATION entry is **retired
+for new positions** in this release, even when a local `.env` still contains
+`SELECTIVE_V21_CONTINUATION_ENABLED=1`. Historical positions and any active
+positions continue using their saved `ruleSnapshot`, so there are no
+invented exits and no account reset. Prior continuation behavior remains
+documented below for audit history but is no longer the current strategy.
+
+**Why a new signal is necessary:** First Alert and Selective 2.0 are deliberately
+restricted by `FOCUS_ENTRY_MIN_USD=6000` and `FOCUS_ENTRY_MAX_USD=10000`.
+Changing only the 2.1 FDV min does *not* allow early entries. 2.1 now
+identifies a **separate causal early scout** using PumpDev trade observations
+while tokens are actually $3K–$6K; this does NOT pin a First Alert, change
+the baseline watch band, or fabricate a historical earlier buy.
+
+An early scout needs:
+- Confirmed observed trade coverage within 5 seconds of launch, zero
+  known coverage gaps, a healthy feed, valid SOL/USD and no observed
+  creator sell. Missing evidence fails closed.
+- Within the first 20 seconds: FDV **$3K–$6K**, ≥0.75 SOL 3-second buying,
+  ≥+0.35 SOL net buying, ≥3 buy transactions from ≥2 unique observed wallets;
+  3-second sellers must be ≤40% of buying, 5-second largest buyer share ≤80%,
+  and prior-observed 3-second FDV spike ≤70%.
+- Minimum independently recorded quality score 58/100, and no already
+  rejected/expired token. The qualifying observation is **WATCHING only**,
+  never a paper purchase.
+- Entry requires **two separate later qualifying BUY observations**, at
+  least 180ms apart, with the last observed entry still between $3K–$6K
+  and no more than 45% above the original early scout's FDV.
+- The existing **$1,000 virtual account / $50 per accepted entry** remains
+  unchanged. Stop triggers, partial exits, fees, and next-distinct-trade
+  simulated exit proxies remain unchanged.
+- An early candidate that did **not** buy may fall through to the old 2.1
+  direct/pullback strategy **only when a real $6K–$10K First Alert is
+  subsequently observed**. The transition itself is not a fill.
+  Only one trade per token; original First Alert and Selective 2.0 remain
+  separate unchanged baselines.
+
+The dashboard labels new early trades `EARLY FLOW CONFIRMATION`; the
+trade API, journal, CSV and replay retain signal origin and observed
+entry evidence. There is no automatic wallet execution and no guarantee of
+theoretical return. Early meme tokens can collapse faster than any stop.
+
+Local `.env` for the new strategy:
+
+```ini
+FOCUS_MODE=1
+FOCUS_ENTRY_MIN_USD=6000
+FOCUS_ENTRY_MAX_USD=10000
+SELECTIVE_V21_ENABLED=1
+SELECTIVE_V21_EARLY_ENABLED=1
+SELECTIVE_V21_EARLY_MIN_FDV_USD=3000
+SELECTIVE_V21_EARLY_MAX_FDV_USD=6000
+SELECTIVE_V21_EARLY_SIGNAL_WINDOW_MS=20000
+SELECTIVE_V21_EARLY_MAX_WAIT_MS=12000
+SELECTIVE_V21_EARLY_MIN_BUY_SOL_3S=0.75
+SELECTIVE_V21_EARLY_MIN_NET_SOL_3S=0.35
+SELECTIVE_V21_EARLY_MIN_BUYS_3S=3
+SELECTIVE_V21_EARLY_MIN_BUYERS_3S=2
+SELECTIVE_V21_EARLY_MAX_SELL_BUY_RATIO=0.40
+SELECTIVE_V21_EARLY_MAX_WALLET_SHARE=0.80
+SELECTIVE_V21_EARLY_MAX_SPIKE_PCT_3S=0.70
+SELECTIVE_V21_EARLY_MIN_QUALITY=58
+SELECTIVE_V21_EARLY_MAX_CHASE_PCT=0.45
+SELECTIVE_V21_EARLY_CONFIRM_SPACING_MS=180
+SELECTIVE_V21_CONTINUATION_ENABLED=0
+PAPER_ACCOUNT_STARTING_USD=1000
+PAPER_ACCOUNT_ENTRY_USD=50
+```
+
+**Evaluation:** Compare newly observed early entries with the original
+6K–10K baselines on the same live sessions. Track entry FDV, skipped
+early scouts, max observed FDV after alert, tail losses, realized
+paper P&L, actual account cash, and feed-gap uncertainty separately.
+Earlier entry may increase risk or lose money; it is not a proven edge.
+
+### Superseded history: $8K–$11K continuation experiment
+
 ## Selective 2.1 update — high-volume continuation around $10K FDV
 
 The original **12% chase limit is unchanged** for normal DIRECT_CONFIRMATION

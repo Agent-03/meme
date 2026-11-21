@@ -41,6 +41,20 @@ export function tradeHistoryRow(key,p,token=null){
   mint:p.mint,name:token?.name??null,symbol:token?.symbol??null,
   status:p.status??'UNKNOWN',
   route:p.route??p.setupType??null,entryMode:p.mode??null,
+  alertSource:p.alertSource??null,
+  earlyScoutAt:number(p.earlyScoutAt),
+  earlyScoutFdvUsd:number(p.earlyScoutFdvUsd),
+  earlyPromotedToBaseline:!!p.earlyPromotedToBaseline,
+  entryEarlyEvidence:p.entryEarlyEvidence?{
+   score:number(p.entryEarlyEvidence.score),
+   evidence:p.entryEarlyEvidence.evidence
+  }:null,
+  earlyScreen:p.earlyScreen?{
+   eligible:!!p.earlyScreen.eligible,
+   failures:p.earlyScreen.failures??[],
+   observedFdvUsd:number(p.earlyScreen.evidence?.fdvUsd),
+   score:number(p.earlyScreen.score)
+  }:null,
   rulesetVersion:p.rulesetVersion??null,
   continuationScreen:p.continuationScreen?{
    eligible:p.continuationScreen.eligible,
@@ -133,7 +147,9 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
   'trigger_fdv_usd','fraction','exit_reason','leg_proxy_pnl_usd',
   'position_realized_proxy_pnl_usd','execution_status','observed_sequence',
   'entry_mode','ruleset_version','continuation_raw_score',
-  'continuation_adjusted_score','continuation_screen_reasons'];
+  'continuation_adjusted_score','continuation_screen_reasons',
+  'alert_source','early_scout_fdv_usd','early_quality',
+  'early_buy_sol_3s','early_net_sol_3s','early_screen_reasons'];
  const lines=[headers.map(csvSafe).join(',')];
  // Complete unpaginated export, not limited by dashboard page size.
  const all=listTradeHistory(maps,{query:{...q,page:1,limit:100},tokens});
@@ -157,7 +173,12 @@ export function tradeHistoryCsv(maps,{query={},tokens=new Map()}={}){
   r.entryMode,r.rulesetVersion,
   r.entryContinuationEvidence?.rawScore??r.continuationScreen?.rawScore??null,
   r.entryContinuationEvidence?.adjustedScore??r.continuationScreen?.adjustedScore??null,
-  (r.continuationScreen?.failureReasons??[]).join('|')
+  (r.continuationScreen?.failureReasons??[]).join('|'),
+  r.alertSource,r.earlyScoutFdvUsd,
+  r.entryEarlyEvidence?.score??r.earlyScreen?.score??null,
+  r.entryEarlyEvidence?.evidence?.buySol3s??null,
+  r.entryEarlyEvidence?.evidence?.netSol3s??null,
+  (r.earlyScreen?.failures??[]).join('|')
  ].map(csvSafe).join(',');
  for(const r of rows){
   lines.push(line(r,r.openedAt===null?'NO_ENTRY':'ENTRY',r.openedAt??r.signalAt,

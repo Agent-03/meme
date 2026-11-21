@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {stepSelectiveV21,scoreV21Runner,entryFailuresV21,assessV21Continuation,
+import {stepSelectiveV21,scoreV21Runner,entryFailuresV21,assessV21Continuation,assessV21EarlyScout,
  DEFAULT_SELECTIVE_V21_RULES as R} from '../selective-first-alert-v21.mjs';
 import {v21PaperAccount} from '../selective-v21-account.mjs';
 const mint='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
@@ -220,4 +220,119 @@ test('continuation needs two separate buys at least 120ms apart',()=>{
  assert.equal(p.status,'PENDING_ENTRY');
  p=stepSelectiveV21(p,fastTick(4,10100,{now:100510}),R).position;
  assert.equal(p.status,'OPEN');
+});
+
+const earlyMetrics={...metrics,volumeComplete3s:true,buySol3s:1.1,
+ netSol3s:1.0,sellSol3s:.1,buys3s:4,uniqueBuyers3s:3,
+ buyWalletConcentration5s:.34};
+const earlyTick=(seq,fdv,extra={})=>tick(seq,{
+ now:100000+seq*220,fdvUsd:fdv,metrics:earlyMetrics,
+ spikePct3s:.12,launchAt:99990,firstConfirmedAt:100010,
+ coverageGaps:0,creatorSellCount:0,stage:'SAMPLING',...extra
+});
+const earlySignal={at:earlyTick(3,3500).now,capUsd:3500,setupType:'EARLY_FLOW_SCOUT'};
+const earlyAlert=()=>stepSelectiveV21(null,earlyTick(3,3500),R,{
+ newAlert:true,firstSignal:earlySignal}).position;
+test('early scout starts at $3.5K without any First Alert and buys on two LATER observations',()=>{
+ const x=earlyTick(3,3500);
+ assert.equal(assessV21EarlyScout(x).eligible,true);
+ let p=earlyAlert();
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.alertSource,'EARLY_SCOUT');
+ assert.equal(p.entryFdvUsd,null);
+ p=stepSelectiveV21(p,earlyTick(4,3600),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,earlyTick(5,3800),R).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.mode,'EARLY_FLOW_CONFIRMATION');
+ assert.equal(p.entrySequence,5);
+ assert.equal(p.entryFdvUsd,3800);
+ assert.equal(p.stakeUsd,50);
+ assert.equal(p.earlyScoutFdvUsd,3500);
+ assert.equal(p.entryEarlyEvidence.score>=58,true);
+ const account=v21PaperAccount(new Map([[mint,p]]));
+ assert.equal(account.availableCashUsd,950);
+});
+test('early scout refuses incomplete subscriptions, creator sells, concentration and weak buying',()=>{
+ for(const changes of [
+  {firstConfirmedAt:106000},
+  {coverageGaps:1},
+  {creatorSellCount:1},
+  {metrics:{...earlyMetrics,buySol3s:.5}},
+  {metrics:{...earlyMetrics,netSol3s:-.2}},
+  {metrics:{...earlyMetrics,uniqueBuyers3s:1}},
+  {metrics:{...earlyMetrics,buyWalletConcentration5s:.95}},
+  {metrics:{...earlyMetrics,sellSol3s:1.2}},
+  {metrics:{...earlyMetrics,volumeComplete3s:false}},
+  {stage:'EXPIRED'},
+  {fdvUsd:6800}
+ ]){
+  const scout=assessV21EarlyScout(earlyTick(4,3600,changes));
+  assert.equal(scout.eligible,false,JSON.stringify(changes));
+ }
+});
+test('early scout requires real separate buys spaced >=180ms; never backfills at signal price',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,3600),R).position;
+ p=stepSelectiveV21(p,earlyTick(5,3700,{now:100800}),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,earlyTick(6,3900,{now:101100}),R).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.entryFdvUsd,3900);
+});
+test('early watch rejects a leap beyond $6K instead of buying at a fictitious $5K',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,5900),R).position;
+ assert.equal(p.status,'WATCHING');
+ p=stepSelectiveV21(p,earlyTick(5,6800),R).position;
+ assert.notEqual(p.status,'OPEN');
+ assert.equal(p.entryFdvUsd,null);
+});
+test('early candidate can receive a real future First Alert and retry old defense without extra early buy',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,6300),R).position;
+ assert.equal(p.status,'WATCHING');
+ const later=earlyTick(5,6550);
+ p=stepSelectiveV21(p,later,R,{
+  baselineAlert:true,baselineSignal:{at:later.now,capUsd:6550,setupType:'EARLY_ACCUMULATION'}
+ }).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.earlyPromotedToBaseline,true);
+ assert.equal(p.alertSource,'FIRST_ALERT');
+ assert.equal(p.entryFdvUsd,null);
+ assert.equal(p.alertSequence,5);
+ p=stepSelectiveV21(p,earlyTick(6,6600),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,earlyTick(7,6650),R).position;
+ assert.equal(p.status,'PENDING_ENTRY','Old 350ms confirmation remains intact');
+ p=stepSelectiveV21(p,earlyTick(8,6670),R).position;
+ assert.equal(p.status,'OPEN');
+ assert.equal(p.mode,'DIRECT_CONFIRMATION');
+ assert.equal(p.entryFdvUsd,6670);
+ assert.equal(v21PaperAccount(new Map([[mint,p]])).cashUsd,950);
+});
+test('early candidate that timed out can be rearmed only by a genuine new First Alert signal',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,3550,{now:115000}),R).position;
+ assert.equal(p.status,'CANCELLED');
+ assert.equal(p.entryFdvUsd,null);
+ p=stepSelectiveV21(p,earlyTick(5,6600),R).position;
+ assert.equal(p.status,'CANCELLED');
+ const t=earlyTick(6,6700,{now:115500});
+ p=stepSelectiveV21(p,t,R,{baselineAlert:true,
+  baselineSignal:{at:t.now,capUsd:6700,setupType:'EARLY_ACCUMULATION'}}).position;
+ assert.equal(p.status,'WATCHING');
+ assert.equal(p.entrySequence,null);
+});
+test('weak flow resets early buy confirmation and available account cash still gates entry',()=>{
+ let p=earlyAlert();
+ p=stepSelectiveV21(p,earlyTick(4,3600),R).position;
+ p=stepSelectiveV21(p,earlyTick(5,3800,{metrics:{...earlyMetrics,
+  netSol3s:0.1}}),R).position;
+ assert.equal(p.status,'WATCHING');
+ p=stepSelectiveV21(p,earlyTick(6,3900),R).position;
+ assert.equal(p.status,'PENDING_ENTRY');
+ p=stepSelectiveV21(p,earlyTick(7,4000),R,{canFund:false}).position;
+ assert.equal(p.status,'CANCELLED');
+ assert.equal(p.reason,'INSUFFICIENT_PAPER_ACCOUNT_CASH');
 });
