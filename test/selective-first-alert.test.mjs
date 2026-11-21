@@ -88,3 +88,16 @@ test('single-wallet data is diagnostic and not an automatic rejection',()=>{
   buyWalletConcentration5s:.99}});
  assert.deepEqual(selectiveEntryFailures(input,RULES),[]);
 });
+
+test('between-tick alert may qualify on recent observed flow but cannot fill immediately',()=>{
+ const signalTick=tick(1,{isNewTrade:false,now:100150,
+  metrics:{...tick(1).metrics,lastTradeAgeMs:150}});
+ const candidate=start(signalTick).position;
+ assert.equal(candidate.status,'PENDING_ENTRY');
+ assert.equal(candidate.entrySequence,null);
+ const later=stepSelectiveFirstAlert(candidate,tick(2,{now:100200}),RULES);
+ assert.equal(later.position.status,'OPEN');
+ assert.equal(later.position.entrySequence,2);
+ const stale=start({...signalTick,metrics:{...signalTick.metrics,lastTradeAgeMs:2000}});
+ assert.equal(stale.position.status,'CANCELLED');
+});
