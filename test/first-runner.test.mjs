@@ -160,7 +160,8 @@ test('replay exposes recorded First Runner trade independently of watchlist aler
    action:'EXIT',status:'CLOSED',entryFdvUsd:6400,realizedProxyPnlUsd:8,
    exit:{fraction:1,observedFdvUsd:7000,proxyPnlUsd:8}}
  ];
- const r=replayRecords(events,{mint,asOf:time+500});
+ const r=replayRecords(events.map((e,i)=>({...e,schema:1,runId:'fixture',seq:i+1})),
+  {mint,asOf:time+500});
  assert.equal(r.firstRunnerSimulation.available,true);
  assert.equal(r.firstRunnerSimulation.signalAt,time+200);
  assert.equal(r.firstRunnerSimulation.entryObservedFdvUsd,6400);
