@@ -155,3 +155,32 @@ test('bounded sample buffer never pretends to provide complete market coverage',
  assert.equal(r.evidenceStatus,'INCOMPLETE');
  assert.equal(m.droppedSamples,2);
 });
+
+test('future feed loss cannot retroactively corrupt a fully observed 1-minute horizon',()=>{
+ const m=newLedger();
+ m.trade(base(START+200,70));
+ m.trade(base(START+59000,82));
+ m.coverage({mint:M,at:START+61000,kind:'GAP',reason:'later_disconnect'});
+ const one=m.checkpoints(START+62000).find(e=>e.horizonMs===60000);
+ assert.equal(one.coverage,'OBSERVED_SAMPLE_ONLY');
+ assert.equal(one.knownGaps,0);
+ assert.equal(one.peakObservedFdvUsd,8200);
+ assert.equal(m.recentTokens()[0].coverageGaps,1);
+ const three=m.checkpoints(START+181000).find(e=>e.horizonMs===180000);
+ assert.equal(three.coverage,'INSUFFICIENT_COVERAGE');
+ assert.equal(three.knownGaps,1);
+});
+test('journaled outcome survives subsequent price changes and future recovery replays',()=>{
+ const m=newLedger();
+ m.trade(base(START+100,65));
+ m.trade(base(START+55000,80));
+ const observed=m.checkpoints(START+60001)[0];
+ assert.equal(observed.peakObservedFdvUsd,8000);
+ const restored=newLedger();
+ restored.trade(base(START+100,65));
+ restored.trade(base(START+55000,80));
+ restored.trade(base(START+62000,225));
+ applyHistoricalMarketEvent(restored,{...observed,type:'market_observation_outcome'});
+ assert.equal(restored.recentTokens()[0].checkpoints[60000].peakObservedFdvUsd,8000);
+ assert.equal(restored.checkpoints(START+65000).length,0);
+});
