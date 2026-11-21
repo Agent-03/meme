@@ -17,6 +17,7 @@ const maxQuoteAgeMs=90000;
 
 function horizon(){
  return {trades:0,validPriceTrades:0,firstFdvUsd:null,firstAt:null,
+  confirmedAt:null,coverageStatus:'UNCONFIRMED',knownGaps:0,
   peakFdvUsd:null,troughFdvUsd:null,lastFdvUsd:null,lastAt:null,
   maxObservedDrawdownPct:null,observedTenKCrossed:false,
   observedTwentyKCrossed:false,buySol:0,sellSol:0};
@@ -84,6 +85,7 @@ export class MarketObservationLedger {
  coverage({mint,at,kind,reason=null}={}){
   const t=this.ensure(mint,at,false);
   if(!t)return [];
+  const priorGapCount=t.coverageGaps;
   if(kind==='CONFIRMED'){
    if(!finite(t.firstConfirmedAt))t.firstConfirmedAt=at;
    t.confirmedAt=at;t.coverageStatus='CONFIRMED';
@@ -102,6 +104,17 @@ export class MarketObservationLedger {
    t.coverageStatus='REQUESTED';
    t.segmentLastFdvUsd=null;t.segmentPeakFdvUsd=null;
   }else return [];
+  // Freeze coverage evidence separately for each launch horizon. A later
+  // disconnect must NEVER make a completed earlier minute look uncovered.
+  if(finite(t.launchedAt)&&at>=t.launchedAt){
+   for(const ms of MARKET_OBSERVATION_WINDOWS){
+    if(at>t.launchedAt+ms)continue;
+    const h=t.horizons[ms];
+    if(kind==='CONFIRMED'&&!finite(h.confirmedAt))h.confirmedAt=at;
+    h.coverageStatus=t.coverageStatus;
+    h.knownGaps+=Math.max(0,t.coverageGaps-priorGapCount);
+   }
+  }
   t.lastObservedAt=at;this.lastEventAt=at;
   return [];
  }
@@ -223,10 +236,9 @@ export class MarketObservationLedger {
    for(const horizonMs of MARKET_OBSERVATION_WINDOWS){
     if(t.checkpoints[horizonMs]||now<t.launchedAt+horizonMs)continue;
     const h=t.horizons[horizonMs];
-    const meaningfulCoverage=finite(t.firstConfirmedAt)&&
-     t.firstConfirmedAt-t.launchedAt<=5000&&
-     (!finite(t.lastGapAt)||t.lastGapAt>t.launchedAt+horizonMs)&&
-     t.coverageStatus==='CONFIRMED'&&h.trades>=2;
+    const meaningfulCoverage=finite(h.confirmedAt)&&
+     h.confirmedAt-t.launchedAt<=5000&&h.knownGaps===0&&
+     h.coverageStatus==='CONFIRMED'&&h.trades>=2;
     const result={
      at:now,mint:t.mint,horizonMs,launchAt:t.launchedAt,
      coverage:meaningfulCoverage?'OBSERVED_SAMPLE_ONLY':'INSUFFICIENT_COVERAGE',
@@ -235,7 +247,7 @@ export class MarketObservationLedger {
      lastObservedFdvUsd:round(h.lastFdvUsd),
      observedPeakGainPct:positive(h.firstFdvUsd)&&positive(h.peakFdvUsd)?
       round((h.peakFdvUsd-h.firstFdvUsd)/h.firstFdvUsd):null,
-     observedTradeCount:h.trades,knownGaps:t.coverageGaps,
+     observedTradeCount:h.trades,knownGaps:h.knownGaps,
      observedTenKCrossed:h.observedTenKCrossed,
      observedTwentyKCrossed:h.observedTwentyKCrossed,
      note:'Retrospective launch-horizon observation only. Not known at launch, never used by entry gates. Provider completeness is unverified.'
@@ -315,7 +327,8 @@ export class MarketObservationLedger {
     distinctObservedBuyerWallets:new Set(buy.map(s=>s.wallet).filter(Boolean)).size,
     tenKCrossings:crossing10k,twentyKCrossings:crossing20k,
     observedTenKToTwentyKContinuations:continued,
-    completedLaunchHorizons:launches.filter(t=>!!t.checkpoints[windowMs]).length,
+    completedLaunchHorizons:all.filter(t=>finite(t.checkpoints[windowMs]?.at)&&
+     t.checkpoints[windowMs].at>=from&&t.checkpoints[windowMs].at<=now).length,
     knownTruncation:sampleIncomplete,
     evidenceStatus:sampleIncomplete?'INCOMPLETE':
      this.feedStatus!=='HEALTHY'?'FEED_UNHEALTHY':
