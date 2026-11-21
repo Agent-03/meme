@@ -413,6 +413,27 @@ export function applyHistoricalMarketEvent(ledger,e){
  if(e.type==='subscription_timeout')return ledger.coverage({
   mint:e.mint,at:e.at,kind:'TIMEOUT',reason:e.error});
  if(e.type==='feed_health_transition')return ledger.feed({at:e.at,status:e.to});
+ if(e.type==='market_observation_outcome'&&
+  MARKET_OBSERVATION_WINDOWS.includes(e.horizonMs)){
+  const t=ledger.tokens.get(e.mint);
+  if(t&&finite(t.launchedAt)&&e.at>=t.launchedAt+e.horizonMs&&
+   !t.checkpoints[e.horizonMs]){
+   // Preserve the actual original horizon checkpoint from its receipt
+   // time, rather than re-deriving it with future events or a later gap.
+   t.checkpoints[e.horizonMs]={
+    at:e.at,mint:t.mint,horizonMs:e.horizonMs,launchAt:t.launchedAt,
+    coverage:e.coverage,firstObservedFdvUsd:e.firstObservedFdvUsd??null,
+    peakObservedFdvUsd:e.peakObservedFdvUsd??null,
+    lastObservedFdvUsd:e.lastObservedFdvUsd??null,
+    observedPeakGainPct:e.observedPeakGainPct??null,
+    observedTradeCount:e.observedTradeCount??null,knownGaps:e.knownGaps??null,
+    observedTenKCrossed:!!e.observedTenKCrossed,
+    observedTwentyKCrossed:!!e.observedTwentyKCrossed,
+    note:'Recovered original journaled horizon outcome; descriptive hindsight only.'
+   };
+  }
+  return [];
+ }
  if(e.type==='trade')return ledger.trade({
   mint:e.mint,at:e.at,side:e.side,sol:e.sol,capSol:e.capSol,
   solUsd:e.solUsd,solUsdAt:e.solUsdAt,wallet:e.wallet,
