@@ -1,4 +1,4 @@
-# MEME RADAR · Autonomous Token Intelligence — Update B
+# MEME RADAR · Fast Entry / Exit Intelligence — Update C
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
@@ -17,6 +17,44 @@ npm.cmd start
 
 Open **http://127.0.0.1:8787/** and hard refresh with **Ctrl+Shift+R**.
 For a first-time installation, clone `https://github.com/Agent-03/meme.git`, run `Copy-Item .env.example .env`, set your regenerated PumpDev key in `.env` and start. `npm.cmd run demo` uses **synthetic data**.
+
+## Update C — fast continuous-volume Entry and Exit Intelligence
+
+**Built for short-lived Pump.fun moves, not traditional slow trends.** This layer evaluates every received trade (and once per second between trades). It does **not** send buy or sell orders. It reports watch conditions based on the recorded feed, which can lag, drop messages or lack executable liquidity.
+
+### Signal states
+
+| State | Meaning | Response |
+|---|---|---|
+| **POTENTIAL_RUNNER** | Fast 3-second SOL buying with at least three buying addresses, positive observed net SOL, acceptable single-wallet concentration and supporting recent volume | Early research alert before full Entry qualification; not pinned automatically until a setup qualifies |
+| **ENTRY_OPPORTUNITY** | Pinned, currently qualified setup, recently observed live trades and FDV in the fast entry-watch area | Research setup only — no orders |
+| **EXIT_ZONE_WATCH** | Original pinned Entry valuation was below $10K; observed FDV reaches/exceeds $10K after a meaningful increase | Review the $10K–$11K area. If FDV jumps over $11K, state notes the band was skipped; no guaranteed execution |
+| **MOMENTUM_WEAKENING** | 3-second buy SOL volume falls sharply relative to prior 3-second buying, or repeated sales dominate the recent flow | Caution; absence of fresh buys is only interpreted if trades are being received |
+| **EXIT_WARNING** | Severe 5-second selling volume with multiple sells, or observed drawdown plus heavy 15-second selling | Strong risk alert; does **not** place a sell transaction |
+| **DATA_GAP / DATA_STALE** | No confirmed subscription or no trade received recently | Cannot conclude buyers are leaving or sellers dominate; signal quality is unavailable |
+| **PINNED_MONITORING** | Previous Entry remains pinned but is not an active entry/exit setup | Continue monitoring until manual dismissal |
+
+The pipeline still uses **Early Accumulation / Momentum Breakout / Sell Absorption** for Entry eligibility. The early-accumulation default begins at **$6K indicative USD FDV**. For your fast trade research, **$6K–$10K** is the active *entry-watch* range and **$10K–$11K** is the *exit-zone watch* range. Those are tunable assumptions, not proven profit thresholds. An Entry qualified above the fast zone can remain pinned and receive risk alerts without being described as a fresh buy opportunity. Distinct wallet addresses are not proof of independent ownership.
+
+**Continuous volume:** Current and previous 3-second windows are compared, with an exception for the very first ~3.5 seconds, when a previous window cannot yet exist. A new runner requires at least 3 buys by 3 distinct wallets, >=0.6 SOL bought in the current 3 seconds, >=1.0 SOL in the last 5 seconds, positive 3-second net SOL flow, and a valid recent stream/FDV. Volume fading means current 3-second buy volume <=42% of the prior 3-second buying amount, subject to a minimum prior volume, reduced current buy count, and recent real trades. To reduce rapid label flicker, nonurgent changes require ~400ms persistence; recovery from exit warnings requires ~1.8 seconds. Severe risk and target-zone alerts update immediately when observed.
+
+Every state change goes to the permanent Update B event journal as a versioned \`research_signal\`, including evidence (observed buys, sells, FDV, wallet participation and coverage status). \`npm.cmd run replay -- YOUR_TOKEN_MINT\` now contains a \`signalHistory\` timeline, first Runner/Exit-zone timestamps, and a runner-to-Entry interval if both are present. The compact terminal lists show **RUNNER, ENTRY WATCH, VOLUME DOWN, EXIT ZONE, EXIT RISK** badges and the selected token's 3-second live/previous flow. The top strip highlights real signal transitions; it doesn't invent momentum events.
+
+### Optional local configuration
+
+Edit your **existing** \`.env\` (pulling \`.env.example\` does not update it). If it contains \`EARLY_ENTRY_MIN_USD=6500\`, change that line to \`6000\` to use the full new early range:
+
+~~~env
+EARLY_ENTRY_MIN_USD=6000
+FAST_ENTRY_MIN_USD=6000
+FAST_ENTRY_MAX_USD=10000
+EXIT_ZONE_MIN_USD=10000
+EXIT_ZONE_MAX_USD=11000
+RUNNER_MIN_3S_BUY_SOL=0.60
+VOLUME_FADE_RATIO=0.42
+~~~
+
+For a token moving between $6K and $11K FDV, the return on actual trade execution depends on price impact, supply concentration, liquidity, fees, and the entry/exit transaction outcome. **FDV percentage moves must never be reported as realizable trading returns.** These rules are experimental. Replay historical launch samples and measure false positives, alert delay, coverage gaps, and exit feasibility before placing real trades. This update **does not** yet include confirmed Jito bundles, owner-linked sniper wallets, or automated social collection.
 
 ## Update B — permanent observed-event recording and deterministic replay
 
