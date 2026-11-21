@@ -156,7 +156,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const slots=clamp(Math.floor(Number(capacity)||0),0,1000);
  const liveEligible=t=>Number.isFinite(subscriptionPriority(t,solUsd,rules,now));
  const pins=tokens.filter(t=>Number.isFinite(t.entryPinnedAt)&&!t.entryDismissed)
-  .sort((a,b)=>Number(b.paperStatus==='OPEN')-Number(a.paperStatus==='OPEN')||
+  .sort((a,b)=>Number(b.paperStatus==='OPEN'||b.firstAlertStatus==='OPEN')-
+   Number(a.paperStatus==='OPEN'||a.firstAlertStatus==='OPEN')||
    Number(b.tracking)-Number(a.tracking)||
    a.entryPinnedAt-b.entryPinnedAt);
  const regular=tokens.filter(t=>!Number.isFinite(t.entryPinnedAt)&&liveEligible(t))
@@ -169,7 +170,7 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   (['SAMPLING','MONITORING'].includes(t.stage)&&t.startedTrackingAt!=null&&
    now-t.startedTrackingAt<Math.min(15000,rules.maxSampleMs)&&
    now-t.launched<=45000));
- const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN').length;
+ const openPaperCount=pins.filter(t=>t.paperStatus==='OPEN'||t.firstAlertStatus==='OPEN').length;
  // A new launch should not evict a live OPEN paper position whose stop/TP
  // depends on receiving future trade observations. Report the capacity conflict
  // instead of pretending both streams can be monitored at once.
