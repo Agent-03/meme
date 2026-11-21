@@ -257,3 +257,28 @@ footer{padding:13px 2px;opacity:.65}
 .status-row .status-secondary{margin-left:auto;text-align:right;white-space:nowrap}
 .automation-tech #capacityStatus{color:#b0bce2;font-weight:780}
 .automation-tech #capacityStatus:not(:empty){font-variant-numeric:tabular-nums}
+
+
+/* Fast entry/exit intelligence — readable without widening dense terminal cards. */
+.intelligence-badge{display:inline-flex;align-items:center;border:1px solid #3d5267;
+ padding:3px 6px;border-radius:5px;background:#17232f;color:#99c7eb;
+ white-space:nowrap;font-size:8px;font-weight:850;letter-spacing:.35px;line-height:1}
+.intelligence-badge[hidden]{display:none}
+.intelligence-badge[data-signal="POTENTIAL_RUNNER"]{background:#122e34;border-color:#326773;color:#8bdeed}
+.intelligence-badge[data-signal="ENTRY_OPPORTUNITY"]{background:#15352c;border-color:#38745f;color:#85edbd}
+.intelligence-badge[data-signal="EXIT_ZONE_WATCH"]{background:#203729;border-color:#60815c;color:#c2ef9c}
+.intelligence-badge[data-signal="MOMENTUM_WEAKENING"]{background:#3c2c1a;border-color:#906039;color:#efbc77}
+.intelligence-badge[data-signal="EXIT_WARNING"]{background:#46202d;border-color:#b75c76;color:#ffc0d0}
+.intelligence-badge[data-signal="DATA_GAP"],
+.intelligence-badge[data-signal="DATA_STALE"]{background:#25262e;border-color:#606476;color:#adafc0}
+.intelligence-badge[data-signal="PINNED_MONITORING"]{background:#2c2541;border-color:#665b83;color:#c8b6ff}
+.fast-signal-panel{padding:11px 12px;background:#111723;border:1px solid #343c52;border-radius:10px;margin:7px 0 13px}
+.fast-signal-state{display:block;font-size:12px;letter-spacing:.4px;color:#b6c8ed;margin-bottom:5px}
+.fast-signal-panel[data-signal="EXIT_WARNING"]{background:#291721;border-color:#9a425e}
+.fast-signal-panel[data-signal="EXIT_WARNING"] .fast-signal-state{color:#ffb0c6}
+.fast-signal-panel[data-signal="MOMENTUM_WEAKENING"]{border-color:#866038;background:#272019}
+.fast-signal-panel[data-signal="MOMENTUM_WEAKENING"] .fast-signal-state{color:#f6c184}
+.fast-signal-panel[data-signal="POTENTIAL_RUNNER"] .fast-signal-state{color:#90e8f0}
+.fast-signal-panel[data-signal="EXIT_ZONE_WATCH"] .fast-signal-state{color:#b5eca1}
+.fast-signal-metrics{font:600 10px/1.65 ui-monospace,Consolas,monospace;
+ color:#a8b3c6;white-space:normal;font-variant-numeric:tabular-nums;margin-top:7px}
