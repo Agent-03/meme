@@ -66,6 +66,11 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
  const selectiveOpen=selectiveEvents.find(e=>e.action==='OPEN')||null;
  const selectiveExits=selectiveEvents.filter(e=>e.action==='EXIT'&&e.exit);
  const selectiveLast=selectiveEvents.at(-1)||null;
+ const v21Events=unique.filter(e=>e.type==='selective_v21_trade'&&e.strategy==='SELECTIVE_FIRST_ALERT_V21');
+ const v21Alert=v21Events.find(e=>e.action==='ALERT')||null;
+ const v21Entry=v21Events.find(e=>e.action==='OPEN')||null;
+ const v21Exits=v21Events.filter(e=>e.action==='EXIT'&&e.exit);
+ const v21Last=v21Events.at(-1)||null;
  const earlyCapEvents=unique.filter(e=>e.type==='early_cap_trade'&&e.strategy==='EARLY_CAP_SNIPER');
  const earlyCapSignal=earlyCapEvents.find(e=>e.action==='ALERT')||null;
  const earlyCapOpen=earlyCapEvents.find(e=>e.action==='OPEN')||null;
@@ -274,6 +279,25 @@ export function replayRecords(events,{mint=null,asOf=Date.now(),candleMs=5000,ma
     entryEvidence:e.entryEvidence??null,
     entryFdvUsd:e.entryFdvUsd??null,realizedProxyPnlUsd:e.realizedProxyPnlUsd??null})),
    caveat:'Only captured observations and explicit filters; no backfill or demonstrated executable fills.'
+  },
+  selectiveV21Simulation:{
+   available:v21Events.length>0,paperOnly:true,shadowOnly:true,
+   strategy:'SELECTIVE_FIRST_ALERT_V21',
+   status:v21Last?.status??'NO_RECORDED_V21',
+   alertAt:v21Alert?.at??null,alertFdvUsd:v21Alert?.alertFdvUsd??null,
+   openedAt:v21Entry?.at??null,entryObservedFdvUsd:v21Entry?.entryFdvUsd??null,
+   entryMode:v21Entry?.entryMode??null,qualityAtSignal:v21Alert?.quality??null,
+   entryQuality:v21Entry?.entryQuality??null,
+   exits:v21Exits.map(e=>({...e.exit})),
+   execution:recordedExecution(v21Entry,v21Exits,v21Last),
+   realizedProxyPnlUsd:v21Last?.realizedProxyPnlUsd??null,
+   events:v21Events.map(e=>({
+    at:e.at,action:e.action,status:e.status,reason:e.reason??e.exit?.reason??null,
+    observedSequence:e.observedSequence??null,
+    entryMode:e.entryMode??null,quality:e.entryQuality??e.quality??null,
+    exit:e.exit??null,remainingFraction:e.remainingFraction??null
+   })),
+   note:'Research ledger contains both observed trade/cash events and rejected candidates. A trigger never proves a realized sale.'
   },
   earlyCapSimulation:{
    available:earlyCapEvents.length>0,paperOnly:true,shadowOnly:true,
