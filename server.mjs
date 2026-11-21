@@ -1407,7 +1407,7 @@ if(!demo){
    restored++;
   }
   t.decisionReason=firstRunnerOnly?
-   'OPEN First Runner paper position restored without inventing an Entries alert; awaiting live trade coverage':
+   'OPEN early-entry paper position restored without inventing an Entries alert; awaiting live trade coverage':
    'OPEN simulated position restored; coverage interrupted until new trade confirmation';
  }
  if(restored){saveEntries();saveSnapshot()}
