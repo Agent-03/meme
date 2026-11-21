@@ -96,3 +96,39 @@ test('fast research signals replay as an ordered timeline with runner-to-entry l
  assert.equal(replay.signalHistory.events[0].fdvUsd,6150);
  assert.match(replay.signalHistory.caveat,/No future-profit guarantee/);
 });
+
+
+test('recorded paper-only signal, next-observation entry, partial take profit and stop replay without inventing fills',()=>{
+ seq=0;
+ const history=[
+  evt('launch',0,{symbol:'PAPER'}),
+  evt('research_signal',2000,{signal:'POTENTIAL_RUNNER',reason:'Fast volume'}),
+  evt('paper_trade',2100,{action:'SIGNAL',status:'PENDING_ENTRY',
+   paperOnly:true,signalFdvUsd:6300,entryFdvUsd:null,remainingFraction:0,
+   realizedProxyPnlUsd:0}),
+  evt('paper_trade',2700,{action:'OPEN',status:'OPEN',paperOnly:true,
+   entryFdvUsd:6400,lastObservedFdvUsd:6400,remainingFraction:1,
+   realizedProxyPnlUsd:0}),
+  evt('paper_trade',8000,{action:'EXIT',status:'OPEN',paperOnly:true,
+   entryFdvUsd:6400,lastObservedFdvUsd:10200,remainingFraction:0.3,
+   realizedProxyPnlUsd:38.5,exit:{reason:'FIRST_TARGET',
+    observedFdvUsd:10200,fraction:0.7,proxyPnlUsd:38.5}}),
+  evt('paper_trade',15500,{action:'EXIT',status:'CLOSED',paperOnly:true,
+   entryFdvUsd:6400,lastObservedFdvUsd:15050,remainingFraction:0,
+   realizedProxyPnlUsd:78.3,exit:{reason:'FINAL_TARGET',
+    observedFdvUsd:15050,fraction:0.3,proxyPnlUsd:39.8}})
+ ];
+ const r=replayRecords(history,{mint:MINT,asOf:at+100000});
+ assert.equal(r.paperSimulation.available,true);
+ assert.equal(r.paperSimulation.paperOnly,true);
+ assert.equal(r.paperSimulation.status,'CLOSED');
+ assert.equal(r.paperSimulation.signalObservedFdvUsd,6300);
+ assert.equal(r.paperSimulation.entryObservedFdvUsd,6400);
+ assert.equal(r.paperSimulation.exits.length,2);
+ assert.equal(r.paperSimulation.exits[1].reason,'FINAL_TARGET');
+ assert.equal(r.paperSimulation.realizedProxyPnlUsd,78.3);
+ assert.match(r.paperSimulation.caveat,/no actual trades/);
+ const unrecorded=replayRecords([evt('launch',0,{symbol:'NO_PAPER'})],{mint:MINT});
+ assert.equal(unrecorded.paperSimulation.available,false);
+ assert.equal(unrecorded.paperSimulation.realizedProxyPnlUsd,null);
+});
