@@ -800,7 +800,12 @@ function autoRetireCompletedEntry(mint,at=Date.now()){
  if(!pinnedEntries.has(mint)||dismissedEntries.has(mint))return false;
  const positions=[paperPositions,shadowPositions,firstAlertPositions,
   selectivePositions,v21Positions,runnerHoldPositions,firstRunnerPositions,earlyCapPositions,
-  ...FIRST_ALERT_STUDY_VARIANTS.map(v=>firstAlertStudy.positions[v])].map(x=>x.get(mint));
+  ...FIRST_ALERT_STUDY_VARIANTS.map(v=>firstAlertStudy.positions[v])].map(x=>{
+   const p=x.get(mint);
+   // FILTERED is terminal; only the unrelated generic pin scheduler
+   // expects terminal records to be CLOSED or CANCELLED.
+   return p?.status==='FILTERED'?{...p,status:'CANCELLED'}:p;
+  });
  if(!canAutoRemoveEntry(positions))return false;
  const token=items.get(mint),prior=token?.stage;
  pinnedEntries.delete(mint);dismissedEntries.add(mint);
