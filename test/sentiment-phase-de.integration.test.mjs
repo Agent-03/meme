@@ -83,7 +83,7 @@ test('Phase D/E integration: original strategy decisions capture frozen research
   const matrix=await matrixResponse.text();
   const decisions=await decisionsResponse.text();
   assert.ok(matrix.includes('mean_return_on_stake_pct'));
-  assert.ok(decisions.includes('sentiment_signal_asof'));
+  assert.ok(decisions.includes('sentiment_asof'));
   assert.ok(decisions.includes(MINT));
   assert.ok(decisions.includes('UNKNOWN'));
   assert.equal((await fetch(url+'/api/market-sentiment/study?format=csv&scope=WRONG')).status,400);
