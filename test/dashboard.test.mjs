@@ -205,7 +205,7 @@ test('Restored First Alert baseline is visible alongside original Selective 2.0 
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  assert.ok(html.includes('id="focusSniper"'));
  assert.ok(html.includes('FIRST ALERT · ORIGINAL FOCUSED SIGNAL'));
- assert.ok(html.includes('$4K–$6.9K ONLY'));
+ assert.ok(html.includes('Original focused alert · next observed trade entry'));
  assert.ok(html.includes('SELECTIVE 2.0 / 2.1 BAND'));
  assert.ok(html.includes('id="focusBand"'));
  assert.ok(!js.includes('function focusSafeSniper(x)'));
