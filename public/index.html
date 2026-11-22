@@ -7,52 +7,57 @@
 <title>MEME RADAR | Autonomous Token Intelligence</title>
 <link rel="stylesheet" href="/app.css">
 <script src="/sentiment-timeline.js" defer></script>
+<script src="/terminal-dashboard.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
 <div class="glow"></div>
 <div class="app-shell">
- <header class="topbar">
-  <div class="brand"><span class="brand-icon">M<span>/</span></span><span>MEME <strong>RADAR</strong><small>MARKET INTELLIGENCE ENGINE</small></span></div>
-  <div class="top-actions"><span class="research-pill"><span class="dot"></span>RESEARCH ONLY</span><span id="connection" class="connection"><span class="dot"></span>CONNECTING</span></div>
+ <header class="topbar neo-topbar" id="dashboard">
+  <div class="brand neo-brand"><span class="brand-icon" aria-hidden="true">///</span><span>MEME <strong>RADAR</strong><span class="neo-brand-sub"> // NODEV BOT</span><small>MARKET INTELLIGENCE · PAPER RESEARCH</small></span></div>
+  <div class="top-actions neo-head-status"><span class="research-pill">NO LIVE ORDERS</span><span id="connection" class="connection"><span class="dot"></span>CONNECTING</span><span id="neoCycle">SOURCE —</span></div>
  </header>
+ <nav class="neo-main-nav" aria-label="Dashboard sections">
+  <a class="neo-nav-active" href="#dashboard">⌂ <span>DASHBOARD</span></a>
+  <a href="#neoActivityPanel">◉ <span>ACTIVITY</span></a>
+  <a href="#marketSentimentPanel">⌁ <span>SENTIMENT</span></a>
+  <a href="#paperAccounts">▤ <span>ACCOUNTS</span></a>
+  <a href="#focusEngine">◇ <span>STRATEGIES</span></a>
+  <a href="#pipeline">≡ <span>PIPELINE</span></a>
+  <a href="#engineTelemetry">⚙ <span>TELEMETRY</span></a>
+  <span class="neo-nav-caption" id="neoTerminalMode">RESEARCH LIVE</span>
+ </nav>
  <main class="console-main">
-  <section class="ops-strip" aria-label="Automated engine status">
-   <div class="ops-mode">
-    <span class="ops-eyebrow"><span class="ops-live-dot"></span> AUTONOMOUS ENGINE</span>
-    <strong id="streamStatus">Initializing stream…</strong>
-    <small id="streamNote">Awaiting first verified event</small>
-   </div>
-   <div class="ops-counters">
-    <div class="ops-counter"><span>LAUNCHES</span><strong id="launches" class="animated-number">0</strong></div>
-    <div class="ops-counter"><span>SUBSCRIBED</span><strong id="tracked" class="animated-number">0</strong></div>
-    <div class="ops-counter emphasized"><span>PINNED ENTRIES</span><strong id="entryCount" class="animated-number">0</strong></div>
-    <div class="ops-counter"><span>DROPPED</span><strong id="rejectedCount" class="animated-number">0</strong></div>
-   </div>
-  </section>
-  <div class="automation-strip" aria-label="Live automated detection activity">
-   <div class="automation-heading"><span class="automation-indicator">◉</span> ENGINE ACTIVITY</div>
-   <div class="automation-content"><span class="terminal-prompt">›</span><span id="activityFeed" role="status" aria-live="off">Listening for launch and trade events…</span><span class="terminal-caret" aria-hidden="true"></span></div>
-   <div class="automation-tech">
-    <span id="streamType">CONNECTING</span>
-    <span id="feedHealthStatus" aria-label="Trade-feed delivery health">FEED STARTING</span>
-    <span id="journalStatus">REC INITIALIZING</span>
-    <span id="capacityStatus">SLOTS —</span>
-    <span id="fastSignals" aria-label="Fast momentum and exit risk observations">FAST SIGNALS —</span>
-    <span id="firstAlertStatus" aria-label="Independent first-alert buy and any-sell paper strategy">FIRST ALERT —</span>
-    <span id="runnerHoldStatus" aria-label="Independent Runner Hold paper strategy versus First Alert">RUNNER HOLD —</span>
-    <span id="selectiveStatus" aria-label="Selective First Alert paper strategy">SELECTIVE —</span>
-    <span>TRADES <b id="tradeMessages">0</b></span>
-    <span>QUOTA EST. <b id="remaining">—</b></span>
-    <span>SOCIAL <b id="watches">0</b></span>
-    <span id="priceLabel">SOL/USD loading</span>
-   </div>
-  </div>
   <div id="notice" class="notice" hidden></div>
+  <section class="neo-kpis" aria-label="Observed funded paper metrics">
+   <article class="neo-kpi"><span class="neo-kpi-icon cyan">▣</span><div><span>COMBINED PAPER EQUITY</span><strong id="neoEquity">—</strong><small id="neoEquitySub">Two simulated funded accounts</small></div></article>
+   <article class="neo-kpi"><span class="neo-kpi-icon pink">⌁</span><div><span>REALIZED PAPER P&amp;L</span><strong id="neoRealized">—</strong><small id="neoRealizedSub">Observed FDV proxy</small></div></article>
+   <article class="neo-kpi"><span class="neo-kpi-icon purple">◎</span><div><span>FUNDED WIN RATE</span><strong id="neoWinRate">—</strong><small id="neoWinRateSub">Funded positions only</small></div></article>
+   <article class="neo-kpi"><span class="neo-kpi-icon cyan">◇</span><div><span>OPEN PAPER POSITIONS</span><strong id="neoOpen">—</strong><small id="neoOpenSub">Cost basis</small></div></article>
+   <article class="neo-kpi"><span class="neo-kpi-icon green">◉</span><div><span>TRADE FEED</span><strong id="neoFeedStatus">CONNECTING</strong><small id="neoFeedSub">Coverage unknown</small></div></article>
+  </section>
+  <div class="neo-top-grid">
+   <section class="neo-panel neo-equity-panel" aria-labelledby="neoEquityTitle">
+    <div class="neo-panel-heading"><h2 id="neoEquityTitle">// PAPER EQUITY / OBSERVED SESSION HISTORY</h2><div class="neo-chart-controls" role="group" aria-label="Paper equity chart range">
+     <button type="button" data-equity-window="900000" aria-pressed="false">15M</button>
+     <button type="button" data-equity-window="3600000" aria-pressed="true" class="active">1H</button>
+     <button type="button" data-equity-window="21600000" aria-pressed="false">6H</button>
+    </div></div>
+    <div class="neo-equity-plot"><svg id="paperEquityChart" viewBox="0 0 910 245" preserveAspectRatio="none" role="img" aria-label="Collecting observed paper account snapshots"></svg></div>
+    <div class="neo-chart-footer"><span id="paperEquityNote">Collecting paper-account snapshots</span><span>LAST VERIFIED <b id="neoEquityLatest">—</b></span></div>
+   </section>
+   <section class="neo-panel neo-activity-panel" id="neoActivityPanel" aria-labelledby="neoActivityTitle">
+    <div class="neo-panel-heading"><h2 id="neoActivityTitle">// ACTIVITY LOG / SIGNAL FEED</h2><span id="neoActivityCount">WAITING</span></div>
+    <div id="neoActivityFeed" class="neo-activity-feed" role="log" aria-live="off"><p class="neo-activity-empty">Waiting for observed events...</p></div>
+    <div class="neo-activity-footer">RECEIVED EVENTS ONLY · CURRENT PROCESS · NO EXECUTED ORDERS</div>
+   </section>
+  </div>
+
+  <div class="neo-insight-grid">
   <section class="sentiment-panel" id="marketSentimentPanel" aria-label="Live market sentiment research monitor" data-regime="UNKNOWN">
    <div class="sentiment-header">
     <div>
-     <span class="eyebrow">MARKET INTELLIGENCE · PHASE B</span>
+     <span class="eyebrow">MARKET INTELLIGENCE · RESEARCH</span>
      <h2>Market Sentiment <span class="sentiment-source">Observed Pump.fun sample · research only</span></h2>
     </div>
     <div class="sentiment-regime" id="sentimentRegime">COLLECTING DATA</div>
@@ -98,21 +103,8 @@
    </div>
    <p class="sentiment-explanation" id="sentimentExplanation" role="status" aria-live="off">Not enough confirmed observations to classify this sampled market. Sentiment never controls paper trades.</p>
   </section>
-  <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
-   <div class="focus-head">
-    <div>
-     <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
-     <h2>One live feed. Two independent $1,000 paper accounts.</h2>
-     <p>Compact research · Observed FDV ≠ executable price · NO ORDERS.</p>
-    </div>
-    <div class="focus-band">
-     <span>SELECTIVE 2.0 / 2.1 BAND</span>
-     <strong id="focusBand">$6K – $10K FDV</strong>
-     <small id="focusSniper">FIRST ALERT SNIPER · $4K – $6.9K · HARD ENTRY CAP</small>
-     <small id="focusCoverage">Listening for confirmed early trade flow</small>
-     <small id="focusEarly">SELECTIVE 2.1 · ORIGINAL BASELINE RESTORED · First Alert signals only</small>
-    </div>
-   </div>
+  <section class="neo-panel neo-paper-accounts" id="paperAccounts" aria-label="Two independent paper accounts">
+   <div class="neo-panel-heading"><h2>// PAPER ACCOUNTS (SIMULATED)</h2><span>INDEPENDENT $1K EACH</span></div>
    <div class="funded-accounts" aria-label="Two independent virtual $1,000 paper accounts">
     <section class="paper-account-strip" aria-label="First Alert independent $1,000 paper account">
      <div class="paper-account-heading">
@@ -141,10 +133,28 @@
      <small id="paperAccountNote">Paper-only; unresolved positions do not release reserved funds.</small>
     </section>
    </div>
+
+  </section>
+  </div>
+  <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
+   <div class="focus-head">
+    <div>
+     <span class="eyebrow">FOCUSED PAPER-TRADING LAB · NO LIVE ORDERS</span>
+     <h2>One live feed. Two independent $1,000 paper accounts.</h2>
+     <p>Compact research · Observed FDV ≠ executable price · NO ORDERS.</p>
+    </div>
+    <div class="focus-band">
+     <span>SELECTIVE 2.0 / 2.1 BAND</span>
+     <strong id="focusBand">$6K – $10K FDV</strong>
+     <small id="focusSniper">FIRST ALERT SNIPER · $4K – $6.9K · HARD ENTRY CAP</small>
+     <small id="focusCoverage">Listening for confirmed early trade flow</small>
+     <small id="focusEarly">SELECTIVE 2.1 · ORIGINAL BASELINE RESTORED · First Alert signals only</small>
+    </div>
+   </div>
    <div class="focus-grid">
     <article class="focus-card" data-focus="firstAlert" aria-label="First Alert $4K to $6.9K sniper paper performance and trades">
      <div class="focus-card-top">
-      <div><span class="focus-kicker">01 · FAST PAPER SNIPER</span><h3>Sniper First Alert</h3><p>$4K–$6.9K ONLY · first sell / +8% / 6s exit intent · unverified paper execution</p></div>
+      <div><span class="neo-card-avatar" aria-hidden="true">🐸</span><span class="focus-kicker">01 · FAST PAPER SNIPER</span><h3>First Alert Sniper</h3><p>$4K–$6.9K ONLY · first sell / +8% / 6s exit intent · unverified paper execution</p></div>
       <span class="focus-live">ACTIVE</span>
      </div>
      <div class="focus-card-metrics">
@@ -162,7 +172,7 @@
     </article>
     <article class="focus-card" data-focus="selectiveFirstAlert" aria-label="Selective First Alert 2.0 paper performance and trades">
      <div class="focus-card-top">
-      <div><span class="focus-kicker">02 · FILTERED BASELINE</span><h3>Selective 2.0</h3><p>Original selective screening rules; unchanged benchmark</p></div>
+      <div><span class="neo-card-avatar" aria-hidden="true">🦊</span><span class="focus-kicker">02 · FILTERED BASELINE</span><h3>Selective 2.0</h3><p>Original selective screening rules; unchanged benchmark</p></div>
       <span class="focus-live">ACTIVE</span>
      </div>
      <div class="focus-card-metrics">
@@ -180,7 +190,7 @@
     </article>
     <article class="focus-card" data-focus="selectiveV21" aria-label="Selective First Alert 2.1 funded paper performance and trades">
      <div class="focus-card-top">
-      <div><span class="focus-kicker">03 · FUNDED 2.1</span><h3>Selective 2.1</h3><p>$50 paper entries · original direct confirmation + pullback/reclaim; no early or continuation chase</p></div>
+      <div><span class="neo-card-avatar" aria-hidden="true">🥷</span><span class="focus-kicker">03 · FUNDED 2.1</span><h3>Selective 2.1</h3><p>$50 paper entries · original direct confirmation + pullback/reclaim; no early or continuation chase</p></div>
       <span class="focus-live">ACTIVE</span>
      </div>
      <div class="focus-card-metrics">
@@ -202,7 +212,40 @@
     <a href="/api/trades?strategy=all&amp;format=csv" id="focusExport" download="meme-radar-all-trades.csv">Export trades · CSV</a>
    </div>
   </section>
-  <section class="terminal">
+  <details class="neo-telemetry" id="engineTelemetry"><summary>ENGINE TELEMETRY <span>Diagnostics, feed and quota details</span></summary>
+  <section class="ops-strip" aria-label="Automated engine status">
+   <div class="ops-mode">
+    <span class="ops-eyebrow"><span class="ops-live-dot"></span> AUTONOMOUS ENGINE</span>
+    <strong id="streamStatus">Initializing stream…</strong>
+    <small id="streamNote">Awaiting first verified event</small>
+   </div>
+   <div class="ops-counters">
+    <div class="ops-counter"><span>LAUNCHES</span><strong id="launches" class="animated-number">0</strong></div>
+    <div class="ops-counter"><span>SUBSCRIBED</span><strong id="tracked" class="animated-number">0</strong></div>
+    <div class="ops-counter emphasized"><span>PINNED ENTRIES</span><strong id="entryCount" class="animated-number">0</strong></div>
+    <div class="ops-counter"><span>DROPPED</span><strong id="rejectedCount" class="animated-number">0</strong></div>
+   </div>
+  </section>
+  <div class="automation-strip" aria-label="Live automated detection activity">
+   <div class="automation-heading"><span class="automation-indicator">◉</span> ENGINE ACTIVITY</div>
+   <div class="automation-content"><span class="terminal-prompt">›</span><span id="activityFeed" role="status" aria-live="off">Listening for launch and trade events…</span><span class="terminal-caret" aria-hidden="true"></span></div>
+   <div class="automation-tech">
+    <span id="streamType">CONNECTING</span>
+    <span id="feedHealthStatus" aria-label="Trade-feed delivery health">FEED STARTING</span>
+    <span id="journalStatus">REC INITIALIZING</span>
+    <span id="capacityStatus">SLOTS —</span>
+    <span id="fastSignals" aria-label="Fast momentum and exit risk observations">FAST SIGNALS —</span>
+    <span id="firstAlertStatus" aria-label="Independent first-alert buy and any-sell paper strategy">FIRST ALERT —</span>
+    <span id="runnerHoldStatus" aria-label="Independent Runner Hold paper strategy versus First Alert">RUNNER HOLD —</span>
+    <span id="selectiveStatus" aria-label="Selective First Alert paper strategy">SELECTIVE —</span>
+    <span>TRADES <b id="tradeMessages">0</b></span>
+    <span>QUOTA EST. <b id="remaining">—</b></span>
+    <span>SOCIAL <b id="watches">0</b></span>
+    <span id="priceLabel">SOL/USD loading</span>
+   </div>
+  </div>
+  </details>
+  <section class="terminal" id="pipeline">
    <div class="terminal-top">
     <div><div class="eyebrow"><span class="line-marker"></span> ALWAYS-ON MARKET SCANNER</div><h2>Live pipeline <span class="pipeline-path">/ Launches → Subscriptions → Entries</span></h2></div>
     <div class="controls"><label for="search">SEARCH</label><input id="search" type="search" placeholder="Token or mint address" aria-label="Search token"><label>FLOW WINDOW</label><div id="windowButtons" class="windows" role="group" aria-label="Trade analysis window">
