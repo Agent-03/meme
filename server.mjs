@@ -57,7 +57,30 @@ const journal=journalEnabled?new EventJournal({
  retryBaseMs:Math.max(5,Math.min(1000,Number(process.env.JOURNAL_RETRY_BASE_MS??35)))
 }):null;
 let shuttingDown=false;
-function record(event){if(journal&&!shuttingDown)journal.append(event)}
+// Bounded, read-only current-process activity for the dashboard.
+// Records observed feed events and simulated strategy transitions only.
+const dashboardActivity=[];
+const DASHBOARD_ACTIVITY_TYPES=new Set([
+ 'launch','trade','entry_signal','research_signal',
+ 'first_alert_trade','selective_first_alert_trade','selective_v21_trade',
+ 'coverage_gap','feed_health_transition','market_sentiment_transition'
+]);
+function record(event){
+ if(!shuttingDown&&event&&DASHBOARD_ACTIVITY_TYPES.has(event.type)){
+  dashboardActivity.push({
+   type:event.type,at:Number.isFinite(event.at)?event.at:Date.now(),
+   mint:typeof event.mint==='string'?event.mint:null,
+   side:['buy','sell'].includes(event.side)?event.side:null,
+   sol:Number.isFinite(event.sol)?event.sol:null,
+   action:typeof event.action==='string'?event.action.slice(0,64):null,
+   status:typeof event.status==='string'?event.status.slice(0,48):null,
+   from:typeof event.from==='string'?event.from.slice(0,48):null,
+   to:typeof event.to==='string'?event.to.slice(0,48):null
+  });
+  if(dashboardActivity.length>80)dashboardActivity.shift();
+ }
+ if(journal&&!shuttingDown)journal.append(event);
+}
 // Phase A research evidence is entirely independent of all strategy ledgers.
 const marketObservationFile='.data/market-observations.json';
 let marketObservations=new MarketObservationLedger();
@@ -2176,6 +2199,7 @@ function state(){
   marketSentiment:{...marketSentiment.status(),
    source:demo?'SYNTHETIC_DEMO':'OBSERVED_PUMPDEV_SUBSCRIPTION_SAMPLE',
    storageWarning:marketSentimentSaveWarning},
+  activity:dashboardActivity.slice(-60).reverse(),
   capacity:capacityInfo,
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
@@ -2280,7 +2304,8 @@ function state(){
  };
 }
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css']]);
+const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
+ ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
