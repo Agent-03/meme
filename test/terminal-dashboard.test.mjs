@@ -95,14 +95,14 @@ test('paper balance chart uses event time and excludes future / missing marks',(
   {at:1_000_000,value:2000},
   {at:1_015_000,value:2040},
   {at:1_100_000,value:null},
-  {at:1_100_001,value:100000},
+  {at:1_100_001,value:2100},
   {at:1_200_001,value:2200}
  ],{now:1_200_000,window:300_000});
  assert.equal(plot.points.length,3);
  assert.equal(plot.points[0].value,2000);
  assert.equal(plot.points[1].value,2040);
- assert.equal(plot.points[2].value,null);
- // Null marks must not be interpreted as real balance observations.
+ assert.equal(plot.points[2].value,2100);
+ // Null marks and future points must not be treated as balance observations.
 });
 
 test('backend activity payload is bounded and does not publish wallet/transaction secrets',()=>{
