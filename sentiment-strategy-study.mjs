@@ -31,6 +31,13 @@ export function captureSentimentAtSignal(marketStatus,decisionAt,
  else if(ageMs>rules.maxSnapshotAgeMs)reasons.push('SENTIMENT_SNAPSHOT_TOO_OLD');
  if(marketStatus?.classificationEligible!==true)
   reasons.push('INSUFFICIENT_CLASSIFICATION_COVERAGE');
+ if(marketStatus?.coverage?.feedStatus!=='HEALTHY')
+  reasons.push('TRADE_FEED_NOT_HEALTHY');
+ if(marketStatus?.coverage?.journalTailIncomplete===true||
+  marketStatus?.coverage?.knownTruncation===true)
+  reasons.push('INCOMPLETE_OBSERVATION_HISTORY');
+ if(!finite(marketStatus?.score)||marketStatus.score<0||marketStatus.score>100)
+  reasons.push('SENTIMENT_SCORE_UNAVAILABLE');
  const statusRegime=meaningfulRegime(marketStatus?.regime);
  if(statusRegime==='UNKNOWN')reasons.push('REGIME_NOT_CONFIRMED');
  const safe=reasons.length===0;
