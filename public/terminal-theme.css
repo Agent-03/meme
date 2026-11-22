@@ -253,13 +253,11 @@ button.neo-event-row:hover{background:#14283a;cursor:pointer}
 .neo-equity-panel .neo-equity-plot{flex:1;min-height:238px;height:auto}
 .neo-event-row.neo-event-pop{
  transform-origin:top center;
- animation:neo-activity-pop 280ms cubic-bezier(.2,.85,.25,1) both;
- animation-delay:var(--neo-pop-delay,0ms)
+ animation:neo-activity-pop 180ms ease-out both;
 }
 @keyframes neo-activity-pop{
- 0%{opacity:0;transform:translateY(-9px) scale(.97);background:#16414b;box-shadow:0 0 0 1px #3aeeee44}
- 65%{opacity:1;transform:translateY(1px) scale(1.008);background:#11323a}
- 100%{opacity:1;transform:translateY(0) scale(1);background:transparent;box-shadow:none}
+ from{opacity:0;transform:translateY(-5px) scale(.985)}
+ to{opacity:1;transform:translateY(0) scale(1)}
 }
 @media(prefers-reduced-motion:reduce){
  .neo-event-row.neo-event-pop{animation:none}
