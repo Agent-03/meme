@@ -56,16 +56,17 @@ test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env fla
   assert.equal(data.paperAccountV21.stakeUsd,50);
   assert.equal(data.paperAccountFirstAlert.startingBalanceUsd,1000);
   assert.equal(data.paperAccountFirstAlert.stakeUsd,50);
-  // First Alert's NEW sniper source is intentionally separate from
-  // the original $6K-$10K baseline feeding restored 2.1.
-  assert.ok(token?.firstAlert,'Independent $4K-$6.9K First Alert sniper was not observed');
-  assert.ok(token.firstAlert.alertFdvUsd>=4000&&
-   token.firstAlert.alertFdvUsd<=6900);
-  assert.equal(token.firstAlert.sniperMode,'FIRST_ALERT_SNIPER_V1');
+  // The same original $6K-$10K focus signal now drives First Alert and 2.1.
+  assert.ok(token?.firstAlert,'Original focused First Alert was not observed');
+  assert.ok(token.firstAlert.alertFdvUsd>=6000&&token.firstAlert.alertFdvUsd<=10000);
+  assert.equal(token.firstAlert.sniperMode,null);
+  assert.equal(data.focus.firstAlert.strategyMode,'BASELINE');
+  assert.equal(data.focus.firstAlert.sniperEnabled,false);
+  assert.equal(token.firstAlert.alertFdvUsd,token.firstSignal?.capUsd);
   assert.ok(token.firstSignal,'Original focus baseline must still exist for restored 2.1');
   assert.ok(token.firstSignal.capUsd>=6000&&token.firstSignal.capUsd<=10000,
    'Selective 2.1 must retain $6K-$10K baseline');
-  assert.ok(token.selectiveV21,'Original 2.1 must start from the independent baseline');
+  assert.ok(token.selectiveV21,'Original 2.1 must start from the shared original baseline');
   assert.equal(token.selectiveV21.alertSource,'FIRST_ALERT');
   assert.ok(token.selectiveV21.alertFdvUsd>=6000);
   assert.notEqual(token.selectiveV21.mode,'EARLY_FLOW_CONFIRMATION');
