@@ -245,3 +245,22 @@ button.neo-event-row:hover{background:#14283a;cursor:pointer}
 @media(prefers-reduced-motion:reduce){
  .neo-equity-path{filter:none}
 }
+
+/* Activity feed: ten complete rows, with a one-time pop for newly received items. */
+.neo-activity-panel{min-height:350px}
+.neo-activity-feed{min-height:290px;height:auto;overflow:hidden}
+.neo-equity-panel{display:flex;flex-direction:column}
+.neo-equity-panel .neo-equity-plot{flex:1;min-height:238px;height:auto}
+.neo-event-row.neo-event-pop{
+ transform-origin:top center;
+ animation:neo-activity-pop 280ms cubic-bezier(.2,.85,.25,1) both;
+ animation-delay:var(--neo-pop-delay,0ms)
+}
+@keyframes neo-activity-pop{
+ 0%{opacity:0;transform:translateY(-9px) scale(.97);background:#16414b;box-shadow:0 0 0 1px #3aeeee44}
+ 65%{opacity:1;transform:translateY(1px) scale(1.008);background:#11323a}
+ 100%{opacity:1;transform:translateY(0) scale(1);background:transparent;box-shadow:none}
+}
+@media(prefers-reduced-motion:reduce){
+ .neo-event-row.neo-event-pop{animation:none}
+}
