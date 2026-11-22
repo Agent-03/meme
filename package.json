@@ -11,6 +11,7 @@
     "demo": "node server.mjs --demo",
     "test": "node --test",
     "replay": "node scripts/replay.mjs",
-    "validate": "node scripts/validate-run.mjs"
+    "validate": "node scripts/validate-run.mjs",
+    "sentiment:replay": "node scripts/sentiment-replay.mjs"
   }
 }
