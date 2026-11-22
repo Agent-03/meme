@@ -213,6 +213,39 @@
     <a href="/api/trades?strategy=all&amp;format=csv" id="focusExport" download="meme-radar-all-trades.csv">Export trades · CSV</a>
    </div>
   </section>
+  <section class="neo-panel neo-study-panel" id="firstAlertStudyPanel" aria-labelledby="firstAlertStudyTitle">
+   <div class="neo-panel-heading neo-study-heading">
+    <div><span class="neo-study-kicker">FORWARD-ONLY EXPERIMENT · NO STRATEGY GATES</span>
+     <h2 id="firstAlertStudyTitle">// FIRST ALERT — NAME BIAS LAB</h2></div>
+    <a href="/api/first-alert-study?format=csv" download="first-alert-filter-study.csv" class="neo-study-export">EXPORT ALL DECISIONS CSV</a>
+   </div>
+   <div class="neo-study-subtitle"><span id="studyStatus">Waiting for first new First Alert signal</span><span id="studyOriginalClosed">Original closed cohort: —</span></div>
+   <div class="neo-study-arms" aria-label="Four independent paper research cohorts">
+    <article class="neo-study-arm original"><span class="neo-study-arm-tag">CONTROL</span><h3>Original First Alert</h3>
+     <p>No name / creator / chase restrictions. Only signals observed after study activation.</p>
+     <strong id="studyOriginalPnl">—</strong><div><span id="studyOriginalWins">— wins / — closed</span><span id="studyOriginalSignals">— signals</span></div></article>
+    <article class="neo-study-arm name"><span class="neo-study-arm-tag">VARIANT A</span><h3>Name History</h3>
+     <p>Prior same-name First Alert winner must be known before the signal.</p>
+     <strong id="studyNamePnl">—</strong><div><span id="studyNameWins">— wins / — closed</span><span id="studyNameFiltered">— filtered</span></div></article>
+    <article class="neo-study-arm chase"><span class="neo-study-arm-tag">VARIANT B</span><h3>5% Chase Limit</h3>
+     <p>Accept the original signal, but cancel if the next eligible trade chases above +5% FDV.</p>
+     <strong id="studyChasePnl">—</strong><div><span id="studyChaseWins">— wins / — closed</span><span id="studyChaseRejected">— chase skips</span></div></article>
+    <article class="neo-study-arm combined"><span class="neo-study-arm-tag">VARIANT C</span><h3>Combined Filters</h3>
+     <p>Prior name winner + creator loss veto + 5% chase limit.</p>
+     <strong id="studyCombinedPnl">—</strong><div><span id="studyCombinedWins">— wins / — closed</span><span id="studyCombinedRejected">— rejected</span></div></article>
+   </div>
+   <div class="neo-study-foot">
+    <div><span>COMBINED SKIPPED BASELINE WINNERS</span><strong id="studyMissedWinners">—</strong></div>
+    <div><span>COMBINED AVOIDED BASELINE LOSERS</span><strong id="studyAvoidedLosers">—</strong></div>
+    <div><span>COMBINED MATCHED CLOSES</span><strong id="studyPairedClosed">—</strong></div>
+    <div><span>ORIGINAL TRADES IN STUDY</span><strong id="studyCohortSize">—</strong></div>
+   </div>
+   <div class="neo-study-recent">
+    <div class="neo-panel-heading"><h3>// LATEST COMBINED FILTER DECISIONS</h3><span>CAPTURED AT SIGNAL · NO LOOKAHEAD</span></div>
+    <div id="studyRecent" aria-live="off"><p class="neo-study-empty">Fresh signals will populate this research feed.</p></div>
+   </div>
+   <p id="studyCaveat" class="neo-study-caveat">Research-only FDV proxies · Separate virtual $1,000 per filter variant · No historical backfill, executable fills, or strategy changes.</p>
+  </section>
   <details class="neo-telemetry" id="engineTelemetry"><summary>ENGINE TELEMETRY <span>Diagnostics, feed and quota details</span></summary>
   <section class="ops-strip" aria-label="Automated engine status">
    <div class="ops-mode">
