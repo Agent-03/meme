@@ -247,6 +247,99 @@
    activityQueue.splice(0,activityQueue.length-ACTIVITY_ROW_LIMIT);
   if(activityTimer===null&&activityQueue.length)showNextActivity();
  }
+ let lastStudyRowsSignature='';
+ function renderFirstAlertStudy(s){
+  const study=s.firstAlertStudy;
+  if(!byId('firstAlertStudyPanel'))return;
+  if(!study){
+   set('studyStatus','Waiting for forward-only experiment evidence');
+   return;
+  }
+  if(study.storageWarning){
+   set('studyStatus','CHECKPOINT ERROR · experiment paused to protect saved evidence');
+   set('studyCaveat',study.storageWarning+' · Do not reset or overwrite study files.');
+   return;
+  }
+  const base=study.baseline||{},variants=study.variants||{};
+  set('studyStatus',study.enabled?'ACTIVE · '+fmt(study.observedOriginalClosed)+
+   ' prior original closes captured since activation':
+   'PAUSED · First Alert study disabled');
+  set('studyOriginalClosed','Study start: '+
+   (Number.isFinite(study.startedAt)?
+    new Date(study.startedAt).toLocaleString():'—'));
+  const arms=[
+   ['Original',base],
+   ['Name',variants.NAME_HISTORY],
+   ['Chase',variants.CHASE_ONLY],
+   ['Combined',variants.COMBINED]
+  ];
+  for(const [key,arm] of arms){
+   const pnl=byId('study'+key+'Pnl');
+   if(pnl){
+    pnl.textContent=signed(arm?.realizedProxyPnlUsd);
+    pnl.className=arm?.realizedProxyPnlUsd>0?'positive':
+     arm?.realizedProxyPnlUsd<0?'negative':'';
+   }
+   set('study'+key+'Wins',finite(arm?.closed)?
+    fmt(arm?.wins??0)+' wins / '+fmt(arm.closed)+' closed':
+    '— wins / — closed');
+  }
+  set('studyOriginalSignals',fmt(base.signals)+' signals');
+  set('studyNameFiltered',fmt(variants.NAME_HISTORY?.filtered)+' filtered');
+  set('studyChaseRejected',fmt(variants.CHASE_ONLY?.chaseRejected)+' chase skips');
+  set('studyCombinedRejected',fmt(
+   (variants.COMBINED?.filtered??0)+(variants.COMBINED?.chaseRejected??0))+' rejected');
+  set('studyMissedWinners',fmt(variants.COMBINED?.missedBaselineWinners)+
+   ' · '+signed(variants.COMBINED?.missedBaselineWinnersPnlUsd));
+  set('studyAvoidedLosers',fmt(variants.COMBINED?.avoidedBaselineLosers)+
+   ' · '+signed(variants.COMBINED?.avoidedBaselineLosersPnlUsd));
+  set('studyPairedClosed',fmt(variants.COMBINED?.pairedClosed));
+  set('studyCohortSize',fmt(base.signals));
+  const caveat=byId('studyCaveat');
+  if(caveat)caveat.textContent=
+   (base.closed<30?'SMALL SAMPLE · wait for at least 30 original closed paper trades. ':'')+
+   'Separate $1,000 virtual books per experimental arm. Realized-only drawdown '+
+   'and FDV P&L are unverified proxies; winner/loser selection does not prove future returns.';
+  const container=byId('studyRecent');
+  if(!container)return;
+  const entries=Array.isArray(study.recent)?study.recent.slice(0,10):[];
+  const signature=JSON.stringify(entries);
+  if(lastStudyRowsSignature===signature)return;
+  lastStudyRowsSignature=signature;
+  if(!entries.length){
+   const p=doc.createElement('p');p.className='neo-study-empty';
+   p.textContent='Waiting for new observed First Alert signals to compare.';
+   container.replaceChildren(p);return;
+  }
+  const rows=entries.map(x=>{
+   const row=doc.createElement('div');
+   row.className='neo-study-record';
+   row.dataset.status=x.status||'UNKNOWN';
+   const name=doc.createElement('div');name.className='study-name';
+   name.textContent=x.name||x.mint?.slice(0,9)+'…'||'UNKNOWN TOKEN';
+   name.title=x.mint||'';
+   const status=doc.createElement('div');
+   const badge=doc.createElement('span');badge.className='study-status';
+   badge.textContent=x.status||'UNKNOWN';
+   status.append(badge);
+   const explanation=doc.createElement('div');explanation.className='study-reason';
+   const parts=[];
+   if(x.evidence){
+    parts.push(fmt(x.evidence.priorNameWins)+' earlier name wins');
+    if(x.evidence.priorCreatorClosed)
+     parts.push(fmt(x.evidence.priorCreatorLosses)+' creator losses');
+   }
+   parts.push(x.filterReasons?.length?x.filterReasons.join(' / ').replaceAll('_',' '):
+    x.status==='CLOSED'?'Paper '+signed(x.realizedProxyPnlUsd):
+    x.status==='OPEN'?'Paper open':
+    'Waiting for next observed trade');
+   explanation.textContent=parts.join(' · ');
+   explanation.title=explanation.textContent;
+   row.append(name,status,explanation);
+   return row;
+  });
+  container.replaceChildren(...rows);
+ }
  function render(s){
   if(!doc)return;
   const stats=summary(s),now=Date.now();
@@ -274,7 +367,7 @@
   set('neoEquityLatest',money(stats.equity));
   const eq=byId('neoEquityLatest');
   if(eq)eq.dataset.available=String(finite(stats.equity));
-  drawChart(s,now);drawActivity(s);
+  drawChart(s,now);drawActivity(s);renderFirstAlertStudy(s);
  }
  function init(){
   if(!doc)return;
