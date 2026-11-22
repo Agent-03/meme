@@ -262,3 +262,69 @@ button.neo-event-row:hover{background:#14283a;cursor:pointer}
 @media(prefers-reduced-motion:reduce){
  .neo-event-row.neo-event-pop{animation:none}
 }
+
+
+/* First Alert forward-only name and entry-chase study. */
+.neo-study-panel{margin:10px 0 0;padding-bottom:10px}
+.neo-study-heading{align-items:center;flex-wrap:wrap}
+.neo-study-heading h2{font-size:13px;font-weight:900;color:#f2faff;margin:0}
+.neo-study-kicker{color:#cf9dff;font-size:9px;letter-spacing:1.2px}
+.neo-study-export{font:800 9px/1.5 ui-monospace,Consolas,monospace;color:#55ebee;
+ text-decoration:none;border:1px solid #26778d;border-radius:5px;padding:6px 9px}
+.neo-study-export:hover{background:#112a35;color:#a4ffff}
+.neo-study-subtitle{display:flex;align-items:center;justify-content:space-between;
+ gap:8px;padding:9px 13px;font-size:10px;color:#9cb9ca}
+.neo-study-subtitle span:last-child{color:#61d4e4}
+.neo-study-arms{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px;padding:0 10px}
+.neo-study-arm{background:#07131d;border:1px solid #385269;border-radius:7px;
+ min-width:0;padding:12px;display:flex;flex-direction:column;gap:6px}
+.neo-study-arm.original{border-color:#5791aa}
+.neo-study-arm.name{border-color:#b86fc2}
+.neo-study-arm.chase{border-color:#2b9b98}
+.neo-study-arm.combined{border-color:#9e83e3}
+.neo-study-arm .neo-study-arm-tag{font-size:8px;letter-spacing:1.1px;color:#aec4d6}
+.neo-study-arm h3{margin:0;font-size:14px;font-weight:900;color:#f2f8ff}
+.neo-study-arm p{font-size:10px;color:#9db5c7;line-height:1.55;flex:1;margin:0}
+.neo-study-arm>strong{font-size:23px;line-height:1.2;color:#e8fbff;
+ font-weight:850;font-variant-numeric:tabular-nums;margin-top:3px}
+.neo-study-arm>strong.positive{color:#5becae}
+.neo-study-arm>strong.negative{color:#ff8f9b}
+.neo-study-arm>div{display:flex;gap:5px;justify-content:space-between;flex-wrap:wrap;
+ font-size:9px;color:#afc6d4}
+.neo-study-foot{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+ border:1px solid #284c5e;border-radius:6px;margin:10px 10px 0;overflow:hidden}
+.neo-study-foot>div{padding:9px 11px;border-right:1px solid #284c5e;display:flex;flex-direction:column;gap:3px}
+.neo-study-foot>div:last-child{border-right:0}
+.neo-study-foot span{font-size:9px;color:#91adc1}
+.neo-study-foot strong{font-size:18px;font-variant-numeric:tabular-nums;color:#eefaff}
+.neo-study-recent{margin:9px 10px 0;border:1px solid #29485a;border-radius:6px;overflow:hidden}
+.neo-study-recent .neo-panel-heading{padding:6px 0;min-height:30px}
+.neo-study-recent .neo-panel-heading h3{font-size:10px;color:#d4eaf5;margin:0}
+.neo-study-recent .neo-panel-heading span{font-size:9px}
+#studyRecent{max-height:250px;overflow-y:auto;padding:4px 8px;scrollbar-width:thin}
+.neo-study-record{display:grid;grid-template-columns:minmax(125px,.9fr) minmax(90px,.7fr) minmax(100px,1.2fr);
+ align-items:center;gap:8px;border-bottom:1px solid #1d394b;padding:7px 5px;font-size:10px}
+.neo-study-record:last-child{border:0}
+.neo-study-record>div{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.neo-study-record .study-name{font-weight:800;color:#f3faff}
+.neo-study-record .study-signal{color:#9fbed2}
+.neo-study-record .study-reason{color:#c7b2e4}
+.neo-study-record .study-status{display:inline-block;border-radius:4px;padding:3px 5px;
+ color:#e7d8ff;background:#291b39}
+.neo-study-record[data-status="OPEN"] .study-status,
+.neo-study-record[data-status="CLOSED"] .study-status{background:#102c2a;color:#57efc3}
+.neo-study-record[data-status="CANCELLED"] .study-status,
+.neo-study-record[data-status="FILTERED"] .study-status{background:#2d1825;color:#ff99b2}
+.neo-study-caveat{padding:7px 13px 0;font-size:9px;line-height:1.5;color:#819dad;margin:0}
+.neo-study-empty{margin:12px;color:#8dabbc;font-size:11px}
+@media(max-width:1150px){
+ .neo-study-arms{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:700px){
+ .neo-study-arms{grid-template-columns:1fr}
+ .neo-study-foot{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .neo-study-foot>div:nth-child(2){border-right:0}
+ .neo-study-foot>div:nth-child(-n+2){border-bottom:1px solid #284c5e}
+ .neo-study-record{grid-template-columns:minmax(85px,1fr) 74px minmax(80px,1.15fr);gap:5px;font-size:9px}
+ .neo-study-subtitle{flex-wrap:wrap}
+}

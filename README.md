@@ -56,6 +56,53 @@ Expected: `focus.firstAlert.strategyMode="BASELINE"`,
 `focus.selectiveV21.profile="ORIGINAL_2_1_RESTORED"`.
 No account/data reset is required.
 
+## CURRENT — First Alert name-bias forward research (paper only)
+
+This independent experiment keeps original First Alert, Selective 2.0,
+Selective 2.1, and their historical paper balances completely unchanged.
+
+Four cohorts are compared from newly observed original First Alert signals:
+
+- **Control:** the original First Alert funded $50 paper strategy, unmodified.
+- **Name History:** admit only if an earlier original First Alert closed as
+  a winner under the same normalized token name.
+- **5% Chase Limit:** admit the same signal but cancel the first eligible
+  future paper-entry trade when FDV is more than 5% above signal FDV.
+- **Combined:** require earlier same-name winner and avoid a creator with
+  2+ previously CLOSED losing original trades and zero prior wins; then
+  apply the same 5% chase cap. Creator veto is exploratory, not proven.
+
+Each experimental cohort receives its own independent $1,000/$50 virtual
+paper account. Decisions save frozen prior name/creator trade counts at the
+signal. An original trade closing at or after the signal is excluded.
+Closed old trades are NOT imported into this forward-only study on startup.
+Evidence therefore needs new original First Alert winners before the
+name-based variants can enter; this cold start is intentional.
+
+Original first-sell/below-entry exit-intent and next-observed-trade proxy
+fill rules are reused. No new provider subscriptions, wallets or orders
+are created. Missing trade coverage can leave the paper exits unresolved.
+
+The dashboard reports paper P&L, counts, win rates, filtered decisions,
+missed baseline winners and avoided baseline losers. Paired results compare
+only CLOSED positions of the same mint. FDV proxy P&L is NOT verified swap
+P&L; realized-only drawdown ignores intratrade risk. Low sample sizes,
+repeated-name families and changing market regimes can invalidate a signal.
+
+The experiment checkpoint is separate from all original ledgers:
+.data/first-alert-filter-study.json. A corrupted checkpoint pauses the
+study instead of resetting or overwriting the evidence.
+
+Settings in .env:
+- FIRST_ALERT_STUDY_ENABLED=1
+- FIRST_ALERT_STUDY_MAX_CHASE_PCT=0.05
+- FIRST_ALERT_STUDY_CREATOR_LOSS_VETO_MIN=2
+
+Read-only API: /api/first-alert-study
+CSV: /api/first-alert-study?format=csv (every decision, not just recent rows)
+No reset is needed. Leave the original strategy unchanged until sufficient
+fresh trades and missed-runner risk support a reliable comparison.
+
 ## Phase B acceptance verification — the original market sentiment roadmap
 
 This follow-up verifies **Phase B = Sentiment Intelligence**, not a
