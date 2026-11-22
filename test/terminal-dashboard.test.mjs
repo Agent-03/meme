@@ -134,11 +134,17 @@ test('activity log shows only the ten newest eligible observed events',()=>{
   'Every received server event must have a stable identity even with duplicate timestamps');
 });
 
-test('activity feed animates only incoming events, not initial rows or every refresh',()=>{
+test('activity feed adds only one event at a time and preserves old row nodes',()=>{
  function node(tag){
   return {
    tag,className:'',dataset:{},attributes:{},children:[],scrollTop:0,
    textContent:'',parentElement:{dataset:{}},
+   get lastElementChild(){return this.children.at(-1)||null},
+   prepend(...children){this.children.unshift(...children)},
+   removeChild(child){
+    const i=this.children.indexOf(child);
+    assert.ok(i>=0);this.children.splice(i,1);return child;
+   },
    append(...children){this.children.push(...children)},
    replaceChildren(...children){this.children=children},
    setAttribute(key,value){this.attributes[key]=String(value)},
@@ -151,42 +157,119 @@ test('activity feed animates only incoming events, not initial rows or every ref
   createElement:node,createElementNS(_ns,name){return node(name)},
   querySelectorAll(){return []}
  };
- const frame={document:doc};
+ const timers=new Map();let nextTimer=0;
+ const frame={document:doc,
+  setTimeout(fn,ms){const id=++nextTimer;timers.set(id,{fn,ms});return id},
+  clearTimeout(id){timers.delete(id)}
+ };
+ function tick(){
+  const [id,task]=timers.entries().next().value||[];
+  assert.ok(task,'expected an activity animation timer');
+  timers.delete(id);task.fn();return task.ms;
+ }
  vm.runInNewContext(source,frame);
  const dashboard=frame.MemeTerminalDashboard;
  const feed=doc.getElementById('neoActivityFeed');
- const entries=Array.from({length:12},(_,i)=>({
+ const events=Array.from({length:12},(_,i)=>({
   id:12-i,type:'trade',at:1700000000000,mint:'SAMPLE',
   side:'buy',sol:.5
  }));
- const state={...snapshot,connected:false,activity:entries};
+ const state={...snapshot,connected:false,journal:{runId:'run-a'},activity:events};
  dashboard.render(state);
  assert.equal(feed.children.length,10);
+ assert.equal(feed.children[0].dataset.activityKey,'event:12');
  assert.equal(doc.getElementById('neoActivityCount').textContent,'10 / 10 LATEST');
  assert.ok(feed.children.every(x=>!x.className.includes('neo-event-pop')),
-  'Initial page hydration should not replay animations');
- const initialFirst=feed.children[0];
+  'Initial hydration should not animate old events');
+ const original=feed.children[0];
  dashboard.render(state);
- assert.equal(feed.children[0],initialFirst,'Unchanged feed should not be repainted');
+ assert.equal(feed.children[0],original,'Identical refresh must not rebuild DOM rows');
+ assert.equal(timers.size,0);
 
- // Duplicate observed event content with a NEW sequence ID still pops once.
- dashboard.render({...state,activity:[{...entries[0],id:13},...entries]});
+ // A batch of two must insert only the older arrival first.
+ const next=[{...events[0],id:14},{...events[0],id:13},...events];
+ dashboard.render({...state,activity:next});
  assert.equal(feed.children.length,10);
- assert.ok(feed.children[0].className.includes('neo-event-pop'));
- assert.equal(feed.children[0].attributes.style,'--neo-pop-delay:0ms');
- assert.ok(feed.children.slice(1).every(x=>!x.className.includes('neo-event-pop')),
-  'Existing rows must not animate again');
- const firstAfterUpdate=feed.children[0];
- dashboard.render({...state,activity:[{...entries[0],id:13},...entries]});
- assert.equal(feed.children[0],firstAfterUpdate,'Identical API refresh must not restart pop');
- dashboard.render({...state,activity:[
-  {...entries[0],id:15},{...entries[0],id:14},{...entries[0],id:13},...entries
+ assert.equal(feed.children[0].dataset.activityKey,'event:13');
+ assert.equal(feed.children[1],original,'Existing row must retain its node');
+ assert.equal(feed.children.filter(x=>x.className.includes('neo-event-pop')).length,1);
+ assert.equal(timers.size,1);
+ dashboard.render({...state,activity:next});
+ assert.equal(feed.children[1],original,'Repeat poll must not re-render existing rows');
+ assert.equal(timers.size,1,'Repeat poll must not schedule extra animations');
+ assert.equal(tick(),220);
+ assert.equal(feed.children[0].dataset.activityKey,'event:14');
+ assert.equal(feed.children[1].dataset.activityKey,'event:13');
+ assert.equal(feed.children[2],original);
+ assert.equal(feed.children.length,10);
+
+ // One more timer clears the active animation slot.
+ assert.equal(tick(),220);
+ assert.equal(timers.size,0);
+ dashboard.render({...state,activity:next});
+ assert.equal(timers.size,0);
+ assert.equal(feed.children[2],original);
+
+ // Arrival after animation becomes a single new row, not a full refresh.
+ const latest=[{...events[0],id:15},...next];
+ dashboard.render({...state,activity:latest});
+ assert.equal(feed.children[0].dataset.activityKey,'event:15');
+ assert.equal(feed.children[1].dataset.activityKey,'event:14');
+ assert.equal(feed.children.length,10);
+});
+
+test('collector restart clears pending events and prevents cross-run mixed activity',()=>{
+ function node(tag){
+  return {tag,className:'',dataset:{},children:[],textContent:'',
+   scrollTop:0,
+   get lastElementChild(){return this.children.at(-1)||null},
+   append(...a){this.children.push(...a)},
+   prepend(...a){this.children.unshift(...a)},
+   removeChild(x){this.children.splice(this.children.indexOf(x),1)},
+   replaceChildren(...a){this.children=a},
+   addEventListener(){},setAttribute(){}
+  };
+ }
+ const nodes=new Map(),timers=new Map();
+ const doc={getElementById(id){if(!nodes.has(id))nodes.set(id,node(id));return nodes.get(id)},
+  createElement:node,createElementNS(_,n){return node(n)},querySelectorAll(){return []}};
+ let seq=0;
+ const frame={document:doc,
+  setTimeout(fn){const id=++seq;timers.set(id,fn);return id},
+  clearTimeout(id){timers.delete(id)}
+ };
+ vm.runInNewContext(source,frame);
+ const ui=frame.MemeTerminalDashboard;
+ const initial={...snapshot,connected:false,journal:{runId:'A'},
+  activity:[{id:80,type:'launch',at:1700000000000,mint:'M'}]};
+ ui.render(initial);
+ ui.render({...initial,activity:[
+  {id:82,type:'launch',at:1700000000200,mint:'M'},
+  {id:81,type:'launch',at:1700000000100,mint:'M'},
+  ...initial.activity
  ]});
- assert.equal(feed.children.length,10);
- assert.ok(feed.children[0].className.includes('neo-event-pop'));
- assert.ok(feed.children[1].className.includes('neo-event-pop'));
- assert.equal(feed.children[0].attributes.style,'--neo-pop-delay:0ms');
- assert.equal(feed.children[1].attributes.style,'--neo-pop-delay:45ms');
- assert.ok(feed.children.slice(2).every(x=>!x.className.includes('neo-event-pop')));
- assert.equal(feed.scrollTop,0);
+ assert.equal(timers.size,1);
+ const feed=doc.getElementById('neoActivityFeed');
+ ui.render({...initial,journal:{runId:'B'},activity:[
+  {id:1,type:'launch',at:1700000010000,mint:'NEW'}
+ ]});
+ assert.equal(timers.size,0);
+ assert.equal(feed.children.length,1);
+ assert.equal(feed.children[0].dataset.activityKey,'event:1');
+ assert.ok(!feed.children[0].className.includes('neo-event-pop'));
+ ui.render({...initial,journal:{runId:'B'},activity:[]});
+ assert.equal(feed.children[0].dataset.activityKey,'event:1',
+  'Temporary empty refresh must not erase already rendered events');
+});
+
+test('activity pop uses only opacity and position, never background flashing',()=>{
+ const keyframe=css.slice(css.indexOf('@keyframes neo-activity-pop'),
+  css.indexOf('@media(prefers-reduced-motion:reduce)',
+   css.indexOf('@keyframes neo-activity-pop')));
+ assert.ok(keyframe.includes('opacity:0'));
+ assert.ok(keyframe.includes('translateY'));
+ assert.ok(!keyframe.includes('background'));
+ assert.ok(!keyframe.includes('box-shadow'));
+ assert.ok(!keyframe.includes('animation-delay'));
+ assert.ok(css.includes('.neo-event-row.neo-event-pop{animation:none}'));
 });
