@@ -874,6 +874,7 @@ function render(){
  if(window.MemeTerminalDashboard)window.MemeTerminalDashboard.render(offline?
   {...state,connected:false,feed:{status:'DISCONNECTED'}}:state);
  renderMarketSentiment();
+ window.MemeSentimentStudy?.render(state.sentimentResearch);
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);

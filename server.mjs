@@ -24,6 +24,8 @@ import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
 import {MarketObservationLedger,applyHistoricalMarketEvent,
  streamMarketObservationJournal} from './market-observations.mjs';
 import {MarketSentimentEngine} from './market-sentiment.mjs';
+import {captureSentimentAtSignal,stampSentimentOnNewPosition,
+ buildSentimentStrategyReport,sentimentStudyCsv,sentimentDecisionCsv} from './sentiment-strategy-study.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
@@ -1365,7 +1367,9 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
    maxModeledPoolImpactPct:prior?.ruleSnapshot?.maxFundedModeledImpactPct??
     firstAlertRules.maxFundedModeledImpactPct});
  if(!position)return false;
- if(changed){
+ const stamped=newAlert&&position.alertAt===t.firstSignal?.at&&
+  stampSentimentOnNewPosition(position,t.firstSignal);
+ if(changed||stamped){
   t.firstAlertStatus=position.status;
   if(!events.length)queueFirstAlertSave();
  }
@@ -1433,7 +1437,9 @@ function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
   selectivePositions,x,prior?.ruleSnapshot||selectiveRules,
   {newAlert,firstSignal:newAlert?t.firstSignal:null});
  if(!position)return false;
- if(changed){t.selectiveFirstAlertStatus=position.status;
+ const stamped=newAlert&&position.alertAt===t.firstSignal?.at&&
+  stampSentimentOnNewPosition(position,t.firstSignal);
+ if(changed||stamped){t.selectiveFirstAlertStatus=position.status;
   if(!events.length)queueSelectiveSave();}
  if(events.length){
   for(const e of events)record(e);
@@ -1469,7 +1475,8 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
   at:now,capUsd:fdvUsd,setupType:'EARLY_FLOW_SCOUT',
   alertSource:'INDEPENDENT_V21_EARLY_SCOUT',
   evidence:earlyScout.evidence,qualityScore:earlyScout.score,
-  observedSequence:x.seq
+  observedSequence:x.seq,
+  sentimentAtSignal:captureSentimentAtSignal(marketSentiment.status(),now)
  }:null;
  const before=v21PaperAccount(v21Positions,v21AccountRules);
  const {position,events,changed}=advanceSelectiveV21Ledger(v21Positions,x,v21Rules,
@@ -1477,7 +1484,15 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
    baselineAlert:!!prior&&newAlert,baselineSignal:newAlert?t.firstSignal:null,
    canFund:before.canEnter,restoreOriginalBaseline:true});
  if(!position)return false;
- if(changed){
+ // Historical EARLY_SCOUT candidates, if ever promoted to a new real
+ // baseline First Alert, receive the NEW baseline-time snapshot only then.
+ if(newAlert&&prior?.alertSource==='EARLY_SCOUT'&&
+  position.alertSource==='FIRST_ALERT'&&position.alertAt===t.firstSignal?.at)
+  delete position.sentimentAtSignal;
+ const stamped=((!prior&&(newAlert||earlySignal))||newAlert)&&
+  position.alertAt===signal?.at&&
+  stampSentimentOnNewPosition(position,signal);
+ if(changed||stamped){
   t.selectiveV21Status=position.status;
   if(!events.length)queueV21Save();
  }
@@ -1607,7 +1622,10 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
    buySol15s:result.flow['15s'].buySol,buyers15s:result.flow['15s'].buyers,
    buyShare15s:result.flow['15s'].buyShare,flowStrength:result.strength,
    firstConfirmedAt:t.firstConfirmedAt,
-   launchObservationDelayMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched)
+   launchObservationDelayMs:t.firstConfirmedAt===null?null:Math.max(0,t.firstConfirmedAt-t.launched),
+   // Freeze the last known classified observation BEFORE any signal decision.
+   // A stale, insufficient or unconfirmed sample is deliberately UNKNOWN.
+   sentimentAtSignal:captureSentimentAtSignal(marketSentiment.status(),now)
   };
   pinnedEntries.set(t.mint,{mint:t.mint,pinnedAt:now,name:t.name,symbol:t.symbol,
    firstSignal:t.firstSignal});
@@ -2255,6 +2273,10 @@ function state(){
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  sentimentResearch:buildSentimentStrategyReport({
+   firstAlert:firstAlertPositions,selectiveFirstAlert:selectivePositions,
+   selectiveV21:v21Positions
+  }),
   firstAlertStudy:{...firstAlertStudy.summary(firstAlertPositions,12),
    storageWarning:firstAlertStudyRestoreWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
@@ -2353,7 +2375,8 @@ function state(){
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
 const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
  ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
- ['/terminal-theme.css','terminal-theme.css']]);
+ ['/terminal-theme.css','terminal-theme.css'],
+ ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -2369,6 +2392,27 @@ createServer(async(req,res)=>{
   return reply(res,200,{...marketSentiment.status(),
    source:demo?'SYNTHETIC_DEMO':'OBSERVED_PUMPDEV_SUBSCRIPTION_SAMPLE',
    storageWarning:marketSentimentSaveWarning});
+ if(req.method==='GET'&&u.pathname==='/api/market-sentiment/study'){
+  const maps={firstAlert:firstAlertPositions,
+   selectiveFirstAlert:selectivePositions,selectiveV21:v21Positions};
+  const format=u.searchParams.get('format');
+  if(format==='csv'){
+   const scope=u.searchParams.get('scope');
+   if(scope!==null&&!['decisions','regimes'].includes(scope))
+    return reply(res,400,{error:'scope must be decisions or regimes'});
+   const csv=scope==='decisions'?sentimentDecisionCsv(maps):
+    sentimentStudyCsv(buildSentimentStrategyReport(maps));
+   const name=scope==='decisions'?'sentiment-signal-decisions.csv':
+    'sentiment-regime-cohorts.csv';
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="'+name+'"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end(csv);
+  }
+  if(format!==null&&format!=='json')
+   return reply(res,400,{error:'format must be json or csv'});
+  return reply(res,200,buildSentimentStrategyReport(maps));
+ }
  if(req.method==='GET'&&u.pathname==='/api/market-observations'){
   const rawLimit=u.searchParams.get('limit');
   const parsed=rawLimit===null?50:Number(rawLimit);

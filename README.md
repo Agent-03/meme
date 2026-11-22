@@ -103,6 +103,66 @@ CSV: /api/first-alert-study?format=csv (every decision, not just recent rows)
 No reset is needed. Leave the original strategy unchanged until sufficient
 fresh trades and missed-runner risk support a reliable comparison.
 
+## Phase D + E — Sentiment strategy comparison and forward validation
+
+**Research only; strategy rules remain unchanged.** The existing Phase B
+BULLISH / BEARISH / TRANSITION / UNKNOWN classification is now frozen
+in every newly recorded focused Entry Watch signal. Each new original
+First Alert, Selective 2.0 and Selective 2.1 position saves its own
+immutable `sentimentAtSignal` field in its existing paper ledger.
+Retired historical positions are **never** relabeled to fit hindsight.
+
+### Phase D: causal strategy cohorts
+
+A classified tag requires Phase B to be eligible, previously observed
+(as-of <= signal timestamp), at most 15 seconds old, and from a healthy
+trade feed without known incomplete journal/buffer evidence. Anything
+else is tagged `UNKNOWN`; UNKNOWN is **not** bearish.
+
+The new **Sentiment × Strategy Research** dashboard section reports
+each strategy separately for BULLISH / BEARISH / TRANSITION / UNKNOWN.
+It includes signal counts, closed win rates, FDV-proxy P&L, mean
+paper return normalized by *each position's stake*, maximum sequential
+closed-only drawdown in stake multiples, and 2× observed runner capture.
+Runner capture means a covered paper price path was seen to reach 2×
+entry FDV **during the open position**, then the paper trade closed
+profitably; it does not mean executable liquidity or full profit capture.
+
+- `GET /api/market-sentiment/study`: full read-only by-regime report,
+  legacy/invalid tag counts and chronological validation.
+- `GET /api/market-sentiment/study?format=csv`: all regime cohort totals.
+- `GET /api/market-sentiment/study?format=csv&scope=decisions`:
+  every individual tagged strategy position with its frozen signal
+  time, Phase B source time, classification, score and paper outcome.
+- `GET /api/trades?strategy=firstAlert&format=csv`: original trade
+  exports now include the frozen sentiment fields too.
+
+### Phase E: replay and independent forward check
+
+```powershell
+npm.cmd run sentiment:replay
+npm.cmd run sentiment:replay -- --strict
+```
+
+This command reads the local `.data/journal` and three saved paper
+ledgers **without altering files** or contacting PumpDev. It validates
+journal order, missing/duplicated sequences, tag creation timestamps,
+source times, and non-trading flags. The existing 2.5-second live
+sentiment timer and its hysteresis are not reconstructed exactly from
+the journal, so replay checks **causal correctness**, not identical
+live sentiment scores at arbitrary retrospective timestamps.
+
+For new tagged signals, a fixed chronological split compares the first
+60% (discovery) to the final 40% (holdout). A holdout is marked only
+`DESCRIPTIVE_HOLDOUT_ONLY` when it contains at least 30 closed trades
+and at least 10 closes in **two different known regimes**. It is not
+a significance test or a profitable-edge certification.
+
+**Limitations:** the feed observes a selectively subscribed subset, not
+all Pump.fun activity. Open losses, trade gaps, unrealistic swap
+liquidity, paper slippage and market regime changes can invalidate
+apparent profits. None of this controls or recommends actual trades.
+
 ## Phase B acceptance verification — the original market sentiment roadmap
 
 This follow-up verifies **Phase B = Sentiment Intelligence**, not a

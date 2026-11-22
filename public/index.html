@@ -7,8 +7,10 @@
 <title>MEME RADAR | Autonomous Token Intelligence</title>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/terminal-theme.css">
+<link rel="stylesheet" href="/sentiment-study.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
+<script src="/sentiment-study.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -137,6 +139,27 @@
 
   </section>
   </div>
+  <section class="neo-panel sentiment-regime-study" id="sentimentRegimeStudy"
+   aria-labelledby="sentimentRegimeStudyTitle">
+   <div class="neo-panel-heading sentiment-study-head">
+    <div>
+     <span class="sentiment-study-kicker">PHASE D + E · OBSERVER-ONLY</span>
+     <h2 id="sentimentRegimeStudyTitle">// SENTIMENT × STRATEGY RESEARCH</h2>
+    </div>
+    <div class="sentiment-study-links">
+     <a href="/api/market-sentiment/study?format=csv" download="sentiment-regime-cohorts.csv">EXPORT REGIMES</a>
+     <a href="/api/market-sentiment/study?format=csv&amp;scope=decisions" download="sentiment-signal-decisions.csv">EXPORT SIGNALS</a>
+    </div>
+   </div>
+   <div class="sentiment-study-overview">
+    <span id="sentimentStudyCoverage">Waiting for new signal-time tags</span>
+    <span id="sentimentStudyValidation">Forward evidence: not yet available</span>
+   </div>
+   <div class="sentiment-study-cards" id="sentimentStudyCards" aria-live="off">
+    <p class="sentiment-study-empty">New signals will be classified using only sentiment already known at the signal. Historical trades remain untagged.</p>
+   </div>
+   <p class="sentiment-study-disclosure">Each strategy is analyzed separately, by its own paper stake. Regime results, win rate, realized-only drawdown and observed 2× runner capture are FDV proxies, not verified fills. UNKNOWN is missing or unconfirmed—not bearish. Sentiment never controls entries or exits. Run <code>npm run sentiment:replay</code> for offline journal-order and holdout checks.</p>
+  </section>
   <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
    <div class="focus-head">
     <div>
