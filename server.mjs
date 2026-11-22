@@ -15,6 +15,7 @@ import {evaluateIntelligence,transitionIntelligence,INTELLIGENCE_RULES} from './
 import {advancePaperLedger,paperSummary,paperEntryAssessment,migrateLegacyPaperPosition,DEFAULT_PAPER_RULES} from './paper.mjs';
 import {advanceShadowLedger,shadowSummary,summarizeShadowComparison} from './shadow.mjs';
 import {advanceFirstAlertLedger,firstAlertSummary,summarizeFirstAlert,DEFAULT_FIRST_ALERT_RULES} from './first-alert.mjs';
+import {FirstAlertFilterStudy,FIRST_ALERT_STUDY_VARIANTS} from './first-alert-filter-study.mjs';
 import {firstAlertPaperAccount,FIRST_ALERT_FUNDED_MODE,DEFAULT_FIRST_ALERT_ACCOUNT_RULES} from './first-alert-account.mjs';
 import {advanceSelectiveFirstAlertLedger,selectiveFirstAlertSummary,summarizeSelectiveFirstAlert,DEFAULT_SELECTIVE_FIRST_ALERT_RULES} from './selective-first-alert.mjs';
 import {advanceSelectiveV21Ledger,selectiveV21Summary,summarizeSelectiveV21,assessV21EarlyScout,DEFAULT_SELECTIVE_V21_RULES} from './selective-first-alert-v21.mjs';
@@ -63,7 +64,7 @@ const dashboardActivity=[];
 let dashboardActivitySequence=0;
 const DASHBOARD_ACTIVITY_TYPES=new Set([
  'launch','trade','entry_signal','research_signal',
- 'first_alert_trade','selective_first_alert_trade','selective_v21_trade',
+ 'first_alert_trade','first_alert_study_trade','selective_first_alert_trade','selective_v21_trade',
  'coverage_gap','feed_health_transition','market_sentiment_transition'
 ]);
 function record(event){
@@ -289,6 +290,14 @@ if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
  firstAlertRules.maxEntryWaitMs>300000)
  throw Error('Invalid FIRST_ALERT strategy settings');
+// Independent forward-only A/B paper experiment; no original strategy changes.
+const firstAlertStudyRules={
+ enabled:firstAlertRules.enabled&&process.env.FIRST_ALERT_STUDY_ENABLED!=='0',
+ startingCashUsd:1000,stakeUsd:firstAlertAccountRules.stakeUsd,
+ maxChasePct:Number(process.env.FIRST_ALERT_STUDY_MAX_CHASE_PCT??0.05),
+ minPreviousNameWins:1,
+ creatorLossVetoMin:Number(process.env.FIRST_ALERT_STUDY_CREATOR_LOSS_VETO_MIN??2)
+};
 // Independent selective experiment; legacy First Alert remains untouched.
 const selectiveRules={...DEFAULT_SELECTIVE_FIRST_ALERT_RULES,
  enabled:firstAlertRules.enabled&&process.env.SELECTIVE_FIRST_ALERT_ENABLED!=='0',
@@ -550,6 +559,40 @@ function saveFirstAlertPositions(){
   renameSync(temp,firstAlertPath);
  }catch(error){notice='First-alert position persistence error: '+String(error?.message||error).slice(0,120)}
 }
+// Brand-new independent paper cohorts; NEVER import prior completed trades
+// without time-stamped name/creator evidence. Persist every signal snapshot.
+const firstAlertStudyPath='.data/first-alert-filter-study.json';
+let firstAlertStudy=new FirstAlertFilterStudy(firstAlertStudyRules);
+let firstAlertStudyRestoreWarning=null;
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(firstAlertStudyPath,'utf8'));
+ firstAlertStudy=FirstAlertFilterStudy.restore(saved,firstAlertStudyRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  firstAlertStudyRestoreWarning='First Alert study checkpoint invalid: '+
+   String(error?.message||error).slice(0,120);
+  // Fail closed instead of silently overwriting possibly recoverable history.
+  firstAlertStudy.rules.enabled=false;
+ }
+}
+let firstAlertStudySaveTimer=null;
+function queueFirstAlertStudySave(){
+ if(demo||!firstAlertStudy.rules.enabled||firstAlertStudySaveTimer)return;
+ firstAlertStudySaveTimer=setTimeout(()=>{
+  firstAlertStudySaveTimer=null;saveFirstAlertStudy();
+ },300);
+ firstAlertStudySaveTimer.unref?.();
+}
+function saveFirstAlertStudy(){
+ if(demo||firstAlertStudyRestoreWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tmp=firstAlertStudyPath+'.tmp';
+  writeFileSync(tmp,JSON.stringify(firstAlertStudy.serialize()));
+  renameSync(tmp,firstAlertStudyPath);
+ }catch(error){notice='First Alert study persistence error: '+
+  String(error?.message||error).slice(0,120)}
+}
 // Independent selective ledger retains rejected candidate outcomes for audit.
 const selectivePath='.data/selective-first-alert-positions.json',selectivePositions=new Map();
 if(!demo)try{
@@ -756,7 +799,8 @@ function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.m
 function autoRetireCompletedEntry(mint,at=Date.now()){
  if(!pinnedEntries.has(mint)||dismissedEntries.has(mint))return false;
  const positions=[paperPositions,shadowPositions,firstAlertPositions,
-  selectivePositions,v21Positions,runnerHoldPositions,firstRunnerPositions,earlyCapPositions].map(x=>x.get(mint));
+  selectivePositions,v21Positions,runnerHoldPositions,firstRunnerPositions,earlyCapPositions,
+  ...FIRST_ALERT_STUDY_VARIANTS.map(v=>firstAlertStudy.positions[v])].map(x=>x.get(mint));
  if(!canAutoRemoveEntry(positions))return false;
  const token=items.get(mint),prior=token?.stage;
  pinnedEntries.delete(mint);dismissedEntries.add(mint);
@@ -782,6 +826,8 @@ const ledgers=()=>[
   {positions:firstRunnerPositions,tag:'first_runner_trade',save:saveFirstRunnerPositions,key:'firstRunnerStatus'}
  ]:[]),
  {positions:firstAlertPositions,tag:'first_alert_trade',save:saveFirstAlertPositions,key:'firstAlertStatus'},
+ ...FIRST_ALERT_STUDY_VARIANTS.map(v=>({positions:firstAlertStudy.positions[v],
+  tag:'first_alert_study_trade',save:saveFirstAlertStudy,key:null})),
  {positions:selectivePositions,tag:'selective_first_alert_trade',save:saveSelectivePositions,key:'selectiveFirstAlertStatus'},
  {positions:v21Positions,tag:'selective_v21_trade',save:saveV21Positions,key:'selectiveV21Status'},
  {positions:runnerHoldPositions,tag:'runner_hold_trade',save:saveRunnerHoldPositions,key:'runnerHoldStatus'},
@@ -904,6 +950,7 @@ async function shutdown(){
   }
   saveMarketObservations();
   saveMarketSentiment();
+  saveFirstAlertStudy();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -956,6 +1003,7 @@ function normalizeMetadataToken(x){
   paperDiagnostic:null,paperDiagnosticLogKey:null,paperDiagnosticLoggedAt:0,
   paperSeq:positionSequenceFloor(
    firstAlertPositions.get(x.mint),selectivePositions.get(x.mint),v21Positions.get(x.mint),paperPositions.get(x.mint),
+   ...FIRST_ALERT_STUDY_VARIANTS.map(v=>firstAlertStudy.positions[v].get(x.mint)),
    shadowPositions.get(x.mint),runnerHoldPositions.get(x.mint),
    firstRunnerPositions.get(x.mint),earlyCapPositions.get(x.mint)),
   subscriptionAttempts:0,coverageGaps:0,lastCoverageInterruptedAt:null,
@@ -1311,6 +1359,35 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  }
  return changed||events.length>0;
 }
+function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
+ tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
+ if(!firstAlertStudy.rules.enabled)return false;
+ const cap=isNewTrade?tradeCapSol:t.capSol;
+ const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?
+  cap*solUsd:null;
+ const x={
+  mint:t.mint,now,seq:t.paperSeq??0,isNewTrade,tradeSide,fdvUsd,
+  tracking:!!t.tracking,coverageConfirmed:confirmed.has(t.mint),
+  entryDismissed:!!t.entryDismissed,quoteAt:solUsdTime,
+  executionEvidence:isNewTrade?executionEvidence:null
+ };
+ const changedResult=firstAlertStudy.step({
+  x,newAlert,firstSignal:newAlert?t.firstSignal:null,
+  name:t.name,creator:t.creator,baseRules:firstAlertRules,
+  maxModeledPoolImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct
+ });
+ const baseline=firstAlertPositions.get(t.mint);
+ const observedClose=firstAlertStudy.observeOriginalClose(baseline,{
+  name:t.name,creator:t.creator
+ });
+ if(changedResult.changed||observedClose){
+  if(changedResult.events.length){
+   for(const event of changedResult.events)record(event);
+   saveFirstAlertStudy();emit();
+  }else queueFirstAlertStudySave();
+ }
+ return changedResult.changed||observedClose;
+}
 // Compare only already observed prices in the preceding 3s. This is an
 // indicative FDV spike check, never a complete market-wide price history.
 function observedSpikePct3s(t,now,capSol){
@@ -1546,13 +1623,15 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
   Number.isFinite(t.firstSignal.at);
  const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,
   newFirstAlert,executionEvidence);
+ const studyChange=updateFirstAlertStudy(t,now,isNewTrade,tradeSide,tradeCapSol,
+  newFirstAlert,executionEvidence);
  const selectiveChange=updateSelectiveFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
  const v21Change=updateSelectiveV21(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence,tradeSol);
  const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
  const firstRunnerChange=updateFirstRunner(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
  const earlyCapChange=updateEarlyCap(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
   const entryRetired=autoRetireCompletedEntry(t.mint,now);
- return oldStage!==t.stage||paperChange||firstAlertChange||selectiveChange||v21Change||runnerHoldChange||firstRunnerChange||earlyCapChange||entryRetired;
+ return oldStage!==t.stage||paperChange||firstAlertChange||studyChange||selectiveChange||v21Change||runnerHoldChange||firstRunnerChange||earlyCapChange||entryRetired;
 }
 function coverageGap(t,at,reason){
  if(!t)return;
@@ -2160,6 +2239,8 @@ function state(){
   diagnostics:{...diagnosticCounters,summaryEveryMs:diagnosticSummaryMs},journal:journalState(),
   paper:paperStats(),shadow:summarizeShadowComparison(paperPositions,shadowPositions,shadowEnabled),
   firstAlert:summarizeFirstAlert(firstAlertPositions,paperPositions,firstAlertRules.enabled),
+  firstAlertStudy:{...firstAlertStudy.summary(firstAlertPositions,12),
+   storageWarning:firstAlertStudyRestoreWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2282,6 +2363,38 @@ createServer(async(req,res)=>{
    checkpointWarning:marketObservationRestoreWarning,
    recentLaunches:marketObservations.recentTokens({limit:parsed})
   });
+ }
+ if(req.method==='GET'&&u.pathname==='/api/first-alert-study'){
+  const response=firstAlertStudy.summary(firstAlertPositions,80);
+  if(u.searchParams.get('format')==='csv'){
+   const columns=['variant','mint','name','creator','alertAt','status',
+    'priorNameClosed','priorNameWins','priorNameLosses',
+    'priorCreatorClosed','priorCreatorWins','priorCreatorLosses',
+    'alertFdvUsd','entryFdvUsd','realizedProxyPnlUsd',
+    'baselineStatus','baselinePnlUsd','filterReasons'];
+   const esc=value=>{
+    const raw=value==null?'':String(value);
+    const safeValue=/^[=+\-@\t\r]/.test(raw)?'\''+raw:raw;
+    return '"'+safeValue.replaceAll('"','""')+'"';
+   };
+   const rows=[];
+   for(const variant of FIRST_ALERT_STUDY_VARIANTS)
+    for(const p of firstAlertStudy.positions[variant].values()){
+     const b=firstAlertPositions.get(p.mint),e=p.evidenceAtSignal||{};
+     rows.push([variant,p.mint,e.name??'',e.creatorKey??'',p.alertAt,
+      p.status,e.priorNameClosed??0,e.priorNameWins??0,e.priorNameLosses??0,
+      e.priorCreatorClosed??0,e.priorCreatorWins??0,e.priorCreatorLosses??0,
+      p.alertFdvUsd??'',p.entryFdvUsd??'',
+      p.status==='CLOSED'?p.realizedProxyPnlUsd:'',
+      b?.status??'',b?.status==='CLOSED'?b.realizedProxyPnlUsd:'',
+      (p.filterReasons||[]).join('|')].map(esc).join(','));
+    }
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="first-alert-filter-study.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([columns.join(','),...rows].join('\n'));
+  }
+  return reply(res,200,response);
  }
  if(req.method==='GET'&&u.pathname==='/api/trades'){
   const maps={primary:paperPositions,shadow:shadowPositions,
