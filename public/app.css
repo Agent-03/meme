@@ -820,3 +820,17 @@ footer{padding:13px 2px;opacity:.65}
  .asset-drawer .strategy-cards{grid-template-columns:1fr}
 }
 @media(prefers-reduced-motion:reduce){.asset-drawer *{scroll-behavior:auto!important}}
+
+/* Phase C: preserve the compact monitor while making sentiment evidence legible. */
+.sentiment-secondary-header span{font-size:10px;color:#a5bad0;font-weight:700}
+#sentimentTimeline{height:48px;display:block;overflow:visible}
+.sentiment-confidence small{font-size:10px}
+.sentiment-explanation{font-size:10px;white-space:normal;overflow:visible;text-overflow:clip}
+.sentiment-factor-name{font-size:10px}
+.sentiment-factor-value{font-size:11px}
+.sentiment-window-row small{font-size:9px}
+.sentiment-window-row b{font-size:11px}
+@media(max-width:580px){
+ #sentimentTimeline{height:44px}
+ .sentiment-secondary-header span{font-size:9px}
+}

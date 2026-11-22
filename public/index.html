@@ -6,6 +6,7 @@
 <meta name="theme-color" content="#06070b">
 <title>MEME RADAR | Autonomous Token Intelligence</title>
 <link rel="stylesheet" href="/app.css">
+<script src="/sentiment-timeline.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -80,7 +81,7 @@
      </div>
     </div>
     <div class="sentiment-secondary">
-     <div class="sentiment-secondary-header"><strong>MARKET MOMENTUM</strong><span>Observed sample</span></div>
+     <div class="sentiment-secondary-header"><strong>MARKET MOMENTUM</strong><span id="sentimentTimelineContext">Waiting for covered observations</span></div>
      <svg id="sentimentTimeline" viewBox="0 0 440 96" role="img" aria-label="Sentiment trend timeline; awaiting evidence" preserveAspectRatio="none">
       <line x1="0" x2="440" y1="50" y2="50" stroke="#334258" stroke-dasharray="4 5"/>
      </svg>
