@@ -2305,7 +2305,8 @@ function state(){
 }
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
 const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
- ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js']]);
+ ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
+ ['/terminal-theme.css','terminal-theme.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
