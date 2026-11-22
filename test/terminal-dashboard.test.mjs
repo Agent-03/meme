@@ -114,3 +114,79 @@ test('backend activity payload is bounded and does not publish wallet/transactio
  assert.ok(!block.includes('event.signature'));
  assert.ok(!block.includes('event.apiKey'));
 });
+
+
+test('activity log shows only the ten newest eligible observed events',()=>{
+ const events=Array.from({length:22},(_,i)=>({
+  id:22-i,type:'trade',at:1700000000000-i*1000,
+  mint:'SAMPLE',side:'buy',sol:.5
+ }));
+ const sample=ui.activity({activity:events,tokens:[]});
+ assert.equal(sample.length,10);
+ assert.deepEqual(Array.from(sample,e=>e.id),[22,21,20,19,18,17,16,15,14,13]);
+ assert.equal(sample[0].kind,'BUY');
+ assert.ok(css.includes('.neo-activity-feed{min-height:290px'));
+ assert.ok(css.includes('@keyframes neo-activity-pop'));
+ assert.ok(css.includes('.neo-event-row.neo-event-pop{animation:none}'),
+  'Reduced-motion preference must disable the pop animation');
+ assert.ok(html.includes('LAST 10 RECEIVED EVENTS'));
+ assert.ok(server.includes('id:++dashboardActivitySequence'),
+  'Every received server event must have a stable identity even with duplicate timestamps');
+});
+
+test('activity feed animates only incoming events, not initial rows or every refresh',()=>{
+ function node(tag){
+  return {
+   tag,className:'',dataset:{},attributes:{},children:[],scrollTop:0,
+   textContent:'',parentElement:{dataset:{}},
+   append(...children){this.children.push(...children)},
+   replaceChildren(...children){this.children=children},
+   setAttribute(key,value){this.attributes[key]=String(value)},
+   addEventListener(){ }
+  };
+ }
+ const nodes=new Map();
+ const doc={
+  getElementById(id){if(!nodes.has(id))nodes.set(id,node(id));return nodes.get(id)},
+  createElement:node,createElementNS(_ns,name){return node(name)},
+  querySelectorAll(){return []}
+ };
+ const frame={document:doc};
+ vm.runInNewContext(source,frame);
+ const dashboard=frame.MemeTerminalDashboard;
+ const feed=doc.getElementById('neoActivityFeed');
+ const entries=Array.from({length:12},(_,i)=>({
+  id:12-i,type:'trade',at:1700000000000,mint:'SAMPLE',
+  side:'buy',sol:.5
+ }));
+ const state={...snapshot,connected:false,activity:entries};
+ dashboard.render(state);
+ assert.equal(feed.children.length,10);
+ assert.equal(doc.getElementById('neoActivityCount').textContent,'10 / 10 LATEST');
+ assert.ok(feed.children.every(x=>!x.className.includes('neo-event-pop')),
+  'Initial page hydration should not replay animations');
+ const initialFirst=feed.children[0];
+ dashboard.render(state);
+ assert.equal(feed.children[0],initialFirst,'Unchanged feed should not be repainted');
+
+ // Duplicate observed event content with a NEW sequence ID still pops once.
+ dashboard.render({...state,activity:[{...entries[0],id:13},...entries]});
+ assert.equal(feed.children.length,10);
+ assert.ok(feed.children[0].className.includes('neo-event-pop'));
+ assert.equal(feed.children[0].attributes.style,'--neo-pop-delay:0ms');
+ assert.ok(feed.children.slice(1).every(x=>!x.className.includes('neo-event-pop')),
+  'Existing rows must not animate again');
+ const firstAfterUpdate=feed.children[0];
+ dashboard.render({...state,activity:[{...entries[0],id:13},...entries]});
+ assert.equal(feed.children[0],firstAfterUpdate,'Identical API refresh must not restart pop');
+ dashboard.render({...state,activity:[
+  {...entries[0],id:15},{...entries[0],id:14},{...entries[0],id:13},...entries
+ ]});
+ assert.equal(feed.children.length,10);
+ assert.ok(feed.children[0].className.includes('neo-event-pop'));
+ assert.ok(feed.children[1].className.includes('neo-event-pop'));
+ assert.equal(feed.children[0].attributes.style,'--neo-pop-delay:0ms');
+ assert.equal(feed.children[1].attributes.style,'--neo-pop-delay:45ms');
+ assert.ok(feed.children.slice(2).every(x=>!x.className.includes('neo-event-pop')));
+ assert.equal(feed.scrollTop,0);
+});

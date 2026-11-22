@@ -51,7 +51,7 @@
    market_sentiment_transition:'SENTIMENT'
   };
   return (Array.isArray(s.activity)?s.activity:[]).filter(a=>
-   a&&supported[a.type]&&finite(a.at)).slice(0,40).map(a=>{
+   a&&supported[a.type]&&finite(a.at)).slice(0,10).map(a=>{
     const token=mints.get(a.mint);
     let kind=supported[a.type],detail='';
     if(a.type==='trade'){
@@ -66,13 +66,15 @@
     else if(a.type==='entry_signal'||a.type==='research_signal')
      detail='Signal recorded';
     else detail=(a.action||a.status||'Paper strategy update').replaceAll('_',' ');
-    return {at:a.at,kind,detail,
+    return {id:Number.isSafeInteger(a.id)&&a.id>0?a.id:null,
+     at:a.at,kind,detail,
      symbol:token?.symbol||token?.name||null,
      mint:a.mint||null,
      available:!!token};
    });
  }
- let snapshots=[],runId=null,lastSampleAt=0,lastFeedSignature='',windowMs=3600000;
+ let snapshots=[],runId=null,lastSampleAt=0,lastFeedSignature='',
+  activityHydrated=false,visibleActivityKeys=new Set(),windowMs=3600000;
  const MAX_SNAPSHOTS=450;
  // Browser-session snapshots are intentionally not misrepresented as historic
  // backfill; a restart or page reload starts a new balance history.
@@ -154,21 +156,36 @@
  }
  function drawActivity(s){
   const feed=byId('neoActivityFeed');if(!feed)return;
-  const entries=activity(s);
-  set('neoActivityCount',fmt(entries.length)+' shown');
-  const stamp=entries.map(x=>[x.at,x.kind,x.mint,x.detail].join(':')).join('|');
+  const entries=activity(s); // Ten newest eligible received events.
+  set('neoActivityCount',fmt(entries.length)+' / 10 LATEST');
+  // Backend sequence ids distinguish events sharing a timestamp and symbol.
+  // Legacy payloads lacking ids use a harmless, content-based fallback.
+  const keys=entries.map(x=>x.id!==null?'event:'+x.id:
+   'legacy:'+JSON.stringify([x.at,x.kind,x.mint,x.detail]));
+  const stamp=entries.map((x,i)=>JSON.stringify(
+   [keys[i],x.symbol,x.available,x.detail])).join('|');
   if(stamp===lastFeedSignature)return;
   lastFeedSignature=stamp;
-  const oldScroll=feed.scrollTop;
+  const previousKeys=visibleActivityKeys;
+  visibleActivityKeys=new Set(keys);
+  // Initial hydration paints quietly; only genuinely arriving events pop.
+  const animateNew=activityHydrated;
+  activityHydrated=true;
   if(!entries.length){
    const p=doc.createElement('p');p.className='neo-activity-empty';
    p.textContent='Waiting for observed launches, trades and strategy signals. Feed begins when this server receives events.';
    feed.replaceChildren(p);return;
   }
-  const rows=entries.map(x=>{
+  let newIndex=0;
+  const rows=entries.map((x,i)=>{
    const clickable=x.available&&x.mint;
    const item=doc.createElement(clickable?'button':'div');
    item.className='neo-event-row';item.dataset.kind=x.kind;
+   if(animateNew&&!previousKeys.has(keys[i])){
+    item.className+=' neo-event-pop';
+    // Stagger when several events arrive in the same API refresh.
+    item.setAttribute('style','--neo-pop-delay:'+Math.min(newIndex++,5)*45+'ms');
+   }
    if(clickable){
     item.type='button';item.title='Inspect '+(x.symbol||x.mint);
     item.addEventListener('click',()=>root.dispatchEvent(new CustomEvent(
@@ -186,7 +203,7 @@
    item.append(clock,type,label,detail);return item;
   });
   feed.replaceChildren(...rows);
-  feed.scrollTop=oldScroll;
+  feed.scrollTop=0;
  }
  function render(s){
   if(!doc)return;

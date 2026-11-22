@@ -60,6 +60,7 @@ let shuttingDown=false;
 // Bounded, read-only current-process activity for the dashboard.
 // Records observed feed events and simulated strategy transitions only.
 const dashboardActivity=[];
+let dashboardActivitySequence=0;
 const DASHBOARD_ACTIVITY_TYPES=new Set([
  'launch','trade','entry_signal','research_signal',
  'first_alert_trade','selective_first_alert_trade','selective_v21_trade',
@@ -68,6 +69,7 @@ const DASHBOARD_ACTIVITY_TYPES=new Set([
 function record(event){
  if(!shuttingDown&&event&&DASHBOARD_ACTIVITY_TYPES.has(event.type)){
   dashboardActivity.push({
+   id:++dashboardActivitySequence,
    type:event.type,at:Number.isFinite(event.at)?event.at:Date.now(),
    mint:typeof event.mint==='string'?event.mint:null,
    side:['buy','sell'].includes(event.side)?event.side:null,
