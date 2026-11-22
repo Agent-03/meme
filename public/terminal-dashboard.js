@@ -92,7 +92,8 @@
   feed.replaceChildren();
  }
  function setActivityCount(feed){
-  set('neoActivityCount',fmt(feed.children.length)+' / 10 LATEST');
+  set('neoActivityCount',fmt(Array.from(feed.children).filter(n=>
+   typeof n.className==='string'&&n.className.includes('neo-event-row')).length)+' / 10 LATEST');
  }
  function activityRow(x){
   const item=doc.createElement(x.available&&x.mint?'button':'div');
