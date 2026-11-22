@@ -877,6 +877,7 @@ function renderFocusPortfolio(){
  }
 }
 function render(){
+ if(window.MemeTerminalDashboard)window.MemeTerminalDashboard.render(state);
  renderMarketSentiment();
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
@@ -1009,6 +1010,11 @@ async function refresh(){
  finally{loading=false;if(needRefresh){needRefresh=false;setTimeout(refresh,220)}}
 }
 let debounce=null;
+window.MemeTerminalDashboard?.init();
+window.addEventListener('meme:inspect',event=>{
+ const mint=event.detail?.mint;
+ if(typeof mint==='string'&&state.tokens?.some(t=>t.mint===mint))openAssetDrawer(mint);
+});
 $('assetDrawerClose').addEventListener('click',closeAssetDrawer);
 $('assetDrawerBackdrop').addEventListener('click',closeAssetDrawer);
 document.addEventListener('keydown',event=>{
