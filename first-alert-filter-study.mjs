@@ -127,8 +127,9 @@ export class FirstAlertFilterStudy{
  // Historical closed positions from before startup are never imported
  // without time-stamped launch metadata.
  observeOriginalClose(p,{name,creator}={}){
-  if(!p||p.status!=='CLOSED'||!finite(p.closedAt)||
-   p.closedAt<this.startedAt||!finite(p.realizedProxyPnlUsd)||
+  if(!p||p.status!=='CLOSED'||p.sniperMode||
+   !finite(p.closedAt)||p.closedAt<this.startedAt||
+   !finite(p.realizedProxyPnlUsd)||
    this.originalClosed.has(p.mint))return false;
   this.originalClosed.set(p.mint,{
    mint:p.mint,closedAt:p.closedAt,
