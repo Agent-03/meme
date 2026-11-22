@@ -80,7 +80,7 @@
   const run=typeof s.journal?.runId==='string'?s.journal.runId:null;
   if(run!==runId){snapshots=[];lastSampleAt=0;runId=run;}
   const amount=summary(s).equity;
-  if(!finite(amount)||!finite(now)||now-lastSampleAt<10000)return;
+  if(s.connected!==true||!finite(amount)||!finite(now)||now-lastSampleAt<10000)return;
   snapshots.push({at:now,value:amount});
   lastSampleAt=now;
   if(snapshots.length>MAX_SNAPSHOTS)snapshots.splice(0,snapshots.length-MAX_SNAPSHOTS);
@@ -141,7 +141,7 @@
   }else{
    const text=svg('text',{x:460,y:135,'text-anchor':'middle',
     fill:'#92a9bd','font-size':16});
-   text.textContent='Collecting verified paper-account snapshots';
+   text.textContent='Collecting observed paper FDV-proxy equity';
    elements.push(text);
   }
   rootSvg.replaceChildren(...elements);
