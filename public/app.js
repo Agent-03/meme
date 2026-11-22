@@ -877,7 +877,8 @@ function renderFocusPortfolio(){
  }
 }
 function render(){
- if(window.MemeTerminalDashboard)window.MemeTerminalDashboard.render(state);
+ if(window.MemeTerminalDashboard)window.MemeTerminalDashboard.render(offline?
+  {...state,connected:false,feed:{status:'DISCONNECTED'}}:state);
  renderMarketSentiment();
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
