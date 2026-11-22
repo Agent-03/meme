@@ -42,7 +42,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
