@@ -73,9 +73,67 @@
      available:!!token};
    });
  }
- let snapshots=[],runId=null,lastSampleAt=0,lastFeedSignature='',
-  activityHydrated=false,visibleActivityKeys=new Set(),windowMs=3600000;
- const MAX_SNAPSHOTS=450;
+ let snapshots=[],runId=null,lastSampleAt=0,windowMs=3600000;
+ let activityHydrated=false,activityRunId=null,activityMaxId=0;
+ const activitySeen=new Set(),activityQueue=[];
+ let activityTimer=null;
+ const ACTIVITY_ROW_LIMIT=10,ACTIVITY_POP_SPACING_MS=220;
+ const activityKey=x=>x.id!==null?'event:'+x.id:
+  'legacy:'+JSON.stringify([x.at,x.kind,x.mint,x.detail]);
+ function rememberActivity(key){
+  activitySeen.add(key);
+  if(activitySeen.size>256)activitySeen.delete(activitySeen.values().next().value);
+ }
+ function resetActivity(feed){
+  if(activityTimer!==null&&typeof root.clearTimeout==='function')
+   root.clearTimeout(activityTimer);
+  activityTimer=null;activityQueue.length=0;activitySeen.clear();
+  activityHydrated=false;activityMaxId=0;
+  feed.replaceChildren();
+ }
+ function setActivityCount(feed){
+  set('neoActivityCount',fmt(Array.from(feed.children).filter(n=>
+   typeof n.className==='string'&&n.className.includes('neo-event-row')).length)+' / 10 LATEST');
+ }
+ function activityRow(x){
+  const item=doc.createElement(x.available&&x.mint?'button':'div');
+  item.className='neo-event-row';item.dataset.kind=x.kind;
+  item.dataset.activityKey=activityKey(x);
+  if(x.available&&x.mint){
+   item.type='button';item.title='Inspect '+(x.symbol||x.mint);
+   item.addEventListener('click',()=>root.dispatchEvent(new CustomEvent(
+    'meme:inspect',{detail:{mint:x.mint}})));
+  }
+  const clock=doc.createElement('time');clock.textContent=time(x.at);
+  clock.dateTime=new Date(x.at).toISOString();
+  const type=doc.createElement('strong');type.className='neo-event-type';
+  type.textContent=x.kind;
+  const label=doc.createElement('span');label.className='neo-event-token';
+  label.textContent=x.symbol?('$'+x.symbol.replace(/^\$/,'')):
+   x.mint?(x.mint.slice(0,7)+'…'):'SYSTEM';
+  const detail=doc.createElement('span');detail.className='neo-event-detail';
+  detail.textContent=x.detail;
+  item.append(clock,type,label,detail);
+  return item;
+ }
+ function showNextActivity(){
+  activityTimer=null;
+  if(!activityQueue.length)return;
+  const feed=byId('neoActivityFeed');
+  if(!feed){activityQueue.length=0;return;}
+  const x=activityQueue.shift();
+  if(feed.children.length===1&&feed.children[0].className==='neo-activity-empty')
+   feed.replaceChildren();
+  const row=activityRow(x);
+  row.className+=' neo-event-pop';
+  feed.prepend(row);
+  while(feed.children.length>ACTIVITY_ROW_LIMIT)
+   feed.removeChild(feed.lastElementChild);
+  feed.scrollTop=0;
+  setActivityCount(feed);
+  if(typeof root.setTimeout==='function')
+   activityTimer=root.setTimeout(showNextActivity,ACTIVITY_POP_SPACING_MS);
+ } const MAX_SNAPSHOTS=450;
  // Browser-session snapshots are intentionally not misrepresented as historic
  // backfill; a restart or page reload starts a new balance history.
  function updateSnapshots(s,now){
@@ -156,54 +214,38 @@
  }
  function drawActivity(s){
   const feed=byId('neoActivityFeed');if(!feed)return;
-  const entries=activity(s); // Ten newest eligible received events.
-  set('neoActivityCount',fmt(entries.length)+' / 10 LATEST');
-  // Backend sequence ids distinguish events sharing a timestamp and symbol.
-  // Legacy payloads lacking ids use a harmless, content-based fallback.
-  const keys=entries.map(x=>x.id!==null?'event:'+x.id:
-   'legacy:'+JSON.stringify([x.at,x.kind,x.mint,x.detail]));
-  const stamp=entries.map((x,i)=>JSON.stringify(
-   [keys[i],x.symbol,x.available,x.detail])).join('|');
-  if(stamp===lastFeedSignature)return;
-  lastFeedSignature=stamp;
-  const previousKeys=visibleActivityKeys;
-  visibleActivityKeys=new Set(keys);
-  // Initial hydration paints quietly; only genuinely arriving events pop.
-  const animateNew=activityHydrated;
-  activityHydrated=true;
-  if(!entries.length){
-   const p=doc.createElement('p');p.className='neo-activity-empty';
-   p.textContent='Waiting for observed launches, trades and strategy signals. Feed begins when this server receives events.';
-   feed.replaceChildren(p);return;
+  const entries=activity(s);
+  const currentRun=typeof s.journal?.runId==='string'?s.journal.runId:null;
+  const newestId=entries.reduce((max,x)=>x.id===null?max:Math.max(max,x.id),0);
+  if(activityHydrated&&(
+   (currentRun!==null&&activityRunId!==null&&currentRun!==activityRunId)||
+   (newestId>0&&activityMaxId>0&&newestId<activityMaxId)
+  ))resetActivity(feed);
+  if(currentRun!==null)activityRunId=currentRun;
+  activityMaxId=Math.max(activityMaxId,newestId);
+  if(!activityHydrated){
+   activityHydrated=true;
+   if(!entries.length){
+    const p=doc.createElement('p');p.className='neo-activity-empty';
+    p.textContent='Waiting for observed launches, trades and strategy signals. Feed begins when this server receives events.';
+    feed.replaceChildren(p);
+   }else feed.replaceChildren(...entries.map(x=>{
+    rememberActivity(activityKey(x));return activityRow(x);
+   }));
+   setActivityCount(feed);
+   return;
   }
-  let newIndex=0;
-  const rows=entries.map((x,i)=>{
-   const clickable=x.available&&x.mint;
-   const item=doc.createElement(clickable?'button':'div');
-   item.className='neo-event-row';item.dataset.kind=x.kind;
-   if(animateNew&&!previousKeys.has(keys[i])){
-    item.className+=' neo-event-pop';
-    // Stagger when several events arrive in the same API refresh.
-    item.setAttribute('style','--neo-pop-delay:'+Math.min(newIndex++,5)*45+'ms');
-   }
-   if(clickable){
-    item.type='button';item.title='Inspect '+(x.symbol||x.mint);
-    item.addEventListener('click',()=>root.dispatchEvent(new CustomEvent(
-     'meme:inspect',{detail:{mint:x.mint}})));
-   }
-   const clock=doc.createElement('time');clock.textContent=time(x.at);
-   clock.dateTime=new Date(x.at).toISOString();
-   const type=doc.createElement('strong');type.className='neo-event-type';
-   type.textContent=x.kind;
-   const label=doc.createElement('span');label.className='neo-event-token';
-   label.textContent=x.symbol?('$'+x.symbol.replace(/^\$/,'')):
-    x.mint?(x.mint.slice(0,7)+'…'):'SYSTEM';
-   const detail=doc.createElement('span');detail.className='neo-event-detail';
-   detail.textContent=x.detail;
-   item.append(clock,type,label,detail);return item;
-  });
-  feed.replaceChildren(...rows);
-  feed.scrollTop=0;
+  // Receive newest-first; queue arriving events oldest-first.
+  // Existing DOM rows are not recreated on subsequent refreshes.
+  for(const x of [...entries].reverse()){
+   const key=activityKey(x);
+   if(activitySeen.has(key))continue;
+   rememberActivity(key);
+   activityQueue.push(x);
+  }
+  if(activityQueue.length>ACTIVITY_ROW_LIMIT)
+   activityQueue.splice(0,activityQueue.length-ACTIVITY_ROW_LIMIT);
+  if(activityTimer===null&&activityQueue.length)showNextActivity();
  }
  function render(s){
   if(!doc)return;
