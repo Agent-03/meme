@@ -798,15 +798,26 @@ function isPinned(t){return pinnedEntries.has(t.mint)&&!dismissedEntries.has(t.m
 // Retire pins only when every recorded paper position is CLOSED or CANCELLED.
 function autoRetireCompletedEntry(mint,at=Date.now()){
  if(!pinnedEntries.has(mint)||dismissedEntries.has(mint))return false;
+ // Research variants must NEVER extend the existing subscription lifetime.
+ // Only the original strategy ledgers decide when a watch is retired.
  const positions=[paperPositions,shadowPositions,firstAlertPositions,
-  selectivePositions,v21Positions,runnerHoldPositions,firstRunnerPositions,earlyCapPositions,
-  ...FIRST_ALERT_STUDY_VARIANTS.map(v=>firstAlertStudy.positions[v])].map(x=>{
-   const p=x.get(mint);
-   // FILTERED is terminal; only the unrelated generic pin scheduler
-   // expects terminal records to be CLOSED or CANCELLED.
-   return p?.status==='FILTERED'?{...p,status:'CANCELLED'}:p;
-  });
+  selectivePositions,v21Positions,runnerHoldPositions,firstRunnerPositions,
+  earlyCapPositions].map(x=>x.get(mint));
  if(!canAutoRemoveEntry(positions))return false;
+ // A study position that still needs trades becomes UNRESOLVED; without an
+ // observed later tick, claiming a paper fill would be lookahead.
+ let affectedStudy=false;
+ for(const variant of FIRST_ALERT_STUDY_VARIANTS){
+  const ledger=firstAlertStudy.positions[variant],p=ledger.get(mint);
+  if(!p||!['OPEN','PENDING_ENTRY'].includes(p.status))continue;
+  const update={...p,status:'UNRESOLVED',closedAt:at,
+   reason:'ORIGINAL_MONITOR_RETIRED_BEFORE_STUDY_EXIT'};
+  ledger.set(mint,update);affectedStudy=true;
+  record({type:'first_alert_study_trade',strategy:'FIRST_ALERT_STUDY',
+   variant,mint,at,action:'UNRESOLVED',status:'UNRESOLVED',
+   reason:update.reason,paperOnly:true,researchOnly:true});
+ }
+ if(affectedStudy)saveFirstAlertStudy();
  const token=items.get(mint),prior=token?.stage;
  pinnedEntries.delete(mint);dismissedEntries.add(mint);
  if(token){
