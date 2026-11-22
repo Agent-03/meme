@@ -3,9 +3,6 @@ import {rollup} from './market.mjs';
 
 export const DEFAULT_RULES=Object.freeze({
  entryMinUsd:9000,entryMaxUsd:10000,
- // Optional early discovery priority only. DOES NOT change the actual
- // original Selective 2.1 qualification/entry band.
- sniperMinUsd:null,sniperMaxUsd:null,
  earlyMinUsd:6000,breakoutMaxUsd:25000,absorptionMaxUsd:18000,
  screenMaxUsd:40000,discoveryReserve:3,
  minSampleMs:6500,maxSampleMs:27000,staleMs:18000,
@@ -165,12 +162,8 @@ export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
  if(capUsd!==null&&capUsd>rules.screenMaxUsd&&t.stage==='QUEUED')return -Infinity;
  const age=Math.max(0,now-t.launched);
- const sniperInBand=capUsd!==null&&Number.isFinite(rules.sniperMinUsd)&&
-  Number.isFinite(rules.sniperMaxUsd)&&capUsd>=rules.sniperMinUsd&&
-  capUsd<=rules.sniperMaxUsd;
  const close=capUsd===null?150:rules.focusMode?
   capUsd>=rules.entryMinUsd&&capUsd<=rules.entryMaxUsd?1150:
-   sniperInBand?1100:
    capUsd<rules.entryMinUsd?600:120:
   capUsd>=rules.earlyMinUsd&&capUsd<=rules.breakoutMaxUsd?600:capUsd<rules.earlyMinUsd?300:100;
  const samplingHold=t.stage==='SAMPLING'&&t.tracking&&

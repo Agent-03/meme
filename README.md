@@ -2,80 +2,44 @@
 
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
-## CURRENT — First Alert Sniper ($4,000–$6,900 FDV, fast FIFO paper exits)
+## CURRENT — Original First Alert restored (pre-Sniper rules)
 
-**First Alert is now an independent, lower-cap "Sniper" paper
-experiment.** This changes only NEW First Alert entries when
-`FOCUS_MODE=1`. It does **not** move the general focus band:
-`FOCUS_ENTRY_MIN_USD=6000` /
-`FOCUS_ENTRY_MAX_USD=10000` still supply baseline signals to
-**Selective 2.0 and original restored Selective 2.1**. Do not lower
-those focus settings merely to enable First Alert Sniper.
+**New First Alert paper signals once again come from the original focused
+Entry Watch**, shared with Selective 2.0 and Selective 2.1. The separate
+$4K–$6.9K sniper discovery/signal from PR #23 is retired.
 
-- **New sniper signal:** On a newly received, confirmed trade in
-  the $4K–$6.9K estimated FDV range, independently evaluate actual
-  observed buy flow with the same existing market-entry screening
-  machinery, but the sniper's own range. Requires sustained buying,
-  at least 4 recent buys from at least 3 observed wallets,
-  buy-dominant 15s volume, an active confirmed subscription and
-  a fresh SOL/USD quote. No duplicate/same-trade paper entry.
-- **Strict next-trade validation:** The FIRST separate later
-  confirmed trade within **1,800ms** of the signal must still be
-  **≥$4,000 and ≤$6,900 FDV**. If it jumped to $7K, $11K or
-  higher, or fell below $4K, the candidate is **CANCELLED**;
-  neither $50 cash nor profit is allocated, and the simulator does
-  not "wait for a dip" to create a fictitious cheaper entry. The
-  recorded signal itself must also be in-band.
-- **Fast, one-position FIFO paper exits:** On the first observed
-  sell regardless of size, a drop below observed entry FDV,
-  the **first observed +8% gain**, or the first observed trade at
-  least **6 seconds** after opening, create a full-position
-  `EXIT_INTENT`. The **next distinct received trade** supplies
-  the proxy exit (with configurable assumed friction). 6 seconds
-  is **not** a guaranteed holding-period cap if the feed goes
-  silent. The trade could exit much lower or remain unresolved.
-  No partial fills, re-entries or pyramiding.
-- **Execution is NOT actual HFT.** PumpDev WebSocket delivery,
-  downstream trade/FDV timestamps, API access, network latency,
-  pool reserves, real price impact, transaction inclusion, failed
-  swaps and MEV are not under this paper engine's control. The
-  simulation is event-driven research, not sub-millisecond exchange
-  colocated or live order routing. FDV-based price proxies with
-  100 bps assumed entry and exit slippage plus 30 bps per side
-  fees may be materially optimistic.
-- **Account isolation:** Existing dedicated $1,000 virtual
-  First Alert cash, $50 entries, same execution-evidence model
-  and reserve-based impact limit are unchanged. All previously
-  OPEN trades keep their saved rule snapshots and their own exit
-  rules, including older >$6.9K entries; closed historical
-  transactions are never reset or deleted. Legacy completed
-  positions remain visible for comparison, not misrepresented
-  as new sniper performance. Selective 2.1 retains its separate
-  funded $1,000 / $50 account and original focus setup.
-- **Runner Hold** remains a separate **exit comparator** seeded
-  from any new sniper paper entry. It does not change or block
-  the sniper exit. Phase A/B market-sentiment research remains
-  observational only and does not gate sniper entries.
+- **Alert band:** controlled by `FOCUS_ENTRY_MIN_USD=6000` and
+  `FOCUS_ENTRY_MAX_USD=10000` (estimated FDV). The new paper entry is at
+  the **next distinct received trade** within `FIRST_ALERT_ENTRY_TIMEOUT_MS=10000`.
+  As in the pre-Sniper baseline, there is **no $6,900 entry-price ceiling**:
+  a price jump after the signal may yield a much higher simulated entry.
+- **Exits:** the first observed sell or a price strictly below entry
+  produces a full-position `EXIT_INTENT`; a **later distinct received
+  trade** supplies the proxy exit. The Sniper +8%/6s forced exits do not
+  apply to NEW positions.
+- **Account protection:** the independent First Alert $1,000 paper
+  account retains $50 stake and funding/pool-impact checks. Selective 2.0
+  and original restored Selective 2.1 remain unchanged. Account balances
+  and trade histories are **not reset**.
+- **Historical compatibility:** an already-saved Sniper OPEN position
+  keeps its `ruleSnapshot` and exits under its original saved rules.
+  Existing historical records and Sniper audit metrics remain available.
+  `FIRST_ALERT_SNIPER_*` flags in a stale local `.env` are now **ignored**.
+- **Research only:** no wallet, orders, executable fills or guaranteed
+  losses/profits; sentiment does not gate strategies.
 
 ```ini
 FOCUS_MODE=1
-# Keep Selective 2.0 / restored Selective 2.1's baseline untouched:
 FOCUS_ENTRY_MIN_USD=6000
 FOCUS_ENTRY_MAX_USD=10000
 FIRST_ALERT_PAPER_ENABLED=1
-FIRST_ALERT_SNIPER_ENABLED=1
-FIRST_ALERT_SNIPER_MIN_FDV_USD=4000
-FIRST_ALERT_SNIPER_MAX_FDV_USD=6900
-FIRST_ALERT_SNIPER_ENTRY_TIMEOUT_MS=1800
-FIRST_ALERT_SNIPER_PROFIT_TARGET_PCT=0.08
-FIRST_ALERT_SNIPER_MAX_HOLD_MS=6000
+FIRST_ALERT_ENTRY_TIMEOUT_MS=10000
 FIRST_ALERT_ACCOUNT_ENABLED=1
 FIRST_ALERT_ACCOUNT_STARTING_USD=1000
 FIRST_ALERT_ACCOUNT_ENTRY_USD=50
 ```
 
-To verify the *effective* live sniper settings and independent
-2.1 baseline, restart `npm.cmd start` and run:
+After restart, verify:
 
 ```powershell
 $s=Invoke-RestMethod http://127.0.0.1:8787/api/state
@@ -85,18 +49,18 @@ $s.paperAccountFirstAlert
 $s.paperAccountV21
 ```
 
-Expected: `focus.firstAlert.strategyMode="SNIPER_FIFO"`,
-`sniperEntryBandUsd=[4000,6900]`,
-`focus.entryMinUsd=6000`,
-`focus.entryMaxUsd=10000`,
+Expected: `focus.firstAlert.strategyMode="BASELINE"`,
+`focus.firstAlert.sniperEnabled=false`,
+`focus.firstAlert.entryTimeoutMs=10000`,
+`focus.entryMinUsd=6000`, `focus.entryMaxUsd=10000`,
 `focus.selectiveV21.profile="ORIGINAL_2_1_RESTORED"`.
-There is NO data reset or required account migration.
+No account/data reset is required.
 
 ## Phase B acceptance verification — the original market sentiment roadmap
 
-This follow-up verifies **Phase B = Sentiment Intelligence**, *not* a
-new Sniper strategy experiment. It is a read-only refinement of
-`market-sentiment.mjs` and its synthetic tests; First Alert Sniper,
+This follow-up verifies **Phase B = Sentiment Intelligence**, not a
+new entry strategy experiment. It is a read-only refinement of
+`market-sentiment.mjs` and its synthetic tests; First Alert,
 the original Selective 2.1, both $1K paper accounts and the compact
 dashboard are deliberately untouched.
 
@@ -1061,13 +1025,13 @@ New evidence affects **reporting only**, not decision making or exit fills.
 This version is suitable for evaluating execution *uncertainty*, not for
 asserting realistic profits or a verified fill.
 
-## HISTORICAL (SUPERSEDED) — First Alert strategy before Sniper update
+## First Alert baseline mechanics — current for new trades, preserved in older history
 
 MEME RADAR now compares **three strategies side by side on each token**:
 
 - **Primary paper:** current volume-confirmed entries and risk / profit exits.
 - **Momentum shadow:** copies each primary paper entry and experiments with early momentum failure.
-- **Original First Alert (historical rule snapshots only):** started from the first newly generated pinned Entries signal and simulated a buy at the next trade without a paper-entry FDV ceiling. **This no-ceiling behavior is retired for NEW focused-mode Sniper entries.** The new $6,900 cap is enforced on both signal and first later observed trade.
+- **Original First Alert (restored for new trades):** started from the first newly generated pinned Entries signal and simulated a buy at the next trade without a paper-entry FDV ceiling. **The later $6,900 Sniper cap has been retired for new First Alert trades.**
 
 After a First Alert paper entry, **any observed SELL trade of any size** or an observed **FDV strictly below that strategy's entry FDV** queues a full exit. The **next confirmed observed trade** after the trigger supplies the simulated fill with the same fee/slippage assumptions as primary paper. A separately received trade may share a wall-clock millisecond with the trigger, but not the same observation sequence.
 

@@ -127,7 +127,7 @@ test('three strategy cards show First Alert, Selective 2.0 and Selective 2.1 wit
 test('entry pipeline and inspector show selective screening evidence',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
- assert.ok(html.includes('Selective baseline watches · sniper independent'));
+ assert.ok(html.includes('Original focused signals · three independent paper ledgers'));
  assert.ok(html.includes('id="focusSniper"'));
  assert.ok(js.includes('SELECTIVE ENTRY FILTER EVIDENCE'));
  assert.ok(js.includes('NO SELECTIVE SIGNAL YET'));
@@ -200,18 +200,18 @@ test('compact phase B dashboard shows live sentiment and ends at the three token
  assert.doesNotThrow(()=>new Function(js));
 });
 
-test('First Alert $4K–$6.9K Sniper has explicit cap, distinct Selective baseline and compact paper-only UI',()=>{
+test('Restored First Alert baseline is visible alongside original Selective 2.0 and 2.1',()=>{
  const html=readFileSync(new URL('../public/index.html',import.meta.url),'utf8');
  const js=readFileSync(new URL('../public/app.js',import.meta.url),'utf8');
  assert.ok(html.includes('id="focusSniper"'));
- assert.ok(html.includes('FIRST ALERT SNIPER'));
- assert.ok(html.includes('$4K–$6.9K ONLY'));
+ assert.ok(html.includes('FIRST ALERT · ORIGINAL FOCUSED SIGNAL'));
+ assert.ok(html.includes('Original focused alert · next observed trade entry'));
  assert.ok(html.includes('SELECTIVE 2.0 / 2.1 BAND'));
  assert.ok(html.includes('id="focusBand"'));
- assert.ok(js.includes('function focusSafeSniper(x)'));
+ assert.ok(!js.includes('function focusSafeSniper(x)'));
  assert.ok(js.includes('state.focus?.firstAlert'));
- assert.ok(js.includes("sniperEntryBandUsd"));
- assert.ok(js.includes("SNIPER FIRST ALERT"));
+ assert.ok(js.includes("firstAlertMode==='BASELINE'"));
+ assert.ok(html.includes('01 · ORIGINAL PAPER BASELINE'));
  assert.ok(!html.includes('class="terminal-footer"'));
  assert.ok(!html.includes('<footer>'));
  assert.doesNotThrow(()=>new Function(js));

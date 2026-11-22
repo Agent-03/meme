@@ -41,7 +41,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_SNIPER_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -197,12 +197,7 @@ if(!Number.isFinite(focusEntryMinUsd)||!Number.isFinite(focusEntryMaxUsd)||
  throw Error('Invalid focus FDV band: FOCUS_ENTRY_MIN_USD / FOCUS_ENTRY_MAX_USD');
 
 const rules={...DEFAULT_RULES,focusMode:focusEnabled,
- // Prioritize fresh $4K–$6.9K sniper candidates in subscription discovery,
- // even though Selective 2.0/2.1 still have a separate $6K–$10K band.
- sniperMinUsd:focusEnabled&&process.env.FIRST_ALERT_SNIPER_ENABLED!=='0'?
-  Number(process.env.FIRST_ALERT_SNIPER_MIN_FDV_USD??4000):null,
- sniperMaxUsd:focusEnabled&&process.env.FIRST_ALERT_SNIPER_ENABLED!=='0'?
-  Number(process.env.FIRST_ALERT_SNIPER_MAX_FDV_USD??6900):null,
+ // Pre-Sniper focused discovery; no special $4K–$6.9K priority.
  entryMinUsd:focusEnabled?focusEntryMinUsd:Number(process.env.ENTRY_WATCH_MIN_USD||9000),
  entryMaxUsd:focusEnabled?focusEntryMaxUsd:Number(process.env.ENTRY_WATCH_MAX_USD||10000),
  minBuySol:Number(process.env.MIN_15S_BUY_SOL||0.35),
@@ -274,42 +269,24 @@ if(!Number.isFinite(firstAlertAccountRules.startingCashUsd)||
  firstAlertAccountRules.maxModeledPoolImpactPct<=0||
  firstAlertAccountRules.maxModeledPoolImpactPct>100)
  throw Error('Invalid First Alert account: requires positive balance, $50 entries and 0-100% impact limit');
-const firstAlertSniperEnabled=focusEnabled&&process.env.FIRST_ALERT_SNIPER_ENABLED!=='0';
+// Restore pre-PR23 First Alert. Historical Sniper positions retain their
+// persisted ruleSnapshot; NEW positions never use Sniper despite stale .env.
 const firstAlertRules={...DEFAULT_FIRST_ALERT_RULES,
  enabled:process.env.FIRST_ALERT_PAPER_ENABLED!=='0',
  stakeUsd:firstAlertAccountRules.enabled?firstAlertAccountRules.stakeUsd:
   Number(process.env.FIRST_ALERT_PAPER_STAKE_USD??paperRules.stakeUsd),
- sniperEnabled:firstAlertSniperEnabled,
- sniperMinFdvUsd:Number(process.env.FIRST_ALERT_SNIPER_MIN_FDV_USD??4000),
- sniperMaxFdvUsd:Number(process.env.FIRST_ALERT_SNIPER_MAX_FDV_USD??6900),
- sniperProfitTargetPct:Number(process.env.FIRST_ALERT_SNIPER_PROFIT_TARGET_PCT??.08),
- sniperMaxHoldMs:Number(process.env.FIRST_ALERT_SNIPER_MAX_HOLD_MS??6000),
+ sniperEnabled:false,
  maxFundedModeledImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct,
  entrySlippageBps:paperRules.entrySlippageBps,
  exitSlippageBps:paperRules.exitSlippageBps,
  feeBpsPerSide:paperRules.feeBpsPerSide,
  quoteMaxAgeMs:paperRules.quoteMaxAgeMs,
- maxEntryWaitMs:firstAlertSniperEnabled?
-  Number(process.env.FIRST_ALERT_SNIPER_ENTRY_TIMEOUT_MS??1800):
-  Number(process.env.FIRST_ALERT_ENTRY_TIMEOUT_MS??10000)
+ maxEntryWaitMs:Number(process.env.FIRST_ALERT_ENTRY_TIMEOUT_MS??10000)
 };
 if(!Number.isFinite(firstAlertRules.stakeUsd)||firstAlertRules.stakeUsd<=0||
  !Number.isFinite(firstAlertRules.maxEntryWaitMs)||firstAlertRules.maxEntryWaitMs<100||
- firstAlertRules.maxEntryWaitMs>300000||
- !Number.isFinite(firstAlertRules.sniperMinFdvUsd)||
- !Number.isFinite(firstAlertRules.sniperMaxFdvUsd)||
- firstAlertRules.sniperMinFdvUsd<1000||
- firstAlertRules.sniperMaxFdvUsd>6900||
- firstAlertRules.sniperMaxFdvUsd<=firstAlertRules.sniperMinFdvUsd||
- !Number.isFinite(firstAlertRules.sniperProfitTargetPct)||
- firstAlertRules.sniperProfitTargetPct<=0||firstAlertRules.sniperProfitTargetPct>=1||
- !Number.isSafeInteger(firstAlertRules.sniperMaxHoldMs)||
- firstAlertRules.sniperMaxHoldMs<100||firstAlertRules.sniperMaxHoldMs>30000)
- throw Error('Invalid FIRST_ALERT_SNIPER configuration: FDV must be within $1K–$6.9K, fast target 0–100%, hold 100–30,000ms');
-const sniperDecisionRules={...rules,focusMode:true,
- entryMinUsd:firstAlertRules.sniperMinFdvUsd,
- entryMaxUsd:firstAlertRules.sniperMaxFdvUsd,
- earlyMinUsd:firstAlertRules.sniperMinFdvUsd};
+ firstAlertRules.maxEntryWaitMs>300000)
+ throw Error('Invalid FIRST_ALERT strategy settings');
 // Independent selective experiment; legacy First Alert remains untouched.
 const selectiveRules={...DEFAULT_SELECTIVE_FIRST_ALERT_RULES,
  enabled:firstAlertRules.enabled&&process.env.SELECTIVE_FIRST_ALERT_ENABLED!=='0',
@@ -1300,7 +1277,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  }
  return false;
 }
-function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,sniperSignal=null){
+function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
  if(!prior&&!newAlert)return false;
@@ -1316,7 +1293,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  const cash=firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules);
  const {position,events,changed}=advanceFirstAlertLedger(firstAlertPositions,current,
   prior?.ruleSnapshot||firstAlertRules,{
-   newAlert,firstSignal:newAlert?(sniperSignal??t.firstSignal):null,
+   newAlert,firstSignal:newAlert?t.firstSignal:null,
    fundingMode:funded?FIRST_ALERT_FUNDED_MODE:null,
    canFund:cash.canEnter,
    maxModeledPoolImpactPct:prior?.ruleSnapshot?.maxFundedModeledImpactPct??
@@ -1565,31 +1542,8 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
  const paperChange=updatePaper(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence);
  const newFirstAlert=!!t.firstSignal&&previousFirstAlertAt===null&&
   Number.isFinite(t.firstSignal.at);
- // First Alert's $4K–$6.9K sniper signal is INDEPENDENT from the
- // unchanged $6K–$10K original baseline alert. This must be a genuine
- // newly received, confirmed, in-range trade with fresh USD pricing.
- // Selective 2.0 / restored 2.1 continue using newFirstAlert unchanged.
- const sniperReady=firstAlertRules.sniperEnabled&&isNewTrade&&t.tracking&&
-  confirmed.has(t.mint)&&
-  !t.entryDismissed&&!firstAlertPositions.has(t.mint)&&
-  Number.isFinite(solUsdTime)&&now>=solUsdTime&&
-  now-solUsdTime<=firstAlertRules.quoteMaxAgeMs&&
-  !feedHealth(now).newEntriesPaused;
- const sniperScreen=sniperReady?analyzeToken(t,now,solUsd,sniperDecisionRules):null;
- const sniperSignal=sniperScreen?.qualified&&
-  Number.isFinite(sniperScreen.capUsd)&&
-  sniperScreen.capUsd>=firstAlertRules.sniperMinFdvUsd&&
-  sniperScreen.capUsd<=firstAlertRules.sniperMaxFdvUsd?{
-   at:now,capUsd:sniperScreen.capUsd,capSol:tradeCapSol,
-   setupType:'SNIPER_'+sniperScreen.setupType,
-   signalSource:'INDEPENDENT_FIRST_ALERT_SNIPER',
-   observedSequence:t.paperSeq??0,
-   buyerCount15s:sniperScreen.flow?.['15s']?.buyers??null,
-   buySol15s:sniperScreen.flow?.['15s']?.buySol??null
-  }:null;
  const firstAlertChange=updateFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,
-  firstAlertRules.sniperEnabled?!!sniperSignal:newFirstAlert,
-  executionEvidence,sniperSignal);
+  newFirstAlert,executionEvidence);
  const selectiveChange=updateSelectiveFirstAlert(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence);
  const v21Change=updateSelectiveV21(t,now,isNewTrade,tradeSide,tradeCapSol,newFirstAlert,executionEvidence,tradeSol);
  const runnerHoldChange=updateRunnerHold(t,now,isNewTrade,tradeSide,tradeCapSol,executionEvidence,tradeSol);
@@ -2215,27 +2169,21 @@ function state(){
   focus:{enabled:focusEnabled,entryMinUsd:rules.earlyMinUsd,entryMaxUsd:rules.entryMaxUsd,
    earlyCap:{enabled:false,retired:true},
    firstAlert:{enabled:firstAlertRules.enabled,
-    strategyMode:firstAlertRules.sniperEnabled?'SNIPER_FIFO':'BASELINE',
-    sniperEnabled:firstAlertRules.sniperEnabled,
-    sniperEntryBandUsd:[firstAlertRules.sniperMinFdvUsd,firstAlertRules.sniperMaxFdvUsd],
+    strategyMode:'BASELINE',sniperEnabled:false,
     entryTimeoutMs:firstAlertRules.maxEntryWaitMs,
-    sniperProfitTargetPct:firstAlertRules.sniperProfitTargetPct,
-    sniperMaxHoldMs:firstAlertRules.sniperMaxHoldMs,
-    source:firstAlertRules.sniperEnabled?'INDEPENDENT_EARLY_SIGNAL':'BASELINE_FOCUS_SIGNAL',
+    source:'BASELINE_FOCUS_SIGNAL',
     fundedAccountEnabled:firstAlertAccountRules.enabled,
     entryStakeUsd:firstAlertRules.stakeUsd,
     startingBalanceUsd:firstAlertAccountRules.startingCashUsd,
-    maxModeledPoolImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct},
+    maxModeledPoolImpactPct:firstAlertAccountRules.maxFundedModeledImpactPct},
    runnerHold:{enabled:runnerHoldRules.enabled},
    selectiveFirstAlert:{enabled:selectiveRules.enabled,entryBuySol3s:selectiveRules.minBuySol3s,
     maxSpikePct3s:selectiveRules.maxSpikePct3s,entryTimeoutMs:selectiveRules.maxEntryWaitMs},
    selectiveV21:{enabled:v21Rules.enabled,entryStakeUsd:v21Rules.stakeUsd,
     profile:'ORIGINAL_2_1_RESTORED',source:'FIRST_ALERT_ONLY',
-    // Compatibility source label still means the ORIGINAL focused
-    // watchlist signal, NOT the newly independent First Alert sniper.
+    // Shared original focused First Alert watchlist signal.
     baselineSignalSource:'ORIGINAL_FOCUSED_ENTRY_WATCH',
     baselineSignalBandUsd:[focusEntryMinUsd,focusEntryMaxUsd],
-    independentOfFirstAlertSniper:true,
     originalDirectAndPullback:true,
     minQualityScore:v21Rules.minimumQualityScore,recoveryWindowMs:v21Rules.recoveryWindowMs,
     early:{enabled:v21Rules.earlyEnabled,retired:true,
