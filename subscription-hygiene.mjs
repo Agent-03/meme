@@ -30,7 +30,8 @@ export function subscriptionHygieneDecision(t,{
  // The unknown/incomplete state is never silently promoted to rug status.
  if(risk?.riskStatus==='HIGH_RISK'&&Array.isArray(risk.riskFlags)&&
   risk.riskFlags.length>0)
-  return drop('CONFIRMED_HIGH_RISK',{evidence:risk.riskFlags.slice(0,5)});
+  return {...drop('CONFIRMED_HIGH_RISK',{evidence:risk.riskFlags.slice(0,5)}),
+   until:Number.MAX_SAFE_INTEGER};
  const first=numeric(t.startedTrackingAt)??numeric(t.firstConfirmedAt);
  const latest=numeric(t.totals?.lastObservedAt);
  const age=first===null?null:Math.max(0,now-first);
@@ -61,7 +62,8 @@ export class SubscriptionHygiene {
    this.rules.lowVolumeWindowMs<=0||this.rules.cooldownMs<1000)
    throw Error('Invalid subscription hygiene settings');
   this.excluded=new Map();
-  this.counts={highRisk:0,noTrades:0,lowVolume:0,thinTrades:0,maxAge:0};
+  this.counts={highRisk:0,noTrades:0,lowVolume:0,thinTrades:0,maxAge:0,
+   actuallyUnsubscribed:0};
  }
  evaluate(t,options={}){
   const now=options.now??Date.now();
@@ -83,6 +85,9 @@ export class SubscriptionHygiene {
    }
   }
   return result;
+ }
+ recordRelease(mint){
+  if(this.excluded.has(mint))this.counts.actuallyUnsubscribed++;
  }
  snapshot(now=Date.now(),limit=12){
   for(const [mint,row]of this.excluded)
