@@ -10,11 +10,13 @@
 <link rel="stylesheet" href="/sentiment-study.css">
 <link rel="stylesheet" href="/dip-discovery.css">
 <link rel="stylesheet" href="/rug-risk.css">
+<link rel="stylesheet" href="/dip-structure.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
 <script src="/sentiment-study.js" defer></script>
 <script src="/dip-discovery.js" defer></script>
 <script src="/rug-risk.js" defer></script>
+<script src="/dip-structure.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -215,6 +217,44 @@
      </div>
      <p id="rugRiskCaveat" class="rug-risk-caveat">All clear is never assumed. Holder wallets, pool ownership, transfer restrictions and executable exits may remain unknown. Dip Reclaim entries are DISABLED.</p>
     </section>
+    <details class="dip-pattern-panel" id="dipStructurePanel" open>
+     <summary class="dip-pattern-title">
+      <span><small>DR.3 · PRICE STRUCTURE RESEARCH</small>
+       <strong>ADVANCED PULLBACK RECOGNITION</strong></span>
+      <span class="dip-pattern-label">RESEARCH ONLY · NO ENTRIES</span>
+     </summary>
+     <div class="dip-pattern-body">
+      <div class="dip-pattern-metrics">
+       <div><small>IMPULSES</small><strong id="dipStructureImpulses">—</strong></div>
+       <div><small>PULLBACK EPISODES</small><strong id="dipStructureEpisodes">—</strong></div>
+       <div><small>FLOW RECLAIMS</small><strong id="dipStructureReclaims">—</strong></div>
+       <div><small>COLLAPSE OBSERVATIONS</small><strong id="dipStructureCollapses">—</strong></div>
+      </div>
+      <div class="dip-pattern-levels" aria-label="Observed pullback depth milestone counts">
+       <span>10% <b id="dipDepth10">—</b></span>
+       <span>15% <b id="dipDepth15">—</b></span>
+       <span>20% <b id="dipDepth20">—</b></span>
+       <span>30% <b id="dipDepth30">—</b></span>
+       <a href="/api/dip-structure?format=csv" download="dip-pullback-events-dr3.csv">EXPORT STRUCTURE EVENTS</a>
+      </div>
+      <div class="dip-pattern-list-head">
+       <strong>ACTIVE PATTERNS / COVERAGE</strong>
+       <span id="dipStructureCoverage">Collecting new covered trade structure</span>
+      </div>
+      <div class="dip-pattern-list" id="dipStructureRecords">
+       <p class="dip-pattern-empty">No qualifying covered price impulses yet.</p>
+      </div>
+      <div class="dip-pattern-recent-head"><strong>OBSERVED PATTERN TRANSITIONS</strong></div>
+      <div class="dip-pattern-events" id="dipStructureEvents">
+       <p class="dip-pattern-empty">Waiting for impulse or pullback evidence.</p>
+      </div>
+      <p class="dip-pattern-warning" id="dipStructureWarning">
+       Structural patterns use only covered received trades. Reclaim is
+       observational, not a buy signal; seller exhaustion, rug safety,
+       executable exits, and profitability remain unproven.
+      </p>
+     </div>
+    </details>
     <p class="dip-discovery-warning" id="dipDiscoveryWarning">
      Candidate monitoring only. No verified holder, authority, or exit-liquidity checks yet. A market-cap observation does not prove a safe entry or executable sale.
     </p>
