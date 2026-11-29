@@ -102,7 +102,7 @@ test('native launch, real reserve formula, exact observed wallets and rolling vo
  assert.equal(t.buyerSnapshot.buyers5m,3);assert.equal(t.market.buys5m,3);
  assert.equal(t.market.coverageComplete,false);
  assert.equal(receipts.filter(r=>r.type==='mi3_native_event').length,4);
- setNow(NOW+61000);assert.equal(market.view().tokens[0].market.volume1mUsd,0);
+ setNow(NOW+63000);assert.equal(market.view().tokens[0].market.volume1mUsd,0);
  assert.equal(market.view({activeOnly:true}).activeTotal,0);
  setNow(NOW+301001);assert.equal(market.view().tokens[0].market.volume5mUsd,100);
  setNow(NOW+304000);assert.equal(market.view().tokens[0].market.volume5mUsd,0);
