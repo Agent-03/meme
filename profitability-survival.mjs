@@ -69,7 +69,8 @@ export function buildProfitabilitySurvival({
   const blocked=paper.accounts?.[model]?.blocked??0;
   const attempts=records.length+blocked+pendingCount;
   const modeledEntries=records.length;
-  const statusCountsMatch=closed.length===(paper.accounts?.[model]?.closed??-1)&&
+  const statusCountsMatch=records.length===closed.length+open.length+unresolved.length&&
+   closed.length===(paper.accounts?.[model]?.closed??-1)&&
    unresolved.length===(paper.accounts?.[model]?.unresolved??-1)&&
    attempts>=modeledEntries&&
    records.every(p=>positive(p.stakeUsd));
@@ -152,7 +153,7 @@ export function buildProfitabilitySurvival({
   sourceCounters:{
    highCapFirstObserved:discovery?.totalFirstObservedAbove??null,
    highCapCoveredTrades:discovery?.totalCoveredTrades??null,
-   entryProposals:entryResearch?.totalProposed??null,
+   entryProposals:entryResearch?.proposals??null,
    modeledEntryAttempts:paper.attempts??null,
    modeledEntries:paper.modeledEntries??null,
    modeledClosed:paper.closed??null,
