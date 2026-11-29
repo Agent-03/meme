@@ -19,6 +19,7 @@ const upper=x=>String(x||'UNKNOWN').replaceAll('_',' ');
 const models={FLOW_RECLAIM:'Flow reclaim',RETEST_BOUNCE:'Retest bounce',
  CONTINUATION_BREAK:'Continuation break'};
 let current=null,filter='all',selected=null,inflight=false,rerun=false,down=false;
+let pipelineSearch='',pipelineSelected=null;
 const activeStage=new Set(['IMPULSE_OBSERVED','PULLBACK_OBSERVED',
  'STABILIZING_PRICE','RECLAIM_FLOW_OBSERVED']);
 function stageText(s){
@@ -51,9 +52,14 @@ function renderPipeline(data){
    empty:'No DIP reclaim hypotheses observed yet.',type:'entry'}
  ];
  for(const {element,items,empty,type} of rows){
+  const visible=items.filter(t=>
+   !pipelineSearch||[t.name||'',t.symbol||'',t.mint||'']
+    .join(' ').toLowerCase().includes(pipelineSearch));
   const dest=$(element),fragment=document.createDocumentFragment();
-  for(const t of items){
-   const row=el('div','pipeline-token');
+  for(const t of visible){
+   const row=el('button','pipeline-token'+
+    (pipelineSelected===t.mint?' selected':''));row.type='button';
+   row.setAttribute('aria-label','Inspect '+(t.symbol||t.mint));
    const left=el('div','pipeline-identity');
    const symbol=type==='entry'?
     (data.candidates||[]).find(x=>x.mint===t.mint)?.symbol:
@@ -72,11 +78,41 @@ function renderPipeline(data){
     stageText(t.stage);
    right.append(el('small',null,text));
    row.append(left,right);
+   row.addEventListener('click',()=>{
+    pipelineSelected=pipelineSelected===t.mint?null:t.mint;
+    renderPipeline(data);
+   });
    fragment.append(row);
   }
-  if(!items.length)fragment.append(el('p','empty',empty));
+  if(!visible.length)fragment.append(el('p','empty',
+   pipelineSearch?'No matching tokens.':empty));
   dest.replaceChildren(fragment);
  }
+ const detail=$('pipelineDetail');
+ const all=[...(pipeline.entries||[]),
+  ...(pipeline.subscriptions||[]),...(pipeline.launches||[])];
+ const picked=all.find(x=>x.mint===pipelineSelected);
+ if(!picked){detail.hidden=true;detail.replaceChildren();return}
+ detail.hidden=false;
+ const top=el('div','pipeline-inspect-head');
+ top.append(el('strong',null,
+  (picked.symbol||picked.name||'TOKEN')+' · '+picked.mint),
+  el('small',null,stageText(picked.stage||picked.status)));
+ const details=el('div','pipeline-inspect-metrics');
+ const flow=picked.fiveSecond||null;
+ for(const [label,value]of [
+  ['OBSERVED FDV',fdv(picked.observedFdvUsd)],
+  ['5S BUYS',flow?fmt(flow.buys):'—'],
+  ['5S SELLS',flow?fmt(flow.sells):'—'],
+  ['5S BUY SOL',flow?fmt(flow.buySol):'—'],
+  ['5S SELL SOL',flow?fmt(flow.sellSol):'—'],
+  ['COVERAGE GAPS',fmt(picked.coverageGaps)]
+ ]){
+  const item=el('span',null,label);item.append(el('b',null,value));
+  details.append(item);
+ }
+ const note=el('p',null,'Live observed feed sample only. A market-cap print is not an executable trade price.');
+ detail.replaceChildren(top,details,note);
 }
 function renderCandidates(data){
  const all=Array.isArray(data.candidates)?data.candidates:[];
@@ -223,6 +259,10 @@ document.querySelectorAll('[data-filter]').forEach(btn=>{
   }
   if(current)renderCandidates(current);
  });
+});
+$('pipelineSearch').addEventListener('input',event=>{
+ pipelineSearch=event.target.value.toLowerCase().trim();
+ if(current)renderPipeline(current);
 });
 const stream=new EventSource('/api/events');
 let debounce=null;
