@@ -875,6 +875,7 @@ function render(){
   {...state,connected:false,feed:{status:'DISCONNECTED'}}:state);
  renderMarketSentiment();
  window.MemeSentimentStudy?.render(state.sentimentResearch);
+ window.MemeDipDiscovery?.render(state.dipDiscovery);
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
