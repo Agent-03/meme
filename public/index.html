@@ -8,9 +8,11 @@
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/terminal-theme.css">
 <link rel="stylesheet" href="/sentiment-study.css">
+<link rel="stylesheet" href="/dip-discovery.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
 <script src="/sentiment-study.js" defer></script>
+<script src="/dip-discovery.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -160,6 +162,43 @@
    </div>
    <p class="sentiment-study-disclosure">Each strategy is analyzed separately, by its own paper stake. Regime results, win rate, realized-only drawdown and observed 2× runner capture are FDV proxies, not verified fills. UNKNOWN is missing or unconfirmed—not bearish. Sentiment never controls entries or exits. Run <code>npm run sentiment:replay</code> for offline journal-order and holdout checks.</p>
   </section>
+  <details class="neo-panel dip-research-panel" id="dipDiscoveryPanel" open>
+   <summary class="dip-discovery-title">
+    <span><small>STRATEGY 04 · DR.1 · HIGH-CAP DISCOVERY</small>
+     <strong>DIP RECLAIM <em>15K → 100K+</em></strong></span>
+    <span class="dip-title-state">RESEARCH ONLY · NO PAPER ENTRY RULES YET</span>
+   </summary>
+   <div class="dip-dashboard">
+    <div class="dip-discovery-band" aria-label="Observed valuation milestones">
+     <span>$15K <small>FIRST MOMENTUM</small></span>
+     <span>$30K <small>CONTINUATION</small></span>
+     <span>$60K <small>EXPANSION</small></span>
+     <span>$100K+ <small>RUNNER OBSERVATION</small></span>
+    </div>
+    <div class="dip-summary-stats" id="dipDiscoveryStats" aria-label="High-cap observation statistics">
+     <div><small>OBSERVED ≥15K</small><strong id="dipObserved">—</strong></div>
+     <div><small>CURRENT CANDIDATES</small><strong id="dipEligible">—</strong></div>
+     <div><small>RESEARCH STREAMS</small><strong id="dipStreams">—</strong></div>
+     <div><small>KNOWN INTERRUPTIONS</small><strong id="dipGaps">—</strong></div>
+    </div>
+    <div class="dip-level-counts" id="dipLevels">
+     <span>15K crossings <b id="dip15">—</b></span>
+     <span>30K crossings <b id="dip30">—</b></span>
+     <span>60K crossings <b id="dip60">—</b></span>
+     <span>100K crossings <b id="dip100">—</b></span>
+    </div>
+    <div class="dip-list-head">
+     <strong>OBSERVED HIGH-CAP TOKENS</strong>
+     <a href="/api/dip-discovery?format=csv" download="dip-discovery-dr1.csv">EXPORT OBSERVATIONS CSV</a>
+    </div>
+    <div class="dip-discovery-list" id="dipDiscoveryList">
+     <p class="dip-empty">Waiting for confirmed, FX-valid high-cap observations…</p>
+    </div>
+    <p class="dip-discovery-warning" id="dipDiscoveryWarning">
+     Candidate monitoring only. No verified holder, authority, or exit-liquidity checks yet. A market-cap observation does not prove a safe entry or executable sale.
+    </p>
+   </div>
+  </details>
   <section class="focus-engine" id="focusEngine" aria-label="Three independent First Alert paper research strategies">
    <div class="focus-head">
     <div>
