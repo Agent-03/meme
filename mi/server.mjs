@@ -82,7 +82,42 @@ const launchFeed=new LaunchFeed({
  }
 });
 const startTime=Date.now();
-let marketTimer=null;
+let marketTimer=null,liveTimer=null;
+const liveClients=new Set();
+let liveSequence=0,lastLiveKey='',lastLiveHeartbeat=0;
+// One shared local sampler, independent of upstream API request budgets.
+function liveFrame(){
+ const tokens=tokenRegistry.view({activeOnly:true,limit:150});
+ const status=collector.status(),launch=launchFeed.status();
+ return {tokens,status:{launchFeed:{state:launch.state},connectionState:status.connectionState,
+  quota:{dailyBudget:{paused:!!status.quota?.dailyBudget?.paused}}}};
+}
+function sendLive(client,frame){
+ if(client.destroyed||client.writableEnded||client.writableLength>512*1024){
+  liveClients.delete(client);client.destroy();return;
+ }
+ client.write('id: '+(++liveSequence)+'\n'+'data: '+JSON.stringify(frame)+'\n\n');
+}
+function publishLive(){
+ if(!liveClients.size)return;
+ const frame=liveFrame();
+ // The registry's view clock changes even when market observations don't.
+ // Ignore that clock; never pretend unchanged upstream values are new ticks.
+ const {at,...stable}=frame.tokens;
+ const key=JSON.stringify({tokens:stable,status:frame.status});
+ const now=Date.now();
+ if(key!==lastLiveKey){
+  lastLiveKey=key;lastLiveHeartbeat=now;
+  for(const client of liveClients)sendLive(client,frame);
+ }else if(now-lastLiveHeartbeat>=15000){
+  lastLiveHeartbeat=now;
+  for(const client of liveClients){
+   if(client.destroyed||client.writableEnded||client.writableLength>512*1024){liveClients.delete(client);client.destroy()}
+   else client.write(': heartbeat\n\n');
+  }
+ }
+}
+
 journal.append({type:'mi2_session_started',at:startTime,
  source:'LOCAL_COLLECTOR',coverageComplete:false,
  note:'Previous process stop time may be unknown; no historical gap is backfilled.'});
@@ -144,7 +179,19 @@ const server=createServer(async(req,res)=>{
    return json(res,200,{...collector.status(),launchFeed:launchFeed.status(),
     tokens:tokenRegistry.view({limit:1}).counters,
     activeTotal:tokenRegistry.view({limit:1}).activeTotal,
+    liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
+     marketRequestIntervalMs:tokenRegistry.dexEveryMs,buyerRequestIntervalMs:8000,
+     note:'Local delivery cadence; upstream observations have separate timestamps.'},
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
+  if(u.pathname==='/api/mi/live'){
+   if(liveClients.size>=8)return json(res,503,{error:'LIVE_CLIENT_LIMIT'});
+   res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8',
+    'Cache-Control':'no-cache, no-transform','Connection':'keep-alive',
+    'X-Accel-Buffering':'no','X-Content-Type-Options':'nosniff'});
+   res.flushHeaders();res.write('retry: 1000\n\n');
+   liveClients.add(res);res.once('close',()=>liveClients.delete(res));
+   sendLive(res,liveFrame());return;
+  }
   if(u.pathname==='/api/mi/tokens'){
    return json(res,200,tokenRegistry.view({
     query:u.searchParams.get('q')||'',
@@ -196,6 +243,7 @@ server.listen(port,'127.0.0.1',()=>{
   'Helius credentials loaded locally (never displayed).':
   env.MI_OFFLINE==='1'?'Offline mode enabled.':'HELIUS_API_KEY missing: on-chain verification unavailable; launch discovery is independent.');
  collector.start();
+ liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
  // Preserve user-selected watch windows across restarts; source acknowledgments
  // are still required before counting any live token-trade activity.
  for(const token of tokenRegistry.tokens.values()){
@@ -215,7 +263,8 @@ server.listen(port,'127.0.0.1',()=>{
 let stopping=false;
 async function shutdown(){
  if(stopping)return;stopping=true;
- clearInterval(marketTimer);
+ clearInterval(marketTimer);clearInterval(liveTimer);
+ for(const client of liveClients)client.end();liveClients.clear();
  launchFeed.stop();
  tokenRegistry.close();
  journal.append({type:'mi2_session_stopped',at:Date.now(),
