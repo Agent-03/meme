@@ -1,5 +1,74 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## CURRENT — DR.2 Advanced Rug Risk Intelligence (read-only research)
+
+**DR.2 is implemented independently of First Alert and Selective 2.0 /
+2.1. It never approves Dip Reclaim entries.** These checks are
+descriptive evidence, not a validated rug-pull probability or proof of
+safe trading.
+
+A new Rug Risk Intelligence pane is in the existing Dip Reclaim section.
+It shows HIGH_RISK, CAUTION, INCOMPLETE, or NO_CRITICAL_FLAGS_OBSERVED
+based on *what was observed*. A no-flags result is NEVER an approval.
+
+New read-only components:
+- onchain-risk-provider.mjs: optional, bounded HTTPS Solana JSON-RPC
+  getAccountInfo (mint/freeze authority and parsed Token-2022 extensions),
+  getTokenSupply, and getTokenLargestAccounts. Unsupported mint parsing,
+  missing data, or unavailable RPC are UNKNOWN, not safe.
+- rug-risk-intelligence.mjs: examines exact observed launch-creator
+  address selling, last-minute covered trades, token authority hazards,
+  top token-account concentration and hypothetical $50 sell impact.
+  Selling pressure is an observed indicator, not proof of fraud.
+- execution.mjs integration: uses provider-reported same-trade canonical
+  pool reserves as MODEL_ONLY scenarios. These DO NOT establish a
+  permitted sell route or executable swap quote.
+- Separate atomic checkpoint: .data/rug-risk-intelligence.json
+  and append-only journal receipts of type rug_risk_snapshot.
+- Forward observation: no backfill of old token outcomes or guesses
+  about events during feed gaps. Restart clears recent trade/pool
+  continuity. RPC polling is capped, one in-flight scan at a time,
+  with cached receipts and recheck delays.
+
+Important limits:
+- getTokenLargestAccounts lists up to 20 TOKEN ACCOUNT addresses, not
+  independent beneficial owners. Pool, vault or custody balances are
+  not identified/excluded. Related-wallet tracing is NOT present.
+- Token-2022 extensions that RPC cannot parse remain UNKNOWN. A
+  verified mint has not thereby been verified safe to transfer/sell.
+- No authority, holder, liquidity or flow observation can certify safety,
+  prevent insider dumps, or guarantee an exit.
+- Public HTTPS RPC endpoints may throttle/429. The app retains partial
+  evidence instead of inventing a missing source.
+
+To enable real RPC reads, set in your local .env:
+    RUG_RISK_ENABLED=1
+    RUG_RISK_RPC_URL=https://api.mainnet-beta.solana.com
+    RUG_RISK_RPC_MAX_SCANS_PER_HOUR=90
+    RUG_RISK_RPC_RECHECK_MS=180000
+
+Without a configured RPC endpoint, creator sell / modeled liquidity
+evidence can still accumulate, but mint authorities and holders remain
+UNKNOWN. Never send private RPC credentials or .env in support exports.
+
+Read-only API:
+    GET /api/rug-risk
+    GET /api/rug-risk?mint=<MINT_ADDRESS>
+    GET /api/rug-risk?format=csv
+
+Local commands:
+    npm.cmd test
+    npm.cmd start
+
+PowerShell verification:
+    $s = Invoke-RestMethod http://127.0.0.1:8787/api/rug-risk
+    $s.counts
+    $s.records | Select-Object -First 10 mint,riskStatus,riskFlags,cautions,unknowns
+
+Next planned phase is DR.3 Pullback Pattern Recognition. Beneficial-owner
+tracing, verified pool ownership and actual sell-route simulation remain
+unresolved prerequisites to considering any real-money deployment.
+
 ## CURRENT — DR.1 Advanced Dip Reclaim High-Cap Discovery (research only)
 
 **This phase does NOT implement dip entry/exit signals or rug-risk
