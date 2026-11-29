@@ -3032,8 +3032,96 @@ function state(){
 
  };
 }
+// Compact DIP-only payload. Do not serialize unrelated legacy accounts,
+// old strategy research, token image metadata, or full journals to the browser.
+function focusedDipView(now=Date.now()){
+ const discovery=dipDiscovery.summary({now,limit:48});
+ const structure=dipStructure.summary({now,limit:90});
+ const entry=dipEntryResearch.summary({now,limit:12});
+ const paper=dipPaper.summary({now,limit:10,includeClosedHistory:false});
+ const safety=survivalReport(now),validation=dipForwardReport();
+ const risk=rugRisk.summary({now,discovery:dipDiscovery,limit:75,
+  rpcConfigured:rugRpc.configured,
+  rpcInvalidUrl:rugRpc.invalidConfiguredUrl});
+ const stages=new Map(structure.tokens.map(t=>[t.mint,t]));
+ const risks=new Map(risk.records.map(t=>[t.mint,t]));
+ const feed=feedHealth(now),journalStateNow=journalState();
+ const fxAgeMs=Number.isFinite(solUsdTime)?Math.max(0,now-solUsdTime):null;
+ return {
+  version:1,view:'DIP_RECLAIM_ONLY',at:now,
+  mode:demo?'SYNTHETIC_DEMO':'RESEARCH',
+  realOrdersEnabled:false,verifiedRealFills:0,
+  legacyNewEntriesEnabled,
+  feed:{status:feed.status,reason:feed.reason,confirmed:confirmed.size,
+   tracking:active.size,capacity:maxSubscriptions,
+   lastTradeAt:feed.lastTradeAt,
+   newEntriesPaused:feed.newEntriesPaused},
+  journal:{healthy:journalStateNow.healthy===true,
+   hasKnownGaps:journalStateNow.hasKnownGaps===true,
+   queued:journalStateNow.queued??null,
+   writeFailures:journalStateNow.writeFailures??null},
+  fx:{solUsd:Number.isFinite(solUsd)?solUsd:null,
+   source:solUsdSource,ageMs:fxAgeMs,
+   fresh:fxAgeMs!==null&&fxAgeMs<=90000},
+  counters:{
+   observedHighCap:discovery.counts.observedHighCap,
+   eligibleHighCap:discovery.counts.eligible,
+   activeSetups:entry.counts.currentActive,
+   proposedSetups:entry.counts.proposed,
+   modeledEntries:paper.metrics.modeledEntries,
+   modeledClosed:paper.metrics.modeledClosed,
+   unresolved:paper.metrics.unresolved,
+   blocked:paper.metrics.blocked,
+   coverageGaps:structure.counts.interruptions,
+   liveQualifiedModels:0
+  },
+  candidates:discovery.tokens.map(t=>{
+   const s=stages.get(t.mint)||null,r=risks.get(t.mint)||null;
+   return {
+    mint:t.mint,name:t.name,symbol:t.symbol,
+    fdvUsd:t.lastObservedFdvUsd,peakFdvUsd:t.peakObservedFdvUsd,
+    eligible:t.eligible,coveredAt:t.lastCoveredAt,
+    coverageStatus:t.coverageStatus,coverageGaps:t.coverageGaps,
+    drawdownPct:t.segmentDrawdownPct,recoveryPct:t.segmentRecoveryPct,
+    stage:s?.stage||'NOT_OBSERVED',
+    activeEpisode:s?.activeEpisode?{
+     id:s.activeEpisode.id||null,
+     status:s.activeEpisode.status||null
+    }:null,
+    risk:r?.riskStatus||'UNKNOWN',
+    riskFlags:(r?.riskFlags||[]).slice(0,3),
+    riskLastCheckedAt:r?.latestChainScanAt??null
+   };
+  }),
+  models:safety.models.map(x=>({
+   model:x.model,status:x.status,attempts:x.attemptedModelCandidates,
+   completed:x.modeledCompleted,blocked:x.blocked,
+   unresolved:x.unresolved,open:x.open,
+   stressNetUsd:x.modeledClosedStressNetUsd,
+   writeoffScenarioUsd:x.pessimisticWriteoffScenarioUsd,
+   entryCoveragePct:x.modeledEntryCoveragePct,
+   failedGates:Object.entries(x.survivalGates||{})
+    .filter(([,v])=>v!==true).map(([k])=>k),
+   forwardStatus:validation.models?.[x.model]?.status||'UNKNOWN'
+  })),
+  currentPositions:paper.positions.map(p=>({
+   id:p.id,mint:p.mint,model:p.model,status:p.status,
+   openedAt:p.entryAt,stakeUsd:p.stakeUsd,
+   modeledNetUsd:p.status==='CLOSED'?p.modeledNetUsd:null
+  })),
+  evidence:{
+   quoteBackedRoundTrips:0,realProfitVerified:false,
+   modeledOnly:true,forwardLockedAt:validation.lockedAt,
+   forwardQuarantine:validation.quarantinedReason,
+   qualificationProblems:safety.problems.slice(0,8),
+   storageWarnings:[dipPaperWarning,dipForwardWarning,
+    dipDiscoveryWarning,dipStructureWarning,dipEntryResearchWarning,
+    rugRiskWarning].filter(Boolean)
+  }
+ };
+}
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
+const assets=new Map([['/','focus.html'],['/focus.js','focus.js'],['/focus.css','focus.css'],['/app.js','app.js'],['/app.css','app.css'],
  ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
  ['/terminal-theme.css','terminal-theme.css'],
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
@@ -3063,6 +3151,7 @@ createServer(async(req,res)=>{
   res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'});
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
+ if(req.method==='GET'&&u.pathname==='/api/focus')return reply(res,200,focusedDipView());
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());
