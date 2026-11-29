@@ -6,6 +6,8 @@ import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MarketJournal,safeDay} from './journal.mjs';
 import {HeliusCollector} from './helius-collector.mjs';
+import {DailyUsageBudget} from './daily-budget.mjs';
+import {TokenIntelligence} from './token-intelligence.mjs';
 
 export function readLocalEnv(path='.env',prior=process.env){
  const result={...prior};
@@ -33,16 +35,34 @@ const journal=new MarketJournal({
  directory:journalFolder,
  maxQueue:int(env.MI_JOURNAL_QUEUE_LIMIT,250,100000,25000)
 });
+const usage=new DailyUsageBudget({
+ file:resolve(root,env.MI_USAGE_LEDGER||'.data/mi2/daily-usage.json'),
+ dailyMb:int(env.MI_WSS_DAILY_MB_CAP,1,20000,256),
+ rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000,400)
+});
+const tokenRegistry=new TokenIntelligence({
+ journal,stateFile:resolve(root,env.MI_TOKEN_STATE||'.data/mi2/tokens.json'),
+ dexEnabled:env.MI_DEX_ENABLED!=='0',
+ metadataEnabled:env.MI_METADATA_ENABLED!=='0'
+});
 const collector=new HeliusCollector({
  apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',
- journal,config:{
-  sampleEvery:env.MI_TX_SAMPLE_EVERY??64,
+ journal,budget:usage,
+ onTransaction:(tx,ctx)=>tokenRegistry.receiveTransaction(tx,ctx),
+ config:{
+  sampleEvery:env.MI_TX_SAMPLE_EVERY??512,
+  createSampleEvery:env.MI_CREATE_SAMPLE_EVERY??16,
   rpcPerMinute:env.MI_RPC_PER_MINUTE??5,
   rpcDailyCap:env.MI_RPC_DAILY_CAP??400,
+  rpcQueueCap:env.MI_RPC_QUEUE_CAP??30,
   wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
  }
 });
 const startTime=Date.now();
+let marketTimer=null;
+journal.append({type:'mi2_session_started',at:startTime,
+ source:'LOCAL_COLLECTOR',coverageComplete:false,
+ note:'Previous process stop time may be unknown; no historical gap is backfilled.'});
 const json=(res,code,value)=>{
  const buffer=JSON.stringify(value);
  res.writeHead(code,{'Content-Type':'application/json; charset=utf-8',
@@ -73,8 +93,16 @@ const server=createServer(async(req,res)=>{
   const u=new URL(req.url||'/', 'http://localhost');
   if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_GET_ONLY'});
   if(u.pathname==='/api/mi/status')
-   return json(res,200,{...collector.status(),serverUptimeSeconds:
-    Math.floor((Date.now()-startTime)/1000)});
+   return json(res,200,{...collector.status(),tokens:tokenRegistry.view({limit:1}).counters,
+    serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
+  if(u.pathname==='/api/mi/tokens'){
+   return json(res,200,tokenRegistry.view({
+    query:u.searchParams.get('q')||'',
+    sort:['recent','marketcap','volume'].includes(u.searchParams.get('sort'))?
+     u.searchParams.get('sort'):'recent',
+    limit:int(u.searchParams.get('limit'),1,150,100)
+   }));
+  }
   if(u.pathname==='/api/mi/health'){
    const s=collector.status();
    return json(res,200,{ok:true,provider:s.connectionState,
@@ -111,16 +139,27 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.1 intelligence console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.2 decoded-token console: http://127.0.0.1:'+server.address().port);
  console.log('Provider: Helius standard program logs; no trading or strategy processes.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
   'HELIUS_API_KEY missing: console is offline; set it in the local .env.');
  collector.start();
+ if(env.MI_OFFLINE!=='1'){
+  marketTimer=setInterval(()=>{
+   void tokenRegistry.fetchMarket();
+   void tokenRegistry.fetchMetadata();
+  },10000);
+  marketTimer.unref?.();
+ }
 });
 let stopping=false;
 async function shutdown(){
  if(stopping)return;stopping=true;
+ clearInterval(marketTimer);
+ tokenRegistry.close();
+ journal.append({type:'mi2_session_stopped',at:Date.now(),
+  source:'LOCAL_COLLECTOR',coverageComplete:false});
  await collector.stop();
  server.close(()=>process.exit(0));
  setTimeout(()=>process.exit(1),4000).unref?.();
