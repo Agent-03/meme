@@ -1,6 +1,8 @@
 import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
+import {SubscriptionHygiene,hasLegacyOpenExposure} from './subscription-hygiene.mjs';
+import {OrganicVolumeExpansion} from './organic-volume-expansion.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,rollup,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
@@ -386,6 +388,39 @@ function journalDipEntryResearchEvents(events){
  for(const receipt of events)record(receipt);
  saveDipEntryResearch();
 }
+// Independent research-only OVE observation ledger (never a paper order).
+const organicFile='.data/organic-volume-expansion.json';
+let organic=new OrganicVolumeExpansion({
+ enabled:process.env.ORGANIC_VOLUME_RESEARCH_ENABLED!=='0'
+});
+let organicWarning=null,organicSaveTimer=null;
+if(!demo)try{
+ organic=OrganicVolumeExpansion.restore(
+  JSON.parse(readFileSync(organicFile,'utf8')),
+  {enabled:organic.rules.enabled});
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  organicWarning='OVE ledger recovery failed: '+String(error?.message||error).slice(0,110);
+  organic.rules.enabled=false;
+ }
+}
+function saveOrganic(){
+ if(demo||organicWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tmp=organicFile+'.tmp';
+  writeFileSync(tmp,JSON.stringify(organic.serialize()));
+  renameSync(tmp,organicFile);
+ }catch(error){
+  organicWarning='OVE ledger write failed: '+String(error?.message||error).slice(0,110);
+  organic.rules.enabled=false;
+ }
+}
+function queueOrganicSave(){
+ if(demo||organicWarning||organicSaveTimer)return;
+ organicSaveTimer=setTimeout(()=>{organicSaveTimer=null;saveOrganic()},400);
+ organicSaveTimer.unref?.();
+}
 // DR.5–DR.8 independent, read-only outcomes research. DR.5 balances are
 // hypothetical and completely isolated from all existing paper strategies.
 const dipPaperFile='.data/dip-paper-models.json';
@@ -600,6 +635,16 @@ function journalState(){return journal?journal.status():{
  // and pre-existing positions still follow saved exit rules; new legacy
  // research entries are paused unless explicitly opted back in.
 const legacyNewEntriesEnabled=process.env.LEGACY_NEW_ENTRIES_ENABLED==='1';
+const subscriptionHygiene=new SubscriptionHygiene({
+ enabled:!demo&&process.env.SUBSCRIPTION_HYGIENE_ENABLED!=='0',
+ initialGraceMs:Number(process.env.HYGIENE_INITIAL_GRACE_MS??35000),
+ zeroVolumeMs:Number(process.env.HYGIENE_ZERO_VOLUME_MS??40000),
+ lowVolumeWindowMs:Number(process.env.HYGIENE_LOW_VOLUME_WINDOW_MS??30000),
+ minWindowTrades:Number(process.env.HYGIENE_MIN_WINDOW_TRADES??3),
+ minBuySol:Number(process.env.HYGIENE_MIN_BUY_SOL??0.18),
+ cooldownMs:Number(process.env.HYGIENE_RETRY_COOLDOWN_MS??120000),
+ maxAgeMs:Number(process.env.HYGIENE_MAX_MONITOR_MS??300000)
+});
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
@@ -1402,7 +1447,7 @@ async function shutdown(){
   saveDipStructure();
   saveDipEntryResearch();
   saveDipPaper();
-  saveDipForward();
+  saveDipForward();saveOrganic();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2118,6 +2163,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ if(organic.interrupt(t.mint,at,reason))queueOrganicSave();
  marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
  if(dipStructure.rules.enabled){
   journalDipStructureEvents(dipStructure.interrupt(t.mint,at,reason));
@@ -2190,9 +2236,17 @@ function desiredPlan(now=Date.now()){
   t.dipResearchEligible=dipDiscovery.candidate(t.mint,now);
   t.dipResearchLastCoveredAt=entry?.lastCoveredAt??null;
  }
- // A timed-out pinned subscription is not immediately hammered again.
+ // A healthy *global* feed is required before diagnosing per-token silence.
+ // Preserve exposure monitoring even when there is little/no token volume.
+ const streamHealthy=feedHealth(now).status==='HEALTHY';
  const eligible=[...items.values()]
   .filter(t=>!t.retryAfter||t.retryAfter<=now)
+  .filter(t=>{
+   const risk=rugRisk.records.has(t.mint)?
+    rugRisk.assess(t.mint,{now,discovery:dipDiscovery.records.get(t.mint)}):null;
+   return subscriptionHygiene.evaluate(t,{now,feedHealthy:streamHealthy,
+    risk,protectedOpen:hasLegacyOpenExposure(t)}).eligible;
+  })
   .map(t=>{
    if(legacyNewEntriesEnabled)return t;
    // The live pipeline should not reserve provider capacity for old
@@ -2278,6 +2332,12 @@ function sync(){
   for(const mint of important)if(!selection.includes(mint)&&selection.length<maxSubscriptions)
    selection.push(mint);
  }
+ // Quota/stale recovery selectors must not bypass the risk/quiet-token
+ // exclusion policy; genuinely OPEN exposure keeps its coverage.
+ selection=selection.filter(mint=>{
+  const entry=subscriptionHygiene.excluded.get(mint);
+  return !entry||entry.until<=now||hasLegacyOpenExposure(items.get(mint));
+ });
  const want=new Set(selection);
  const remove=[...active].filter(m=>!want.has(m));
  const add=[...want].filter(m=>!active.has(m));
@@ -2291,9 +2351,13 @@ function sync(){
    dipDiscovery.coverage({mint,at:now,kind:'CLOSED',reason:'subscription_rotation'});
    queueDipDiscoverySave();
   }
+  const excluded=subscriptionHygiene.excluded.get(mint);
+  if(excluded&&excluded.until>now)subscriptionHygiene.recordRelease(mint);
   record({type:'subscription_closed',mint,at:now,
-   reason:t?.entryDismissed?'manually_dismissed':
+   reason:excluded&&excluded.until>now?
+    'hygiene_'+excluded.reason:t?.entryDismissed?'manually_dismissed':
     isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
+   evidence:excluded?.evidence??null,
    wasConfirmed:confirmed.has(mint)});
   if(t?.tracking&&!t.entryDismissed)coverageGap(t,now,'subscription_unsubscribed');
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
@@ -2345,7 +2409,10 @@ function handleMessage(raw){
   sync();emit();return;
  }
  if(e.type==='unsubscribed'&&e.method==='unsubscribeTokenTrade'){
-  for(const mint of e.keys||[])confirmed.delete(mint);
+  for(const mint of e.keys||[]){
+   subscriptionHygiene.confirmRelease(mint);
+   confirmed.delete(mint);
+  }
   emit();return;
  }
  if(e.type==='auth'){
@@ -2453,6 +2520,25 @@ function handleMessage(raw){
       journalDipPaperEvents(dipPaper.interrupt(t.mint,now,failedReason));
       queueDipPaperSave();
      }
+    }
+    // OVE watches only independently accepted and ordered DR.1 price receipts.
+    // Risk verification must be fresh; never turn an unknown risk into approval.
+    if(organic.rules.enabled&&highCap?.accepted){
+     const source=dipDiscovery.records.get(t.mint);
+     const riskAtReceipt=rugRisk.assess(t.mint,{now,discovery:source});
+     const observation=organic.observe({
+      mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+      sourceSegment:source?.segment,sequence:t.paperSeq,
+      side:trade.side,sol:trade.sol,wallet:trade.wallet,
+      risk:riskAtReceipt,feedHealthy:healthyTrade,
+      coverageConfirmed:source?.coverageStatus==='CONFIRMED'
+     });
+     for(const evt of observation.events)record(evt);
+     if(observation.changed||observation.events.length)queueOrganicSave();
+    }else if(organic.rules.enabled&&highCap&&!highCap.accepted&&
+     highCap.reason!=='OUT_OF_ORDER_OR_DUPLICATE'){
+     if(organic.interrupt(t.mint,now,'UNVERIFIED_PRICE_RECEIPT'))
+      queueOrganicSave();
     }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
@@ -2764,6 +2850,7 @@ else{
  },270).unref?.();
 }
 setInterval(()=>{
+ if(organic.expire(Date.now()))queueOrganicSave();
  observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();
  recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
 },1000).unref?.();
@@ -3166,6 +3253,8 @@ function focusedDipView(now=Date.now()){
   mode:demo?'SYNTHETIC_DEMO':'RESEARCH',
   realOrdersEnabled:false,verifiedRealFills:0,
   legacyNewEntriesEnabled,
+  subscriptionHygiene:subscriptionHygiene.snapshot(now,15),
+  organicVolumeExpansion:organic.summary(10),
   pipeline:{
    totalLaunches:launches,
    activeSubscriptions:confirmed.size,

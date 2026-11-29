@@ -1,3 +1,27 @@
+## One-ZIP audit export (all retained research evidence)
+
+For a complete review of the **actual retained** Meme Radar dataset, keep the server running locally on port 8788 and run this in a second PowerShell terminal:
+
+```powershell
+cd C:\Users\Nodev\Desktop\social-intelligence-engine\meme
+npm.cmd run audit:export
+```
+
+The exporter creates a timestamped `audit-exports/meme-audit-*.zip` inside the project without changing paper balances, resetting files or placing any orders. `audit-exports/` is excluded from Git.
+
+Inside the ZIP:
+
+- `reports/` — read-only local API JSON and CSV snapshots for the scanner, original paper strategies, sentiment, rug risk, DIP RECLAIM, profitability survival and forward validation, plus the focused dashboard's live subscription and Organic Volume Expansion summary.
+- `checkpoints/` — allowlisted retained account, trade, risk, DIP, OVE and observation checkpoints in `.data/`.
+- `journals/` — daily NDJSON received-event logs, including observed trade receipts, source gaps, subscription requests/closures and recorded strategy outcomes.
+- `manifest.json` — file SHA-256 checksums, missing-file warnings, failed API requests and notes about live non-atomic snapshots.
+
+**Security:** the command never includes `.env` or arbitrary files. Any allowlisted text file containing recognized credential-like field names is skipped and reported. Public wallet addresses, mint IDs and timestamped observations are intentionally retained; inspect the ZIP before sharing. This scanner is best-effort and cannot guarantee that every possible credential format is detected.
+
+**Completeness:** this is all *retained local* evidence, not complete Pump.fun market coverage. The API summaries are bounded, while journal files preserve retained granular events. The export may occur during ongoing writes, so verify the health and journal warnings. If `JOURNAL_DIR` was customized, call `scripts/export-audit.ps1` with `-JournalDirectory` pointing to that folder. The default port can be overridden with `-Port`.
+
+---
+
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
 ## Focused console — live pipeline + DIP RECLAIM only
