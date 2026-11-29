@@ -90,10 +90,37 @@
    'All research gates satisfied; REAL TRADING STILL NOT APPROVED'));
   row.append(label,figures,gates);return row;
  }
+ function survivalCard(x){
+  const row=el('article','dip-survival-card');
+  row.dataset.status=x.status||'UNKNOWN';
+  row.append(el('strong',null,(x.model||'UNKNOWN').replaceAll('_',' ')));
+  const status=el('small','dip-survival-status',
+   (x.status||'NO EVIDENCE').replaceAll('_',' '));
+  row.append(status);
+  const numbers=el('div','dip-survival-numbers');
+  for(const [k,v]of [
+   ['CANDIDATES',number(x.attemptedModelCandidates)],
+   ['MODELED EXITS',number(x.modeledCompleted)],
+   ['UNRESOLVED',number(x.unresolved)],
+   ['STRESS NET',money(x.modeledClosedStressNetUsd)],
+   ['WRITEOFF SCENARIO',money(x.pessimisticWriteoffScenarioUsd)],
+   ['DAILY STRESS 95% LOW',money(x.dailyStressResampling?.lower95UsdPerDay)]
+  ]){
+   const item=el('span',null,k+' · '+v);numbers.append(item);
+  }
+  row.append(numbers);
+  const missing=Object.entries(x.survivalGates||{})
+   .filter(([,v])=>v!==true)
+   .map(([k])=>k.replaceAll(/([A-Z])/g,' $1').trim());
+  row.append(el('small','dip-survival-failed',
+   'UNMET: '+(missing.slice(0,4).join(' · ')||'None')+
+   (missing.length>4?' · +'+(missing.length-4)+' more':'')));
+  return row;
+ }
  function render(state){
   if(!doc||!$('dipStrategyLabPanel')||!state)return;
   const paper=state.dipPaper||{},research=state.dipResearch||{},
-   forward=state.dipForward||{};
+   forward=state.dipForward||{},survival=state.profitabilitySurvival||{};
   const metrics=paper.metrics||{};
   for(const [id,v]of Object.entries({
    dipPaperEntries:metrics.modeledEntries,
@@ -121,7 +148,8 @@
   if(!accounts||!positions||!comparison||!validation)return;
   const signature=JSON.stringify({
    accounts:paper.accounts,positions:paper.positions?.slice(0,12),
-   research:research.models,forward:forward.models
+   research:research.models,forward:forward.models,
+   survival:survival.models,survivalProblems:survival.problems
   });
   if(signature===last)return;
   last=signature;
@@ -134,6 +162,12 @@
    researchRow((research.models||[]).find(x=>x.model===m)||{model:m})));
   validation.replaceChildren(...models.map(([id,label])=>
    validationRow(id,label,forward.models?.[id])));
+  const survivalRows=$('dipSurvivalRows'),survivalStatus=$('dipSurvivalStatus');
+  if(survivalRows)survivalRows.replaceChildren(...models.map(([id])=>
+   survivalCard((survival.models||[]).find(x=>x.model===id)||{model:id})));
+  if(survivalStatus)survivalStatus.textContent=
+   'NO REAL ORDERS · VERIFIED ROUND TRIPS: 0 · '+
+   (survival.problems||['Profitability not qualified']).join(' · ');
  }
  root.MemeDipStrategyLab=Object.freeze({render});
 })(typeof window!=='undefined'?window:globalThis);
