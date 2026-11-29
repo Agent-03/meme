@@ -10,7 +10,12 @@ const upper=x=>typeof x==='string'?x.trim().slice(0,80):'';
 const hasOwn=(x,k)=>Object.prototype.hasOwnProperty.call(x,k);
 const RISK_EXTENSIONS=new Set([
  'permanentdelegate','transferhook','pausableconfig',
- 'nontransferable','defaultaccountstate','confidentialtransfermint'
+ 'nontransferable','defaultaccountstate','confidentialtransfermint',
+ 'transferfeeconfig'
+]);
+const REVIEWED_NON_CONTROL_EXTENSIONS=new Set([
+ 'metadatapointer','tokenmetadata','grouppointer','groupmemberpointer',
+ 'tokengroup','tokengroupmember','interestbearingconfig'
 ]);
 export function normalizeRpcUrl(value,{allowHttpForTests=false}={}){
  if(!value)return null;
@@ -73,7 +78,12 @@ export function inspectMintAccount(account,mint,slot){
     if(RISK_EXTENSIONS.has(extension.toLowerCase()))
      base.flags.push('TOKEN_2022_'+extension.replace(/[^a-zA-Z0-9]/g,'_').toUpperCase());
    }
-   if(base.extensionReview==='UNKNOWN')
+   if(base.extensions.some(x=>!RISK_EXTENSIONS.has(x.toLowerCase())&&
+    !REVIEWED_NON_CONTROL_EXTENSIONS.has(x.toLowerCase()))){
+    base.extensionReview='UNKNOWN';
+    base.flags.push('TOKEN_2022_UNREVIEWED_EXTENSION');
+   }
+   if(raw.length!==base.extensions.length)
     base.flags.push('TOKEN_2022_EXTENSIONS_PARTIAL');
   }
  }
