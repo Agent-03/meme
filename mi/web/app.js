@@ -119,6 +119,9 @@ function render(data){
  set('rpcCap','/ '+number(q.rpcDailyCap)+' DAILY RPC CAP');
  set('rpcSample','SAMPLE ~1 / '+number(q.sampledTransactionStride)+' SIGNATURES');
  set('rpcErrors',number(data.counters?.rpcErrors)+' RPC ERRORS');
+ set('wssBudget','WSS RECEIVED: '+fmtBytes(data.counters?.sourceByteCount)+
+  ' / '+fmtBytes(q.wssReceivedBytesCapPerProcess)+
+  (q.wssBudgetPaused?' · CAP REACHED, COLLECTION PAUSED':' · SESSION CAP (RESETS ON RESTART)'));
  $('rpcFill').style.width=(q.rpcDailyCap>0?
   Math.min(100,100*(q.rpcCallsToday/q.rpcDailyCap)):0)+'%';
  renderChart(data);renderStream(data);
