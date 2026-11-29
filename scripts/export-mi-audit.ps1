@@ -72,6 +72,12 @@ try {
    catch{$warnings.Add('Unable to copy MI.2 '+$named+' snapshot.')}
   }
  }
+ # Native MI.3 token state is isolated from the old provider snapshots.
+ $mi3State=Join-Path $root '.data/mi3/tokens.json'
+ if(Test-Path -LiteralPath $mi3State -PathType Leaf){
+  try{Add-Inventory $mi3State 'mi3' 'tokens.json'}
+  catch{$warnings.Add('Unable to copy native token state.')}
+ }
  if($status.connectionState -ne 'ACTIVE'){
   $warnings.Add('Provider was not fully subscribed when this export was captured.')
  }
