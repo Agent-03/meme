@@ -75,7 +75,7 @@ test('severe covered source-price collapse releases optional monitoring without 
  const report=subscriptionHygieneDecision(base,{now,feedHealthy:true});
  assert.equal(report.eligible,false);
  assert.equal(report.reason,'OBSERVED_SEVERE_COLLAPSE');
- assert.ok(report.dropPct===undefined);
+ assert.ok(report.dropPct>=70,'Observed drawdown is explicit evidence, not proof of fraud');
  const interrupted=subscriptionHygieneDecision({...base,coverageGaps:1},
   {now,feedHealthy:true});
  assert.ok(interrupted.reason!=='OBSERVED_SEVERE_COLLAPSE');
