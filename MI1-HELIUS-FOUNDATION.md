@@ -90,6 +90,14 @@ RPC transaction enrichment is tightly limited. The app reports received
 WSS bytes but does not have access to actual provider-billed credits. Monitor
 usage in your Helius account, particularly on the first day of live capture.
 
+Safety control: MI_WSS_SESSION_MB_CAP=512 means that the server pauses the
+stream after approximately 512 MiB of received WSS data in one process
+(about 10,000 credits at the published 20 credits/MB rate, before
+provider-specific billing differences). This is NOT a total credit limit and
+the per-process counter resets when the server restarts. The dashboard shows
+the pause and records it in the journal. Do not assume it prevents exceeding
+your actual monthly Helius plan allowance.
+
 Defaults: deterministic sampling ~1/64 distinct signatures, up to 5 RPC
 requests per minute and 400 RPC attempts per UTC day, with retries included.
 No RPC enrichment is required to collect the standard raw program log feed.
