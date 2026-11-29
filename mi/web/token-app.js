@@ -231,8 +231,9 @@ function acceptFrame(t,s){
  $('captureState').className='capture'+(announced?' online':' offline');
  text($('captureState'),announced?'● LAUNCH FEED LIVE':
   s.launchFeed?.state||'LAUNCH SOURCE OFFLINE');
- text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' DISCOVERED · '+
-  number(t.tokens.filter(x=>x.watching).length)+' WATCHED');
+ text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' RETAINED · '+
+  number(t.pipeline?.withMarket)+' WITH MARKET · '+
+  number(t.pipeline?.withBuyerEvidence)+' WITH BUYERS · '+number(t.imageCoverage?.withImageUrl)+' WITH ART');
  text($('snapshotTime'),s.quota?.dailyBudget?.paused?
   'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
   (liveConnected?'100MS LOCAL STREAM':'LOCAL SNAPSHOT FALLBACK')+' · SOURCE AGES ON CARDS');
