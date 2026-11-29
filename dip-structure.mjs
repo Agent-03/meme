@@ -114,6 +114,7 @@ export class DipStructureEngine{
   this.totalCoveredObservations=0;this.totalRejected=0;
   this.totalImpulses=0;this.totalEpisodes=0;this.totalReclaims=0;
   this.totalCollapses=0;this.totalInterruptions=0;
+  this.totalEvictedRecords=0;
   this.depthObservations=Object.fromEntries(
    DIP_DEPTH_LEVELS.map(x=>[x,0]));
   this.restoredAt=null;this.lastEventId=0;
@@ -335,7 +336,7 @@ export class DipStructureEngine{
     }
    }
   }
-  this.prune(at);
+  events.push(...this.prune(at));
   return {accepted:true,events,stage:r.stage,
    activeEpisode:r.activeEpisode?clone(r.activeEpisode):null};
  }
@@ -376,13 +377,28 @@ export class DipStructureEngine{
    if(finite(r.lastAt)&&at-r.lastAt>this.rules.retentionMs&&
     !r.activeEpisode)this.records.delete(mint);
   }
-  if(this.records.size<=this.rules.maxRecords)return;
+  if(this.records.size<=this.rules.maxRecords)return [];
   const selected=[...this.records.values()].sort((a,b)=>
    Number(!!b.activeEpisode)-Number(!!a.activeEpisode)||
    (b.lastAt??0)-(a.lastAt??0));
   const keep=new Set(selected.slice(0,this.rules.maxRecords).map(x=>x.mint));
-  for(const mint of this.records.keys())if(!keep.has(mint)
-   &&!this.records.get(mint)?.activeEpisode)this.records.delete(mint);
+  const events=[];
+  for(const [mint,r]of this.records)if(!keep.has(mint)){
+   // Even active research episodes cannot bypass the memory bound.
+   // Emit a visible, journalable terminal receipt rather than silently
+   // counting an abandoned pullback as a successful recovery.
+   if(r.activeEpisode){
+    events.push(this.closeEpisode(r,at,'RESEARCH_CAPACITY_EVICTED'));
+   }
+   r.interruptions++;this.totalInterruptions++;
+   events.push(this.emit(r,'dip_price_segment_interrupted',at,{
+    reason:'RESEARCH_CAPACITY_EVICTED',
+    previousSegment:r.sourceSegment,nextSegment:null
+   }));
+   this.totalEvictedRecords++;
+   this.records.delete(mint);
+  }
+  return events;
  }
  summary({now=Date.now(),limit=25}={}){
   const sorted=[...this.records.values()].filter(r=>
@@ -406,6 +422,7 @@ export class DipStructureEngine{
     rejected:this.totalRejected,impulses:this.totalImpulses,
     episodes:this.totalEpisodes,reclaims:this.totalReclaims,
     collapses:this.totalCollapses,interruptions:this.totalInterruptions,
+    evictedRecords:this.totalEvictedRecords,
     depthObservations:{...this.depthObservations},
     byStage:stageCounts},
    tokens:sorted.slice(0,Math.max(1,Math.min(this.rules.maxRecords,limit)))
@@ -439,7 +456,8 @@ export class DipStructureEngine{
     totalCoveredObservations:this.totalCoveredObservations,
     totalRejected:this.totalRejected,totalImpulses:this.totalImpulses,
     totalEpisodes:this.totalEpisodes,totalReclaims:this.totalReclaims,
-    totalCollapses:this.totalCollapses,totalInterruptions:this.totalInterruptions
+    totalCollapses:this.totalCollapses,totalInterruptions:this.totalInterruptions,
+    totalEvictedRecords:this.totalEvictedRecords
    },
    depthObservations:{...this.depthObservations},
    records:[...this.records.values()].map(x=>clone(x)),
