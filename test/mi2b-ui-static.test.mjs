@@ -17,7 +17,7 @@ test('token-only dashboard keeps existing cards mounted and never replaces full 
  assert.match(app,/new EventSource\('\/api\/mi\/live'\)/);
  assert.match(server,/setInterval\(publishLive,100\)/);
  assert.match(app,/freshness\(m.at\)/);
- assert.match(app,/freshness\(t.buyerSnapshot\?\.at\)/);
+ assert.match(app,/freshness\(m.oraclePublishedAt\)/);
  assert.match(html,/Live <span>tokens\.<\/span>/);
  assert.doesNotMatch(html,/market activity timeline|PROGRAM-WIDE OBSERVATION|Paper P\/L/i);
 });
@@ -25,17 +25,19 @@ test('compact cards and source-verified labels do not fabricate images or USD va
  assert.match(css,/grid-template-columns:repeat\(auto-fill,minmax\(255px,1fr\)\)/);
  assert.match(css,/\.avatar\{width:44px;height:44px/);
  assert.doesNotMatch(app,/LAUNCH CAP \(SOL\)/);
- assert.match(app,/MARKET CAP \(USD\)/);
+ assert.match(app,/FDV EST\. \(USD\)/);
  assert.match(app,/PROVIDER ANNOUNCED/);
- assert.match(app,/DISTINCT BUYERS \/ SELLERS 5M/);
+ assert.match(app,/OBSERVED WALLETS 5M/);
  assert.match(app,/active=1&limit=150/);
  assert.match(css,/\.token-card\[hidden\]\{display:none!important\}/);
  assert.match(app,/imageAlternates/);
  assert.match(app,/fmtUsd\(m.marketCapUsd\)/);
 });
-test('watch route never implies trading and live trades are disabled without explicit opt-in',()=>{
- assert.match(server,/MI_WATCH_TRADE_STREAM_ENABLED==='1'/);
- assert.match(server,/onTrade:trade=>tokenRegistry\.receiveWatchedTrade\(trade\)/);
+test('native watch route is a local preference, and no external market providers run',()=>{
+ assert.match(server,/MI_NATIVE_FULL_STREAM==='1'/);
+ assert.match(server,/onFullTransaction:\(tx,ctx\)=>native\.ingestTransaction\(tx,ctx\)/);
+ assert.doesNotMatch(server,/LaunchFeed|fetchMarket\(|fetchBuyerActivity\(/);
+ assert.match(server,/dexEnabled:false,buyerEnabled:false/);
  assert.match(server,/tradeSubscriptionRequested:/);
  assert.match(server,/MI_WATCH_TRADE_DAILY_CAP/);
  assert.doesNotMatch(server,/sendTransaction|sendRawTransaction|buyToken|sellToken/);
