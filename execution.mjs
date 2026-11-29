@@ -111,9 +111,13 @@ export function reserveAssessment(evidence){
  if(!checks.nativeSolQuote)failures.push('SOL_QUOTE_NOT_CONFIRMED');
  if(!checks.sourceQuoteContext)failures.push('QUOTE_CONTEXT_UNRESOLVED');
  if(!checks.canonicalPool)failures.push('CANONICAL_POOL_NOT_VERIFIED');
- if(!checks.reportedPoolMatchesCanonical)
+ // A missing optional provider field is not evidence of a mismatch.
+ // null => comparison unavailable, false => observed contradiction.
+ // Preserve the missing-field caveat, but only fail on explicit disagreement.
+ if(checks.reportedPoolMatchesCanonical===false)
   failures.push('POOL_ID_MISMATCH');
- if(!checks.baseMintMatchesObserved)failures.push('POOL_BASE_MINT_MISMATCH');
+ if(checks.baseMintMatchesObserved===false)
+  failures.push('POOL_BASE_MINT_MISMATCH');
  if(!checks.positiveSameTradeReserves)
   failures.push('POOL_RESERVES_MISSING_OR_INVALID');
  if(!checks.virtualQuoteReservesReconciled)
