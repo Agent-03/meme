@@ -350,15 +350,48 @@ export class DipPaperEngine{
     throw Error('DR5_ACCOUNT_CHECKPOINT_INVALID');
    e.accounts[m]=copy(a);
   }
+  if(raw.positions.length>e.rules.maxPositions)
+   throw Error('DR5_PAPER_LEDGER_CAPACITY_CORRUPTED');
   for(const p of raw.positions){
    if(!mintOK(p?.mint)||!DIP_ENTRY_MODELS.includes(p.model)||
-    typeof p.id!=='string')continue;
+    typeof p.id!=='string'||!pos(p.stakeUsd)||
+    !['OPEN','CLOSED','UNRESOLVED'].includes(p.status)||
+    !Array.isArray(p.exits)||
+    p.entryExecution?.status!=='MODEL_ONLY'||
+    !futureProof(p.entryExecution)||
+    e.positions.has(p.id))
+    throw Error('DR5_POSITION_CHECKPOINT_INVALID');
+   if(p.exits.some(x=>x?.execution?.status!=='MODEL_ONLY'||
+    !finite(x.proceedsUsd)||!finite(x.stressProceedsUsd)))
+    throw Error('DR5_UNVERIFIED_EXIT_IN_CLOSED_LEDGER');
+   if(p.status==='CLOSED'){
+    const expected=p.exits.reduce((n,x)=>n+x.proceedsUsd,0)-p.stakeUsd;
+    const stressed=p.exits.reduce((n,x)=>n+x.stressProceedsUsd,0)-
+     p.stakeUsd;
+    if(!finite(p.modeledNetUsd)||!finite(p.stressNetUsd)||
+     Math.abs(p.modeledNetUsd-expected)>.002||
+     Math.abs(p.stressNetUsd-stressed)>.002||
+     !finite(p.terminalAt))
+     throw Error('DR5_MODELED_PNL_NOT_RECONCILED');
+   }else if(p.modeledNetUsd!==null||p.stressNetUsd!==null)
+    throw Error('DR5_OPEN_OR_UNRESOLVED_PNL_FABRICATED');
    e.positions.set(p.id,copy(p));
   }
   for(const p of raw.pending){
    if(!mintOK(p?.mint)||!DIP_ENTRY_MODELS.includes(p.model)||
-    typeof p.id!=='string')continue;
+    typeof p.id!=='string'||e.positions.has(p.id)||e.pending.has(p.id))
+    throw Error('DR5_PENDING_CHECKPOINT_INVALID');
    e.pending.set(p.id,copy(p));
+  }
+  // Reconcile cash independently of saved summary counters. Never
+  // silently rewrite conflicting evidence of modeled reserved stakes.
+  for(const m of DIP_ENTRY_MODELS){
+   const ps=[...e.positions.values()].filter(p=>p.model===m);
+   const cash=e.rules.startingCashUsd-
+    ps.reduce((sum,p)=>sum+p.stakeUsd,0)+
+    ps.reduce((sum,p)=>sum+p.exits.reduce((q,x)=>q+x.proceedsUsd,0),0);
+   if(Math.abs(cash-e.accounts[m].cashUsd)>.005)
+    throw Error('DR5_PAPER_CASH_NOT_RECONCILED');
   }
   e.events=raw.events.filter(x=>x?.system==='DR5_HYPOTHETICAL_PAPER')
    .slice(-e.rules.maxEvents).map(copy);
