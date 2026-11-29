@@ -27,7 +27,10 @@ function fakeJournal(){
   status(){return {persisted:events.length,lost:0,pending:0,lastError:null}},
   async close(){return this.status()}}
 }
-function log(sig,sub=9001,slot=123,logs=['Program log: Instruction: Buy']){
+function log(sig,sub=9001,slot=123,logs=[
+ 'Program '+(sub===9002?PROGRAMS.pumpswap:PROGRAMS.pumpfun)+' invoke [1]',
+ 'Program log: Instruction: Buy'
+]){
  return {jsonrpc:'2.0',method:'logsNotification',params:{
   subscription:sub,result:{context:{slot},value:{
    signature:sig,err:null,logs}}}}
@@ -75,7 +78,9 @@ test('program receipt preserves logs, observed slot, hints, provider time unknow
  assert.equal(receipt.slot,123);
  assert.equal(receipt.providerBlockTime,null);
  assert.equal(receipt.instructionHints[0],'Buy');
- assert.equal(receipt.classification,'UNDECODED_PROGRAM_LOGS');
+ assert.equal(receipt.classification,'SUCCESSFUL_PROGRAM_INVOCATION');
+ assert.equal(receipt.logRetention,'FULL');
+ assert.equal(status.counters.successfulInvocations,2);
  assert.equal(receipt.coverageComplete,true);
  assert.ok(!('marketCap' in receipt));
  assert.ok(!('price' in receipt));
@@ -115,6 +120,7 @@ test('RPC enrichment is sample-bounded, preserves raw confirmed transaction and 
  assert.equal(c.status().quota.actualCreditsRemaining,null);
  assert.equal(called.length,1);
  assert.equal(JSON.parse(called[0].opts.body).method,'getTransaction');
+ assert.equal(JSON.parse(called[0].opts.body).params[1].maxSupportedTransactionVersion,1);
  assert.equal(JSON.stringify(c.status()).includes('TEST_KEY_PLEASE_DO_NOT_LOG'),false);
  const detail=journal.events.find(x=>x.type==='transaction_detail');
  assert.equal(detail.rawTransaction.slot,8123);
