@@ -376,3 +376,64 @@ footer{padding-top:20px}
  to{opacity:1;filter:brightness(1)}}
 @media(prefers-reduced-motion:reduce){.trace-tick polyline{animation:none!important}}
 @media(max-width:660px){.pipeline-volume{display:none}}
+
+/* INTEL V3 — compact monitor hygiene and independent research model panes. */
+.operations-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px;
+ margin:13px 0;align-items:stretch}
+.operations-grid>.panel{min-width:0}
+.operations-grid .panel-head{min-height:83px}
+.operations-grid .panel-head h2{font-size:16px}
+.ops-summary{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+ background:#111719;border-bottom:1px solid #333b40}
+.ops-summary>div{padding:15px 13px;min-width:0;border-right:1px solid #30383b}
+.ops-summary>div:last-child{border-right:none}
+.ops-summary span{font-size:9px;color:#9eabb0;font-weight:800;letter-spacing:.65px;
+ display:block;white-space:normal}
+.ops-summary strong{font-size:24px;font-variant-numeric:tabular-nums;
+ display:block;line-height:1.35;margin-top:8px}
+.hygiene-panel .ops-summary>div:nth-child(2) strong{color:#f49aa3}
+.hygiene-panel .ops-summary>div:nth-child(3) strong{color:#e2bd7a}
+.organic-panel .ops-summary>div:first-child strong{color:#8fdcb8}
+.organic-panel .ops-summary>div:nth-child(2) strong{color:#e2bd7a}
+.ops-subhead{display:flex;align-items:center;justify-content:space-between;gap:12px;
+ border-bottom:1px solid #2f3439;padding:11px 15px;background:#1d2326}
+.ops-subhead span{font-size:9px;color:#b0bec7;font-weight:780;letter-spacing:.8px}
+.ops-subhead small{font-size:9px;color:#8e9ca5;text-align:right}
+.ops-list{min-height:172px;max-height:254px;overflow-y:auto;scrollbar-width:thin;
+ scrollbar-color:#404a50 transparent}
+.ops-row{display:flex;align-items:center;gap:11px;justify-content:space-between;
+ padding:12px 14px;border-bottom:1px solid #292f34;min-height:67px;
+ background:transparent;transition:background .17s}
+.ops-row:last-child{border-bottom:0}
+.ops-row:hover{background:#21282a}
+.ops-identity{display:flex;align-items:center;gap:9px;min-width:0;flex:1}
+.ops-identity .coin-avatar{width:35px;height:35px;border-radius:9px}
+.ops-name{display:block;min-width:0}
+.ops-name strong{display:block;color:#edf1f3;font-size:11px;font-weight:780;
+ overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.ops-name small{display:block;color:#97a1a8;font-size:9px;overflow:hidden;
+ white-space:nowrap;text-overflow:ellipsis;margin-top:3px}
+.ops-reason{display:flex;flex-direction:column;align-items:flex-end;gap:5px;
+ max-width:47%;min-width:0;text-align:right}
+.ops-badge{font-size:9px;font-weight:850;letter-spacing:.3px;color:#acbbc5;
+ text-transform:uppercase}
+.ops-badge.negative{color:var(--red)}
+.ops-badge.positive{color:var(--green)}
+.ops-badge.warning{color:var(--amber)}
+.ops-timer{color:#818d97;font-size:9px;line-height:1.3}
+.ops-caveat{padding:12px 15px;border-top:1px solid #2b3338;margin:auto 0 0;
+ background:#171c1f;color:#8e9ca6;font-size:10px;line-height:1.55}
+.organic-panel{background:linear-gradient(180deg,#15201d,#141719 41%)}
+.organic-panel .panel-head{background:#17221e}
+.organic-panel .ops-subhead{background:#1d2925}
+@media(max-width:1150px){.operations-grid{grid-template-columns:1fr}
+ .ops-list{max-height:210px;min-height:145px}}
+@media(max-width:660px){
+ .operations-grid{gap:10px;margin:10px 0}
+ .ops-summary>div{padding:10px 8px}
+ .ops-summary span{font-size:8px}
+ .ops-summary strong{font-size:21px}
+ .ops-row{padding:10px}
+ .ops-reason{max-width:48%}
+ .ops-badge{font-size:8px}
+}
