@@ -3005,6 +3005,19 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css'],
  ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css'],
  ['/dip-strategy-lab.js','dip-strategy-lab.js'],['/dip-strategy-lab.css','dip-strategy-lab.css']]);
+function dipCsvCell(v){
+ const raw=v==null?'':Array.isArray(v)?v.join('|'):String(v);
+ const safe=/^\s*[=+@\-]/.test(raw)&&
+  !/^\s*-?\d+(?:\.\d+)?$/.test(raw)?"'"+raw:raw;
+ return '"'+safe.replaceAll('"','""')+'"';
+}
+function dipCsvReply(res,name,columns,rows){
+ res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+  'Content-Disposition':'attachment; filename="'+name+'"',
+  'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+ return res.end([columns.map(dipCsvCell).join(','),
+  ...rows.map(x=>x.map(dipCsvCell).join(','))].join('\n'));
+}
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -3082,6 +3095,74 @@ createServer(async(req,res)=>{
   if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
    return reply(res,400,{error:'Unsupported format'});
   return reply(res,200,{...report,storageWarning:rugRiskWarning});
+ }
+ // Independent DR.5–DR.8 read-only data; no action or order endpoints.
+ if(req.method==='GET'&&u.pathname==='/api/dip-paper'){
+  const format=u.searchParams.get('format')||'json',now=Date.now();
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const report=dipPaper.summary({now,limit:100});
+  if(format==='csv'){
+   const rows=[...dipPaper.positions.values()].map(p=>[
+    p.id,p.mint,p.groupId,p.model,p.status,
+    p.confirmationAt,p.entryAt,p.entryFdvUsd,p.stakeUsd,
+    p.exits?.length||0,p.terminalAt,p.terminalReason,
+    p.modeledNetUsd,p.stressNetUsd,
+    p.entryExecution?.status,p.exitEvidenceUnavailable||false,
+    false,false]);
+   return dipCsvReply(res,'dip-paper-dr5.csv',
+    ['position_id','mint','episode_id','model','status',
+     'confirmation_at','entry_at','entry_fdv_usd','stake_usd',
+     'modeled_exit_count','terminal_at','exit_reason',
+     'model_only_net_usd','stress_model_net_usd',
+     'entry_evidence_status','exit_evidence_unavailable',
+     'real_order','verified_fill'],rows);
+  }
+  return reply(res,200,{...report,storageWarning:dipPaperWarning});
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-research-analysis'){
+  const format=u.searchParams.get('format')||'json';
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const result=dipResearchReport();
+  if(format==='csv')
+   return dipCsvReply(res,'dip-model-comparison-dr7.csv',
+    ['model','closed_modeled','blocked','unresolved',
+     'net_model_usd','stress_net_usd','mean_model_usd','mean_stress_usd',
+     'bootstrap_low_95_usd','stress_bootstrap_low_95_usd',
+     'win_rate_pct','drawdown_pct','net_without_largest_win_usd',
+     'verified_fills','qualified_profitable_edge'],
+    result.models.map(x=>[
+     x.model,x.closed,x.blocked,x.unresolved,x.totalModelNetUsd,
+     x.totalStressNetUsd,x.meanNetUsd,x.meanStressNetUsd,
+     x.bootstrapMean.lower95Usd,x.bootstrapStressMean.lower95Usd,
+     x.winRatePct,x.maxModeledDrawdownPct,
+     x.netWithoutLargestWinUsd,0,false]));
+  return reply(res,200,result);
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-forward-validation'){
+  const format=u.searchParams.get('format')||'json';
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const result=dipForwardReport();
+  if(format==='csv'){
+   const rows=Object.values(result.models).map(m=>[
+    m.model,m.status,result.lockedAt,result.configHash,
+    m.acceptedClosed,m.entryCount,m.blockedCount,m.unresolvedCount,
+    m.distinctUtcDays,m.modeledEntryCoveragePct,m.unresolvedPct,
+    m.descriptiveStats.meanStressNetUsd,
+    m.descriptiveStats.bootstrapStressMean.lower95Usd,
+    m.descriptiveStats.maxModeledDrawdownPct,
+    ...Object.values(m.gates),false]);
+   return dipCsvReply(res,'dip-forward-validation-dr8.csv',
+    ['model','status','registered_at','config_hash',
+     'closed_model_only','entries','blocked','unresolved','days',
+     'modeled_entry_coverage_pct','unresolved_pct','stress_mean_usd',
+     'stress_bootstrap_low_95_usd','model_drawdown_pct',
+     ...Object.keys(Object.values(result.models)[0]?.gates||{}),
+     'live_trade_approved'],rows);
+  }
+  return reply(res,200,{...result,storageWarning:dipForwardWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-entry-research'){
   const now=Date.now(),mint=u.searchParams.get('mint');
