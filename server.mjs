@@ -2907,7 +2907,7 @@ function state(){
    storageWarning:dipStructureWarning},
   dipEntryResearch:{...dipEntryResearch.summary({now,limit:20}),
    storageWarning:dipEntryResearchWarning},
-  dipPaper:{...dipPaper.summary({now,limit:18}),
+  dipPaper:{...dipPaper.summary({now,limit:18,includeClosedHistory:false}),
    storageWarning:dipPaperWarning},
   dipResearch:dipResearchReport(),
   dipForward:{...dipForwardReport(),storageWarning:dipForwardWarning},
@@ -3110,7 +3110,7 @@ createServer(async(req,res)=>{
   const format=u.searchParams.get('format')||'json',now=Date.now();
   if(format!=='json'&&format!=='csv')
    return reply(res,400,{error:'Unsupported format'});
-  const report=dipPaper.summary({now,limit:100});
+  const report=dipPaper.summary({now,limit:100,includeClosedHistory:false});
   if(format==='csv'){
    const rows=[...dipPaper.positions.values()].map(p=>[
     p.id,p.mint,p.groupId,p.model,p.status,
