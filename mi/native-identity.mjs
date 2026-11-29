@@ -83,7 +83,7 @@ export class NativeIdentityRecovery{
   this.busy=false;this.last=0;this.counters={queued:0,recovered:0,rejected:0,requests:0,errors:0,evicted:0};
  }
  enqueue(kind,key){
-  if(!['mint','pool'].includes(kind))return;
+  if(!['mint','pool','quote'].includes(kind))return;
   try{pk(key)}catch{return}
   const id=kind+':'+key,now=this.now();
   if((this.retry.get(id)||0)>now)return;
@@ -101,7 +101,7 @@ export class NativeIdentityRecovery{
   try{
    const addresses=[],plans=[];
    for(const job of jobs){
-    const keys=job.kind==='pool'?[job.key]:[job.key,curveOf(job.key),metadataOf(job.key)];
+    const keys=job.kind!=='mint'?[job.key]:[job.key,curveOf(job.key),metadataOf(job.key)];
     plans.push({job,keys,offset:addresses.length});addresses.push(...keys);
    }
    const result=await this.collector.nativeAccounts(addresses);
@@ -112,6 +112,12 @@ export class NativeIdentityRecovery{
     this.retry.set(job.id,this.now()+60000);
     if(this.retry.size>5000)this.retry.delete(this.retry.keys().next().value);
     const accounts=result.value.slice(offset,offset+keys.length);
+    if(job.kind==='quote'){
+     const mint=decodeMint(accounts[0],job.key);
+     if(mint&&this.market.verifyQuote(job.key,mint.decimals))this.counters.verifiedQuotes=(this.counters.verifiedQuotes||0)+1;
+     else this.counters.rejected++;
+     continue;
+    }
     if(job.kind==='pool'){
      const pool=decodePool(accounts[0],job.key);
      if(pool){this.market.recoverPool(pool,result.context.slot);this.enqueue('mint',pool.mint)}
@@ -121,9 +127,8 @@ export class NativeIdentityRecovery{
     const mint=decodeMint(accounts[0],job.key),curve=decodeCurve(accounts[1]);
     if(!mint||!curve||mint.decimals!==6||BigInt(curve.supplyRaw)<=0n){this.counters.rejected++;continue}
     const metadata=mint.metadata||decodeMetadata(accounts[2],job.key);
-    this.market.recoverIdentity({mint:job.key,curve:keys[1],...curve,mintSupplyRaw:mint.supplyRaw,
-     metadata,slot:result.context.slot});
-    this.counters.recovered++;
+    if(this.market.recoverIdentity({mint:job.key,curve:keys[1],...curve,mintSupplyRaw:mint.supplyRaw,
+     metadata,slot:result.context.slot}))this.counters.recovered++;else this.counters.rejected++;
    }
   }catch{this.counters.errors++}
   finally{this.busy=false}
