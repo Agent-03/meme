@@ -282,12 +282,18 @@ export class TokenIntelligence{
  async fetchMarket(){
   if(!this.dexEnabled||this.enriching)return;
   if(this.now()-this.lastDex<this.dexEveryMs)return;
+  // A watched token receives repeated snapshot updates independent of its
+  // original launch age. Other token identities are refreshed less often.
+  const watched=[...this.tokens.values()].filter(t=>t.watching)
+   .sort((a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0))
+   .filter(t=>this.now()-(t.lastDexQueryAt||0)>=12000)
+   .map(t=>t.mint);
   const freshPending=[...this.pending].filter(m=>this.tokens.has(m));
   const periodic=[...this.tokens.values()]
-   .filter(x=>this.now()-(x.lastDexQueryAt||0)>60000)
-   .sort((a,b)=>(b.lastSeenAt||0)-(a.lastSeenAt||0))
+   .filter(x=>!x.watching&&this.now()-(x.lastDexQueryAt||0)>90000)
+   .sort((a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0))
    .map(x=>x.mint);
-  const mints=[...new Set([...freshPending,...periodic])].slice(0,20);
+  const mints=[...new Set([...watched,...freshPending,...periodic])].slice(0,30);
   if(!mints.length)return;
   this.enriching=true;this.lastDex=this.now();
   for(const mint of mints){
@@ -358,11 +364,11 @@ export class TokenIntelligence{
    sort==='volume'?
    (b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
    (b.lastSeenAt||0)-(a.lastSeenAt||0));
-  return {at:this.now(),source:'VERIFIED_HELIUS_RPC_MINTS',
+  return {at:this.now(),source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
    total:this.tokens.size,shown:Math.min(Math.max(1,limit),selected.length),
    tokens:selected.slice(0,Math.min(150,Math.max(1,limit))),
    counters:{...this.counters},readOnly:true,
-   caveat:'Only sampled successful program transactions with decoded mint balance changes or proven create instructions. DEX Screener market snapshots and image metadata are separately attributed; missing data stays unknown.'};
+   caveat:'PumpDev launch announcements are not independently on-chain verified. Helius confirms a sampled subset; DEX market data is third-party and buy/sell counts are not distinct wallets.'};
  }
  close(){clearTimeout(this.persistTimer);this.persist()}
 }
