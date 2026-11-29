@@ -59,6 +59,17 @@ export function buildProfitabilitySurvival({
  if(!(paper?.positions instanceof Map)||!(paper?.pending instanceof Map))
   throw Error('R9_REQUIRES_UNTRUNCATED_DR5_LEDGER');
  const positions=[...paper.positions.values()],pending=[...paper.pending.values()];
+ const accountList=DIP_ENTRY_MODELS.map(m=>paper.accounts?.[m]||{});
+ const totalBlocked=sum(accountList.map(a=>a.blocked??0));
+ const totalClosed=positions.filter(p=>p.status==='CLOSED').length;
+ const totalUnresolved=positions.filter(p=>p.status==='UNRESOLVED').length;
+ const globalLedgerReconciled=(
+  (paper.attempts===undefined||paper.attempts===positions.length+pending.length+totalBlocked)&&
+  (paper.modeledEntries===undefined||paper.modeledEntries===positions.length)&&
+  (paper.closed===undefined||paper.closed===totalClosed)&&
+  (paper.unresolved===undefined||paper.unresolved===totalUnresolved)&&
+  (paper.blocked===undefined||paper.blocked===totalBlocked)
+ );
  const allModels=[];
  for(const model of DIP_ENTRY_MODELS){
   const records=positions.filter(p=>p.model===model);
@@ -95,7 +106,7 @@ export function buildProfitabilitySurvival({
    method:'INVALID_CLOSED_PNL'};
   const forwardModel=forward?.models?.[model]||null;
   const survivalGates={
-   ledgerReconciled:statusCountsMatch&&validClosed,
+   ledgerReconciled:globalLedgerReconciled&&statusCountsMatch&&validClosed,
    feedCurrentlyHealthy:feedStatus==='HEALTHY',
    journalNoKnownGaps:journalStatus?.healthy===true&&
     journalStatus?.hasKnownGaps===false,
@@ -155,6 +166,7 @@ export function buildProfitabilitySurvival({
   realTradingApproved:false,profitableEdgeEstablished:false,
   dataLabel:'MODELED_OUTCOMES_ONLY_WITH_PESSIMISTIC_WRITEOFF_SCENARIO',
   sourceCounters:{
+   ledgerCountersReconciled:globalLedgerReconciled,
    highCapFirstObserved:discovery?.totalFirstObservedAbove??null,
    highCapCoveredTrades:discovery?.totalCoveredTrades??null,
    entryProposals:entryResearch?.proposals??null,
