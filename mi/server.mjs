@@ -27,14 +27,14 @@ const int=(x,min,max,d)=>Number.isInteger(Number(x))?
 const root=fileURLToPath(new URL('../',import.meta.url));
 const webRoot=fileURLToPath(new URL('./web/',import.meta.url));
 const env=readLocalEnv(join(root,'.env'));
-const port=int(env.PORT,1025,65535,8788);
+const port=env.PORT==='0'?0:int(env.PORT,1025,65535,8788);
 const journalFolder=resolve(root,env.MI_JOURNAL_DIR||'.data/mi1/journal');
 const journal=new MarketJournal({
  directory:journalFolder,
  maxQueue:int(env.MI_JOURNAL_QUEUE_LIMIT,250,100000,25000)
 });
 const collector=new HeliusCollector({
- apiKey:env.HELIUS_API_KEY||'',
+ apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',
  journal,config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??64,
   rpcPerMinute:env.MI_RPC_PER_MINUTE??5,
@@ -110,9 +110,9 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.1 intelligence console: http://127.0.0.1:'+port);
+ console.log('Meme Radar MI.1 intelligence console: http://127.0.0.1:'+server.address().port);
  console.log('Provider: Helius standard program logs; no trading or strategy processes.');
- console.log(env.HELIUS_API_KEY?
+ console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
   'HELIUS_API_KEY missing: console is offline; set it in the local .env.');
  collector.start();
