@@ -12,7 +12,12 @@ test('token-only dashboard keeps existing cards mounted and never replaces full 
  assert.doesNotMatch(app,/grid\.replaceChildren\(fragment\)/);
  assert.match(app,/if\(key===f\.imageKey&&/);
  assert.match(app,/img\.onerror=\(\)=>tryImageFallback\(f\)/);
- assert.match(app,/setInterval\(\(\)=>void refresh\(\),2000\)/);
+ assert.match(app,/const LIVE_REFRESH_MS=100/);
+ assert.match(app,/setInterval\(localTick,LIVE_REFRESH_MS\)/);
+ assert.match(app,/new EventSource\('\/api\/mi\/live'\)/);
+ assert.match(server,/setInterval\(publishLive,100\)/);
+ assert.match(app,/freshness\(m.at\)/);
+ assert.match(app,/freshness\(t.buyerSnapshot\?\.at\)/);
  assert.match(html,/Live <span>tokens\.<\/span>/);
  assert.doesNotMatch(html,/market activity timeline|PROGRAM-WIDE OBSERVATION|Paper P\/L/i);
 });
