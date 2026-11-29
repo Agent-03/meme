@@ -4,7 +4,7 @@ import {mkdtemp,rm,readdir,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
@@ -12,7 +12,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 test('stalled launch-only provider warns and pauses discovery, then resumes on an actual trade',
  {timeout:22000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-feed-health-'));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',DISCOVERY_SLOT_RESERVE:'3',
    JOURNAL_DIR:join(cwd,'.data/journal'),TRADE_FEED_STALE_MS:'1000',
@@ -66,12 +66,22 @@ test('stalled launch-only provider warns and pauses discovery, then resumes on a
   assert.equal(health.feed.status,'HEALTHY');
   assert.equal(health.feed.source,'received_trades');
  }finally{
+  // On Windows SIGTERM can terminate a child before its journal close handler
+  // flushes buffered observations. Verify durability while it is still alive.
+  const directory=join(cwd,'.data/journal');
+  for(let attempt=0;attempt<30;attempt++){
+   const names=await readdir(directory).catch(()=>[]);
+   const lines=(await Promise.all(names.filter(n=>n.endsWith('.ndjson'))
+    .map(n=>readFile(join(directory,n),'utf8').catch(()=>'')))).join('');
+   if(lines.includes('"type":"feed_health_transition"')&&
+      lines.includes('"to":"STALE"')&&lines.includes('"to":"HEALTHY"'))break;
+   await wait(100);
+  }
   if(child.exitCode===null){
    child.kill('SIGTERM');
    await Promise.race([new Promise(resolve=>child.once('exit',resolve)),wait(2500)]);
    if(child.exitCode===null)child.kill('SIGKILL');
   }
-  const directory=join(cwd,'.data/journal');
   const names=await readdir(directory).catch(()=>[]);
   const textData=(await Promise.all(names.filter(n=>n.endsWith('.ndjson'))
    .map(n=>readFile(join(directory,n),'utf8')))).join('');

@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-paused-provider.mjs',import.meta.url));
@@ -28,7 +28,7 @@ const position=(name,status='OPEN')=>({
 });
 const snapshot=async(file)=>JSON.parse(await readFile(file,'utf8'));
 async function start(cwd){
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',
    JOURNAL_DIR:join(cwd,'.data/journal')},
@@ -156,6 +156,26 @@ test('restart preserves all 4 OPEN positions and exit intents, then dismissal re
    method:'POST',headers:{'content-type':'application/json',
     'x-meme-radar-action':'dismiss-entry'},body:JSON.stringify({mint:MINT})
   })).status,404,'Repeat dismissal is not a second transition');
+  // Windows child.kill('SIGTERM') can terminate immediately without executing
+  // the child shutdown handler; wait for actual disk persistence before stop.
+  // This checks the real append-only receipt, not an in-memory API response.
+  const journalDirectory=join(cwd,'.data/journal');
+  let journalDurable=false;
+  for(let attempt=0;attempt<50;attempt++){
+   const files=await readdir(journalDirectory).catch(error=>{
+    if(error.code==='ENOENT')return [];
+    throw error;
+   });
+   const data=(await Promise.all(files.filter(n=>n.endsWith('.ndjson'))
+    .map(n=>readFile(join(journalDirectory,n),'utf8')))).join('');
+   const observed=data.split('\n').filter(Boolean).map(x=>JSON.parse(x));
+   if(['paper_trade','shadow_trade','first_alert_trade','runner_hold_trade']
+    .every(type=>observed.some(e=>e.type===type&&e.action==='UNRESOLVED'))){
+    journalDurable=true;break;
+   }
+   await pause(100);
+  }
+  assert.ok(journalDurable,'Unresolved position events were not durably journaled');
   await stop(process.child);process=null;
 
   // Final restart must not reopen or re-subscribe a dismissed position.

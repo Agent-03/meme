@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const repo=fileURLToPath(new URL('../',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
@@ -12,7 +12,7 @@ const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 test('focused live server: First Alert / Selective / Runner Hold, no retired Early Cap', {timeout:25000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-focused-integration-'));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
    TEST_MOCK_FOCUSED:'1',FOCUS_MODE:'1',FOCUS_ENTRY_MIN_USD:'4000',
