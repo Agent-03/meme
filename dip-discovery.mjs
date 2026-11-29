@@ -97,10 +97,16 @@ export class DipDiscoveryEngine{
   return true;
  }
  markRestart(at){
-  for(const t of this.records.values())if(t.coverageStatus==='CONFIRMED'){
-   t.coverageGaps++;this.totalInterrupted++;t.lastGapAt=at;
-   t.lastGapReason='collector_restart_no_continuity';
-   t.coverageStatus='RESTART';this.resetSegment(t);
+  for(const t of this.records.values()){
+   // Per-token local paperSeq restarts from a newly recovered runtime;
+   // never compare the new process sequence with a previous-run counter.
+   t.lastSequence=null;t.segmentLastSequence=null;
+   if(t.coverageStatus==='CONFIRMED'){
+    t.coverageGaps++;this.totalInterrupted++;t.lastGapAt=at;
+    t.lastGapReason='collector_restart_no_continuity';
+    t.coverageStatus='RESTART';
+   }
+   this.resetSegment(t);
   }
   this.restoredAt=at;
  }
