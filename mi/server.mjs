@@ -104,7 +104,11 @@ function publishLive(){
  // The registry's view clock changes even when market observations don't.
  // Ignore that clock; never pretend unchanged upstream values are new ticks.
  const {at,...stable}=frame.tokens;
- const key=JSON.stringify({tokens:stable,status:frame.status});
+ const key=JSON.stringify({tokens:{...stable,tokens:stable.tokens.map(t=>{
+  if(!t.watchFlow5m)return t;
+  const {at,...flow}=t.watchFlow5m;
+  return {...t,watchFlow5m:flow};
+ })},status:frame.status});
  const now=Date.now();
  if(key!==lastLiveKey){
   lastLiveKey=key;lastLiveHeartbeat=now;
