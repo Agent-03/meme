@@ -89,7 +89,7 @@ function makeCard(t){
  const meta=el('div','compact-data'),
   liq=el('strong','','—'),vol=el('strong','','—'),
   fdv=el('strong','','—');
- for(const [label,node] of [['LIQ',liq],['VOL 5M',vol],['FDV',fdv]]){
+ for(const [label,node] of [['CURVE QUOTE',liq],['VOL 5M',vol],['VOL 1M',fdv]]){
   const item=el('div','compact-item');item.append(el('span','metric-key',label),node);
   meta.append(item);
  }
@@ -147,18 +147,18 @@ function patchCard(card,t){
   t.identification==='VERIFIED_PUMP_CREATE_INSTRUCTION';
  text(f.verified,isVerified?'✓ VERIFIED':'REPORTED');
  f.verified.classList.toggle('new',isVerified);
- text(f.capKey,'MARKET CAP (USD)');
+ text(f.capKey,'FDV EST. (USD)');
  text(f.cap,fmtUsd(m.marketCapUsd));
  text(f.change,pct(m.change5mPct));
  f.change.className='change'+(Number.isFinite(m.change5mPct)?
   m.change5mPct>0?' up':m.change5mPct<0?' down':'':'');
- text(f.liq,fmtUsd(m.liquidityUsd));
+ text(f.liq,fmtUsd(m.realCurveQuoteUsd));
  text(f.vol,fmtUsd(m.volume5mUsd));
- text(f.fdv,fmtUsd(m.fdvUsd));
+ text(f.fdv,fmtUsd(m.volume1mUsd));
  const flow=t.buyerSnapshot||{};
  const buy=Number.isSafeInteger(flow.buyers5m)?flow.buyers5m:null,
   sell=Number.isSafeInteger(flow.sellers5m)?flow.sellers5m:null;
- text(f.flowNote,'DISTINCT BUYERS / SELLERS 5M · GECKOTERMINAL');
+ text(f.flowNote,'OBSERVED WALLETS 5M · PARTIAL COVERAGE');
  text(f.buys,number(buy));text(f.sells,number(sell));
  const n=buy!==null&&sell!==null?buy+sell:0;
  f.buyBar.style.width=n?(buy/n*100)+'%':'0%';
@@ -167,13 +167,12 @@ function patchCard(card,t){
   'PumpSwap':'Pump.fun'));
  card._watching=!!t.watching;
  setWatchButton(f.watch,card._watching);
- f.link.href=m.pair?'https://dexscreener.com/solana/'+m.pair:
-  'https://solscan.io/token/'+t.mint;
- f.link.title='Open token in '+(m.pair?'DEX Screener':'Solscan');
+ f.link.href='https://solscan.io/token/'+t.mint;
+ f.link.title='Open token in Solscan';
  const stale=Number.isFinite(m.at)&&Date.now()-m.at>30000;
  text(f.provider,(isVerified?'ON-CHAIN VERIFIED':'PROVIDER ANNOUNCED')+
-  ' · '+(m.source?(stale?'STALE DEX SNAPSHOT':'DEX PAIR SNAPSHOT'):
-   'MARKET DATA UNAVAILABLE')+' · MARKET '+freshness(m.at)+' · BUYERS '+freshness(t.buyerSnapshot?.at));
+  ' · '+(m.source?(stale?'STALE EVENT':m.priceKind==='AMM_EXECUTION_PRICE'?'AMM TRADE':'CURVE MARK'):
+   'MARKET DATA UNAVAILABLE')+' · TRADE '+freshness(m.at)+' · USD '+freshness(m.oraclePublishedAt));
  imageFor(card,t);
 }
 function matches(t,query){
@@ -204,7 +203,7 @@ function render(){
    const placeholder=el('div','empty');
    placeholder.append(el('div','radar-symbol','◎'),
     el('h2','','No tokens in this view'),
-    el('p','','Waiting for moving tokens with USD market cap, volume, artwork and distinct buyer evidence.'));
+    el('p','','Waiting for native trades, fresh USD oracle data, observed wallets and artwork.'));
    grid.replaceChildren(placeholder);
    cards.clear();
   }return;
@@ -227,13 +226,13 @@ function render(){
 function acceptFrame(t,s){
  latest=t;lastLiveReceipt=Date.now();lastError=false;
  text($('totalTokens'),number(t.activeTotal));
- const announced=s.launchFeed?.state==='SUBSCRIBED';
+ const announced=s.nativeConnected===true||s.connectionState==='ACTIVE';
  $('captureState').className='capture'+(announced?' online':' offline');
- text($('captureState'),announced?'● LAUNCH FEED LIVE':
-  s.launchFeed?.state||'LAUNCH SOURCE OFFLINE');
+ text($('captureState'),announced?'● NATIVE STREAM LIVE':
+  s.connectionState||'NATIVE SOURCE OFFLINE');
  text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' RETAINED · '+
   number(t.pipeline?.withMarket)+' WITH MARKET · '+
-  number(t.pipeline?.withBuyerEvidence)+' WITH BUYERS · '+number(t.imageCoverage?.withImageUrl)+' WITH ART');
+  number(t.pipeline?.withBuyerEvidence)+' WITH OBSERVED BUYERS · '+number(t.imageCoverage?.withImageUrl)+' WITH ART');
  text($('snapshotTime'),s.quota?.dailyBudget?.paused?
   'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
   (liveConnected?'100MS LOCAL STREAM':'LOCAL SNAPSHOT FALLBACK')+' · SOURCE AGES ON CARDS');
