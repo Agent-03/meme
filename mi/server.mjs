@@ -8,7 +8,9 @@ import {MarketJournal,safeDay} from './journal.mjs';
 import {HeliusCollector} from './helius-collector.mjs';
 import {DailyUsageBudget} from './daily-budget.mjs';
 import {TokenIntelligence} from './token-intelligence.mjs';
-import {LaunchFeed} from './launch-feed.mjs';
+import {NativeMarket} from './native-market.mjs';
+import {decodeLogEvents} from './native-decoder.mjs';
+import {SOL_ORACLE} from './native-oracle.mjs';
 
 export function readLocalEnv(path='.env',prior=process.env){
  const result={...prior};
@@ -43,21 +45,25 @@ const usage=new DailyUsageBudget({
  tradeDailyCap:int(env.MI_WATCH_TRADE_DAILY_CAP,0,10000,120)
 });
 const tokenRegistry=new TokenIntelligence({
- journal,stateFile:resolve(root,env.MI_TOKEN_STATE||'.data/mi2/tokens.json'),
- dexEnabled:env.MI_DEX_ENABLED!=='0',
- metadataEnabled:env.MI_METADATA_ENABLED!=='0',
- dexEveryMs:int(env.MI_DEX_REFRESH_MS,500,12000,500),
- buyerEnabled:env.MI_BUYER_ENABLED!=='0',
- activeSettings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
+ journal,stateFile:resolve(root,env.MI_NATIVE_TOKEN_STATE||(env.MI_OFFLINE==='1'?env.MI_TOKEN_STATE:null)||'.data/mi3/tokens.json'),
+ dexEnabled:false,buyerEnabled:false,metadataEnabled:env.MI_METADATA_ENABLED!=='0'
+});
+const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
+const native=new NativeMarket({registry:tokenRegistry,journal,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
+ settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
   minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
   minBuys5m:int(env.MI_ACTIVE_MIN_BUYS,1,100000,3),
-  minBuyers5m:int(env.MI_ACTIVE_MIN_BUYERS,1,100000,3)}
-});
+  minBuyers5m:int(env.MI_ACTIVE_MIN_BUYERS,1,100000,3)}});
 const collector=new HeliusCollector({
- apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',
- journal,budget:usage,
- programStreamEnabled:env.MI_HELIUS_PROGRAM_STREAM==='1',
- onTransaction:(tx,ctx)=>tokenRegistry.receiveTransaction(tx,ctx),
+ apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',journal,budget:usage,
+ programStreamEnabled:true,fullStream,oracleAccount:SOL_ORACLE,
+ onConnection:connected=>native.setConnected(connected),
+ onOracle:account=>native.acceptOracle(account),
+ onProgramLogs:(logs,ctx)=>{
+  const decoded=decodeLogEvents(logs);
+  native.ingest(decoded,ctx);return decoded.events.length>0&&!decoded.truncated;
+ },
+ onFullTransaction:(tx,ctx)=>native.ingestTransaction(tx,ctx),
  config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??512,
   createSampleEvery:env.MI_CREATE_SAMPLE_EVERY??16,
@@ -67,29 +73,15 @@ const collector=new HeliusCollector({
   wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
  }
 });
-const launchFeed=new LaunchFeed({
- journal,enabled:env.MI_OFFLINE!=='1'&&env.MI_LAUNCH_FEED_ENABLED!=='0',
- budget:usage,apiKey:env.PUMPDEV_API_KEY||'',
- tradeEnabled:env.MI_WATCH_TRADE_STREAM_ENABLED==='1',
- maxTradeSubscriptions:int(env.MI_WATCH_TRADE_SLOTS,0,5,3),
- tradeSessionLimit:int(env.MI_WATCH_TRADE_SESSION_CAP,1,10000,120),
- onTrade:trade=>tokenRegistry.receiveWatchedTrade(trade),
- onLaunch:launch=>{
-  tokenRegistry.receiveAnnouncement(launch);
-  // Verify reported launch signatures within the existing Helius RPC budget.
-  collector.requestVerification({signature:launch.signature,
-   program:'pumpfun',at:launch.at});
- }
-});
 const startTime=Date.now();
 let marketTimer=null,liveTimer=null;
 const liveClients=new Set();
 let liveSequence=0,lastLiveKey='',lastLiveHeartbeat=0;
 // One shared local sampler, independent of upstream API request budgets.
 function liveFrame(){
- const tokens=tokenRegistry.view({activeOnly:true,limit:150});
- const status=collector.status(),launch=launchFeed.status();
- return {tokens,status:{launchFeed:{state:launch.state},connectionState:status.connectionState,
+ const tokens=native.view({activeOnly:true,limit:150});
+ const status=collector.status();
+ return {tokens,status:{connectionState:status.connectionState,nativeConnected:native.connected,
   quota:{dailyBudget:{paused:!!status.quota?.dailyBudget?.paused}}}};
 }
 function sendLive(client,frame){
@@ -122,7 +114,7 @@ function publishLive(){
  }
 }
 
-journal.append({type:'mi2_session_started',at:startTime,
+journal.append({type:'mi3_session_started',at:startTime,
  source:'LOCAL_COLLECTOR',coverageComplete:false,
  note:'Previous process stop time may be unknown; no historical gap is backfilled.'});
 const json=(res,code,value)=>{
@@ -169,24 +161,18 @@ const server=createServer(async(req,res)=>{
    try{data=JSON.parse(body)}catch{return json(res,400,{error:'INVALID_JSON'})}
    if(typeof data?.mint!=='string'||typeof data?.watching!=='boolean')
     return json(res,400,{error:'BAD_WATCH_REQUEST'});
-   if(!tokenRegistry.setWatching(data.mint,data.watching))
+   if(!tokenRegistry.tokens.get(data.mint)?.nativeIdentity||!tokenRegistry.setWatching(data.mint,data.watching))
     return json(res,404,{error:'TOKEN_NOT_FOUND'});
-   const watch=launchFeed.setWatching(data.mint,data.watching);
    return json(res,200,{ok:true,mint:data.mint,watching:data.watching,
-    mode:'BATCHED_MARKET_SNAPSHOT_MONITORING',
-    tradeSubscriptionRequested:watch.tradeRequested,
-    tradeStreamEnabled:watch.tradeStreamEnabled,
-    tradeProviderAcknowledged:watch.providerAcknowledged});
+    mode:'LOCAL_NATIVE_WATCH_PREFERENCE',tradeSubscriptionRequested:false,
+    tradeStreamEnabled:false,tradeProviderAcknowledged:false});
   }
   if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_EXCEPT_LOCAL_WATCH_PREFERENCES'});
   if(u.pathname==='/api/mi/status')
-   return json(res,200,{...collector.status(),launchFeed:launchFeed.status(),
-    tokens:tokenRegistry.view({limit:1}).counters,
-    activeTotal:tokenRegistry.view({limit:1}).activeTotal,
+   return json(res,200,{...collector.status(),native:native.view({limit:1}).coverage,
+    tokens:native.view({limit:1}).counters,activeTotal:native.view({limit:1}).activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
-     marketRequestIntervalMs:tokenRegistry.dexEveryMs,buyerRequestIntervalMs:8000,
-     maxParallelMarketBatches:3,marketBatchSize:30,buyerBatchSize:30,
-     note:'Local delivery cadence; upstream observations have separate timestamps.'},
+     note:'Native event-driven observations; local delivery at 100ms.'},
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
   if(u.pathname==='/api/mi/live'){
    if(liveClients.size>=8)return json(res,503,{error:'LIVE_CLIENT_LIMIT'});
@@ -198,7 +184,7 @@ const server=createServer(async(req,res)=>{
    sendLive(res,liveFrame());return;
   }
   if(u.pathname==='/api/mi/tokens'){
-   return json(res,200,tokenRegistry.view({
+   return json(res,200,native.view({
     query:u.searchParams.get('q')||'',
     activeOnly:u.searchParams.get('active')==='1',
     sort:['recent','marketcap','volume'].includes(u.searchParams.get('sort'))?
@@ -242,26 +228,15 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.2E active token console: http://127.0.0.1:'+server.address().port);
- console.log('Launch discovery: '+(env.MI_OFFLINE==='1'||env.MI_LAUNCH_FEED_ENABLED==='0'?'disabled':'PumpDev (connecting)')+'; Helius program stream: '+(env.MI_OFFLINE!=='1'&&env.MI_HELIUS_PROGRAM_STREAM==='1'?'enabled':'disabled')+'; no trading or strategy processes.');
+ console.log('Meme Radar MI.3 native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
-  env.MI_OFFLINE==='1'?'Offline mode enabled.':'HELIUS_API_KEY missing: on-chain verification unavailable; launch discovery is independent.');
+  env.MI_OFFLINE==='1'?'Offline mode enabled.':'HELIUS_API_KEY missing: native feed unavailable.');
  collector.start();
  liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
- // Preserve user-selected watch windows across restarts; source acknowledgments
- // are still required before counting any live token-trade activity.
- for(const token of tokenRegistry.tokens.values()){
-  if(token.watching)launchFeed.setWatching(token.mint,true);
- }
- launchFeed.start();
  if(env.MI_OFFLINE!=='1'){
-  void tokenRegistry.recoverMetadataUris(journalFolder).catch(()=>{});
-  marketTimer=setInterval(()=>{
-   void tokenRegistry.fetchMarket();
-   void tokenRegistry.fetchMetadata();
-   void tokenRegistry.fetchBuyerActivity();
-  },500);
+  marketTimer=setInterval(()=>{void tokenRegistry.fetchMetadata()},500);
   marketTimer.unref?.();
  }
 });
@@ -270,9 +245,9 @@ async function shutdown(){
  if(stopping)return;stopping=true;
  clearInterval(marketTimer);clearInterval(liveTimer);
  for(const client of liveClients)client.end();liveClients.clear();
- launchFeed.stop();
+
  tokenRegistry.close();
- journal.append({type:'mi2_session_stopped',at:Date.now(),
+ journal.append({type:'mi3_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
  await collector.stop();
  server.close(()=>process.exit(0));
