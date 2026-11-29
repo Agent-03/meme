@@ -148,7 +148,8 @@ export class HeliusCollector{
    this.connected=true;this.connectedSince=this.now();
    this.lastConnectAt=this.now();this.lastMessageAt=this.now();
    this.connectionState='SUBSCRIBING';
-   this.reconnectAttempt=0;
+   // Reset backoff ONLY after both program subscriptions are acknowledged.
+   // Invalid credentials or provider subscription denials must not hammer RPC.
    this.subscribeTimer=setTimeout(()=>{
     if(this.connectionState==='SUBSCRIBING'&&this.ws===socket){
      this.lastIssue='PROGRAM_SUBSCRIPTION_ACK_TIMEOUT';
@@ -237,6 +238,7 @@ export class HeliusCollector{
     {visible:false});
    if(this.subscriptions.size===Object.keys(PROGRAMS).length){
     this.connectionState='ACTIVE';
+    this.reconnectAttempt=0;
     clearTimeout(this.subscribeTimer);
     if(this.gapSince!==null){
      this.record({type:'coverage_gap_close',source:'HELIUS',at:received,
