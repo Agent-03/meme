@@ -61,7 +61,7 @@ test('cooldown stops repeated subscriptions; after cooldown policy checks eviden
  const b=monitor.evaluate({...quiet,trades:token.trades},{now:now+1000,feedHealthy:true});
  assert.equal(b.alreadyExcluded,true);
  const c=monitor.evaluate(token,{now:now+10001,feedHealthy:true});
- assert.equal(c.eligible,false);
- assert.equal(c.reason,'NO_RECENT_TRADES');
- assert.equal(monitor.snapshot(now+10001).counts.noTrades,2);
+ assert.equal(c.eligible,true,'fresh trade evidence can qualify again after cooldown');
+ assert.equal(c.reason,'ACTIVITY_PRESENT');
+ assert.equal(monitor.snapshot(now+10001).counts.noTrades,1);
 });
