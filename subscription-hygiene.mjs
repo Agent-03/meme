@@ -9,6 +9,8 @@ export const DEFAULT_SUBSCRIPTION_HYGIENE=Object.freeze({
  cooldownMs:120000,maxAgeMs:300000
 });
 const numeric=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
+const finiteTrade=(x,now)=>Number.isFinite(x?.at)&&x.at<=now&&
+ x.at>=now-30000;
 export function hasLegacyOpenExposure(t){
  return ['paperStatus','shadowStatus','firstAlertStatus','selectiveFirstAlertStatus',
   'selectiveV21Status','runnerHoldStatus','firstRunnerStatus','earlyCapStatus']
@@ -32,6 +34,29 @@ export function subscriptionHygieneDecision(t,{
   risk.riskFlags.length>0)
   return {...drop('CONFIRMED_HIGH_RISK',{evidence:risk.riskFlags.slice(0,5)}),
    until:Number.MAX_SAFE_INTEGER};
+ // Additional source-only collapse evidence for younger (<15K FDV) launches
+ // that may not yet have a DR.2 RPC risk record. These are NOT rug verdicts.
+ // Never bridge coverage gaps or compare stale valuation receipts.
+ const peak=numeric(t.peakCapSol),cap=numeric(t.capSol);
+ const priceTime=numeric(t.capObserved);
+ const continuous=t.coverageGaps===0&&peak!==null&&peak>0&&
+  cap!==null&&cap>0&&priceTime!==null&&now>=priceTime&&
+  now-priceTime<=15000;
+ const recentTrades=(Array.isArray(t.trades)?t.trades:[])
+  .filter(x=>finiteTrade(x,now));
+ if(continuous&&recentTrades.length>=6&&cap/peak<=0.30)
+  return drop('OBSERVED_SEVERE_COLLAPSE',{
+   peakCapSol:peak,currentCapSol:cap,dropPct:(1-cap/peak)*100});
+ const creator=t.creator;
+ const matchedSells=typeof creator==='string'&&
+  /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(creator)?
+  recentTrades.filter(x=>x.side==='sell'&&x.wallet===creator&&
+   numeric(x.sol)!==null):[];
+ if(continuous&&cap/peak<=0.55&&matchedSells.length>=2&&
+  matchedSells.reduce((n,x)=>n+x.sol,0)>=1)
+  return drop('OBSERVED_CREATOR_SELL_COLLAPSE',{
+   observedCreatorSellSol:matchedSells.reduce((n,x)=>n+x.sol,0),
+   peakCapSol:peak,currentCapSol:cap});
  const first=numeric(t.startedTrackingAt)??numeric(t.firstConfirmedAt);
  const latest=numeric(t.totals?.lastObservedAt);
  const age=first===null?null:Math.max(0,now-first);
@@ -62,7 +87,8 @@ export class SubscriptionHygiene {
    this.rules.lowVolumeWindowMs<=0||this.rules.cooldownMs<1000)
    throw Error('Invalid subscription hygiene settings');
   this.excluded=new Map();
-  this.counts={highRisk:0,noTrades:0,lowVolume:0,thinTrades:0,maxAge:0,
+  this.counts={highRisk:0,severeCollapse:0,creatorDump:0,
+   noTrades:0,lowVolume:0,thinTrades:0,maxAge:0,
    unsubscribeRequests:0,unsubscribeAcknowledged:0};
  }
  evaluate(t,options={}){
@@ -78,7 +104,10 @@ export class SubscriptionHygiene {
     reason:result.reason,until:result.until,evidence:result.evidence||null
    });
    if(!old||old.until<=now){
-    const key={CONFIRMED_HIGH_RISK:'highRisk',NO_RECENT_TRADES:'noTrades',
+    const key={CONFIRMED_HIGH_RISK:'highRisk',
+     OBSERVED_SEVERE_COLLAPSE:'severeCollapse',
+     OBSERVED_CREATOR_SELL_COLLAPSE:'creatorDump',
+     NO_RECENT_TRADES:'noTrades',
      LOW_BUY_VOLUME:'lowVolume',THIN_TRADE_ACTIVITY:'thinTrades',
      MAX_MONITOR_AGE:'maxAge'}[result.reason];
     if(key)this.counts[key]++;
