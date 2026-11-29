@@ -3,6 +3,7 @@
 import {mkdir,appendFile,readdir} from 'node:fs/promises';
 import {join} from 'node:path';
 import {randomUUID} from 'node:crypto';
+import {classifyQuoteContext} from './quote-context.mjs';
 
 const VALID_MINT=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
 const finite=x=>typeof x==='number'&&Number.isFinite(x)?x:null;
@@ -29,6 +30,7 @@ export function marketContext(e){
   quoteTokenDecimals:finite(e?.quoteTokenDecimals),
   quoteContextResolved:e?.quoteContextResolved===false?false:
    e?.quoteContextResolved===true?true:null,
+  quoteContextDeclaration:classifyQuoteContext(e).declaration,
   quoteLookupDisabled:e?.quoteLookupDisabled===true,
   isCanonicalPool:e?.isCanonicalPool===true,
   vTokensInBondingCurve:finite(e?.vTokensInBondingCurve),
@@ -54,12 +56,17 @@ export function launchRecord(e,at=Date.now(),solUsd=null){
  };
 }
 export function tradeRecord(e,normalized,mint,at,solUsd){
+ const quote=classifyQuoteContext(e,normalized);
  return {
   type:'trade',at,mint,side:normalized.side,wallet:bounded(normalized.wallet,80),
   signature:bounded(normalized.signature,128),
   sol:finite(normalized.sol),tokenAmount:finite(normalized.tokenAmount),
   capSol:finite(normalized.capSol),solUsd:finite(solUsd),
   quoteMint:bounded(e.quoteMint,80),quoteAmount:finite(e.quoteAmount),
+  quoteContextResolved:quote.quoteContextResolved,
+  quoteContextStatus:quote.status,
+  quoteContextProvenance:quote.provenance,
+  quoteContextDeclaration:quote.declaration,
   source:bounded(e.source,40),pool:bounded(e.pool||e.canonicalPool,80),
   marketContext:marketContext(e),...extractChainOrder(e)
  };
