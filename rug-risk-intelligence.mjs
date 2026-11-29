@@ -164,6 +164,15 @@ export class RugRiskEngine{
   p.nextScanAt=at+this.rules.rpcErrorRetryMs;
   this.scansFailed++;return true;
  }
+ markRestart(now=Date.now()){
+  for(const p of this.records.values()){
+   // Provider coverage and order-flow continuity never survive a restart.
+   // Keep read-only historical evidence but stop treating past trades or
+   // pool reserves as recent, independent observations after reconnect.
+   p.flow=[];p.lastFlowAt=null;p.lastPool=null;p.lastPoolAt=null;
+  }
+  this.restoredAt=now;
+ }
  markScanStarted(mint,at){
   const p=this.ensure(mint,at);
   if(!p)return false;
@@ -301,7 +310,8 @@ export class RugRiskEngine{
    counts:{scansStarted:this.scansStarted,scansCompleted:this.scansCompleted,
     scansFailed:this.scansFailed,coveredTrades:this.coveredTrades,
     unverifiedTrades:this.unverifiedTrades},
-   records:[...this.records.values()]};
+   scanTimes:this.scanTimes.filter(x=>finite(x)&&savedAt>=x&&
+    savedAt-x<3600000),records:[...this.records.values()]};
  }
  static restore(saved,rules={}){
   if(saved?.version!==RUG_RISK_VERSION||!finite(saved.savedAt)||
@@ -321,6 +331,9 @@ export class RugRiskEngine{
   for(const k of Object.keys(saved.counts||{}))
    if(k in engine&&Number.isSafeInteger(saved.counts[k])&&
     saved.counts[k]>=0)engine[k]=saved.counts[k];
+  engine.scanTimes=Array.isArray(saved.scanTimes)?
+   saved.scanTimes.filter(x=>finite(x)&&saved.savedAt>=x&&
+    saved.savedAt-x<3600000).slice(-engine.rules.maxScansPerHour):[];
   engine.startedAt=finite(saved.startedAt)?saved.startedAt:saved.savedAt;
   engine.restoredAt=saved.savedAt;
   engine.prune(saved.savedAt);
