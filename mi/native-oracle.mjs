@@ -5,10 +5,21 @@ export const PYTH_RECEIVER='rec5EKMGg6MxZYaMdyBfgwp4d5rB9T1VQH5pJv5LtFJ';
 export const SOL_FEED='ef0d8b6fda2ceba41da15d4095d1da392a0d2f8ed0c6c7bc0f4cfac8c280b56d';
 export const USDC_ORACLE='Dpw1EAVrSB1ibxiDQyTAW6Zip3J4Btk2x4SgApQCeFbX';
 export const USDC_FEED='eaa020c61cc479712813461ce153894a96a6c00b21ed0cfc2798d1f9a9e9c94a';
-export const QUOTE_ORACLES=Object.freeze({
+export const QUOTE_ORACLES={
  SOL:{account:SOL_ORACLE,feed:SOL_FEED,decimals:9},
  USDC:{account:USDC_ORACLE,feed:USDC_FEED,decimals:6}
-});
+};
+// Explicit, operator-approved exact mint/oracle mappings only. Never infer a
+// stablecoin from a ticker or price a custom quote from an unverified pool.
+export function configureQuoteOracles(raw='[]'){
+ const entries=JSON.parse(raw);if(!Array.isArray(entries)||entries.length>12)throw Error('INVALID_NATIVE_QUOTE_CONFIG');
+ const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
+ for(const e of entries){
+  if(!key(e.mint)||!key(e.account)||!/^([0-9a-f]{64})$/i.test(e.feed)||!Number.isInteger(e.decimals)||e.decimals<0||e.decimals>12||Object.hasOwn(QUOTE_ORACLES,e.mint))throw Error('INVALID_NATIVE_QUOTE_CONFIG');
+  QUOTE_ORACLES[e.mint]={account:e.account,feed:e.feed.toLowerCase(),decimals:e.decimals,requiresMintVerification:true};
+ }
+ return Object.fromEntries(Object.entries(QUOTE_ORACLES).map(([symbol,o])=>[symbol,o.account]));
+}
 const disc=createHash('sha256').update('account:PriceUpdateV2').digest().subarray(0,8);
 export const ORACLE_MAX_AGE=120000;
 export function decodeQuoteUsd(account,now=Date.now(),symbol='SOL'){
