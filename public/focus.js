@@ -475,7 +475,7 @@ function renderSubscriptionHygiene(data){
  const report=data.subscriptionHygiene||{};
  const counts=report.counts||{};
  set('hygieneExcluded',fmt(report.currentlyExcluded),true);
- set('hygieneRisk',fmt(counts.highRisk),true);
+ set('hygieneRisk',fmt((counts.highRisk||0)+(counts.severeCollapse||0)+(counts.creatorDump||0)),true);
  set('hygieneNoTrades',fmt(counts.noTrades),true);
  set('hygieneWeak',fmt((counts.lowVolume||0)+(counts.thinTrades||0)),true);
  set('hygieneStatus',report.enabled?
@@ -483,6 +483,8 @@ function renderSubscriptionHygiene(data){
   fmt(counts.unsubscribeAcknowledged)+' ACKS':'DISABLED');
  const translations={
   CONFIRMED_HIGH_RISK:'VERIFIED RISK FLAG',
+  OBSERVED_SEVERE_COLLAPSE:'SEVERE FDV DROP',
+  OBSERVED_CREATOR_SELL_COLLAPSE:'CREATOR-SELL DROP',
   NO_RECENT_TRADES:'NO RECENT TRADES',
   LOW_BUY_VOLUME:'WEAK BUY VOLUME',
   THIN_TRADE_ACTIVITY:'THIN TRADE COUNT',
@@ -510,7 +512,8 @@ function renderSubscriptionHygiene(data){
   const reason=translations[x.reason]||upper(x.reason);
   const badge=row.querySelector('.ops-badge');
   badge.textContent=reason;
-  badge.className='ops-badge '+(x.reason==='CONFIRMED_HIGH_RISK'?
+  badge.className='ops-badge '+(['CONFIRMED_HIGH_RISK',
+   'OBSERVED_SEVERE_COLLAPSE','OBSERVED_CREATOR_SELL_COLLAPSE'].includes(x.reason)?
    'negative':'warning');
   row.querySelector('.ops-timer').textContent=
    x.reason==='CONFIRMED_HIGH_RISK'?'SESSION BLOCK':
