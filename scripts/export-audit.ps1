@@ -37,11 +37,14 @@ function Test-SafeTextFile([string]$path) {
  return $true
 }
 function Add-AllowedFile([string]$source,[string]$target,[string]$category) {
- if (-not (Test-SafeTextFile $source)) {
+ if ($source -ne $target) { Copy-Item -LiteralPath $source -Destination $target -Force }
+ # Scan the actual copied bytes, not a journal that may have changed while
+ # the server was appending to it. Reject the copied file on a possible secret.
+ if (-not (Test-SafeTextFile $target)) {
+  Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue
   $warnings.Add("SKIPPED possible credential field in $category/$([IO.Path]::GetFileName($source))")
   return $false
  }
- if ($source -ne $target) { Copy-Item -LiteralPath $source -Destination $target -Force }
  $file=Get-Item -LiteralPath $target
  $hash=(Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
  $relative=$target.Substring($stage.Length+1).Replace('\','/')
@@ -128,7 +131,7 @@ foreach($filename in $allowlisted) {
 if(-not $WithoutJournals) {
  if(-not $JournalDirectory){$JournalDirectory=Join-Path $data 'journal'}
  if(Test-Path -LiteralPath $JournalDirectory -PathType Container) {
-  foreach($source in Get-ChildItem -LiteralPath $JournalDirectory -File -Filter '*.ndjson' | Sort-Object Name) {
+  foreach($source in (Get-ChildItem -LiteralPath $JournalDirectory -File -Filter '*.ndjson' | Sort-Object Name)) {
    [void](Add-AllowedFile $source.FullName (Join-Path $journals $source.Name) 'journals')
   }
  }else{
