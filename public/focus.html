@@ -39,7 +39,12 @@
     <div><h2 id="pipelineTitle">Live pipeline</h2>
      <p>Launches → Subscriptions → DIP entries · provider observations, no trading</p>
     </div>
-    <span class="pipeline-now" id="pipelineTotal">0 total launches</span>
+    <div class="pipeline-tools">
+     <label class="sr-only" for="pipelineSearch">Search live tokens</label>
+     <input id="pipelineSearch" type="search" placeholder="Search token / mint"
+      autocomplete="off" aria-label="Search tokens in all three pipeline lanes">
+     <span class="pipeline-now" id="pipelineTotal">0 total launches</span>
+    </div>
    </div>
    <div class="pipeline-grid">
     <section class="pipeline-lane" aria-label="Live new launches">
@@ -67,6 +72,7 @@
      </div>
     </section>
    </div>
+   <div id="pipelineDetail" class="pipeline-detail" hidden></div>
   </section>
   <div class="columns">
    <section class="panel market" aria-labelledby="marketTitle">
