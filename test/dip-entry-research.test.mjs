@@ -102,6 +102,11 @@ test('missing/future risk cannot be backfilled as historical safety',()=>{
  assert.ok(absent.unknowns.includes('NO_CAUSAL_RISK_EVIDENCE'));
  const future=screenRiskAsOf(risk(T+1,'NO_CRITICAL_FLAGS_OBSERVED'),T);
  assert.equal(future.classification,'UNVERIFIED');
+ const malformedHigh=screenRiskAsOf({
+  ...risk(T,'HIGH_RISK'),riskFlags:[]
+ },T);
+ assert.equal(malformedHigh.classification,'CRITICAL_FLAGS_OBSERVED',
+  'High-risk source status must never be represented as clear due to missing flag array');
  const good=screenRiskAsOf(risk(T,'NO_CRITICAL_FLAGS_OBSERVED'),T);
  assert.equal(good.classification,'INCOMPLETE_RISK_CONTEXT');
  assert.equal(good.noCurrentCriticalFlagsEstablished,true);
