@@ -195,6 +195,7 @@ server.listen(port,'127.0.0.1',()=>{
  }
  launchFeed.start();
  if(env.MI_OFFLINE!=='1'){
+  void tokenRegistry.recoverMetadataUris(journalFolder).catch(()=>{});
   marketTimer=setInterval(()=>{
    void tokenRegistry.fetchMarket();
    void tokenRegistry.fetchMetadata();
