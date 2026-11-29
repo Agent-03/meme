@@ -155,8 +155,8 @@ export function parseDexPair(raw,mint,at=Date.now()){
 }
 export class TokenIntelligence{
  constructor({journal,fetchFn=fetch,now=()=>Date.now(),
-  stateFile='.data/mi2/tokens.json',dexEnabled=true,dexEveryMs=18000,
-  maxTokens=600,metadataEnabled=true}={}){
+  stateFile='.data/mi2/tokens.json',dexEnabled=true,dexEveryMs=12000,
+  maxTokens=1500,metadataEnabled=true}={}){
   if(!journal?.append)throw Error('journal required');
   this.journal=journal;this.fetchFn=fetchFn;this.now=now;
   this.stateFile=stateFile;this.dexEnabled=dexEnabled;
@@ -165,7 +165,7 @@ export class TokenIntelligence{
   this.tokens=new Map();this.pending=new Set();this.enriching=false;
   this.lastDex=0;this.lastPersist=0;this.persistTimer=null;
   this.counters={decodedTransactions:0,uniqueTokens:0,updates:0,
-   dexRequests:0,dexFailures:0,dexMissing:0,metadataRequests:0,
+   dexRequests:0,dexFailures:0,dexMissing:0,launchAnnouncements:0,metadataRequests:0,
    metadataFailures:0,metadataResolved:0,unknownMarketCap:0};
   this.restore();
  }
@@ -189,6 +189,52 @@ export class TokenIntelligence{
    renameSync(tmp,this.stateFile);this.lastPersist=this.now();
   }catch{this.counters.persistErrors=(this.counters.persistErrors||0)+1}
  }
+ // Provider-announced launches are observable tokens, but not yet
+ // independently verified against a successful Solana transaction.
+ receiveAnnouncement(launch){
+  if(!validMint(launch?.mint)||typeof launch.signature!=='string')return false;
+  const existing=this.tokens.get(launch.mint);
+  if(existing){
+   if(!existing.name&&launch.name)existing.name=launch.name;
+   if(!existing.symbol&&launch.symbol)existing.symbol=launch.symbol;
+   if(!existing.metadataUri)existing.metadataUri=safeHttps(launch.uri,{metadata:true});
+   return false;
+  }
+  const token={mint:launch.mint,seenAt:launch.at,lastSeenAt:launch.at,
+   firstSignature:launch.signature,lastSignature:launch.signature,
+   firstBlockTime:null,name:launch.name||null,symbol:launch.symbol||null,
+   imageUrl:null,metadataSource:'PUMPDEV_REPORTED',
+   market:null,marketUpdatedAt:null,programs:['pumpfun'],
+   observedRpcTransactions:0,launchObserved:false,launchAnnounced:true,
+   verifiedOnchain:false,creationMethod:null,
+   metadataUri:safeHttps(launch.uri,{metadata:true}),
+   identification:'PUMPDEV_NEW_TOKEN_UNVERIFIED',watching:false};
+  this.tokens.set(token.mint,token);this.pending.add(token.mint);
+  this.counters.launchAnnouncements++;this.counters.uniqueTokens++;
+  this.enforceSize();this.persistSoon();return true;
+ }
+ setWatching(mint,watching){
+  if(!validMint(mint)||typeof watching!=='boolean')return false;
+  const token=this.tokens.get(mint);if(!token)return false;
+  if(!!token.watching===watching)return true;
+  token.watching=watching;token.lastDexQueryAt=0;this.pending.add(mint);
+  this.journal.append({type:'mi2b_watch_changed',at:this.now(),
+   source:'LOCAL_PREFERENCE',mint,watching,
+   note:'Batched market snapshot monitoring, NOT metered token trades.'});
+  this.persist();return true;
+ }
+ enforceSize(){
+  if(this.tokens.size<=this.maxTokens)return;
+  const evict=[...this.tokens.values()].filter(t=>!t.watching)
+   .sort((a,b)=>(a.lastSeenAt||0)-(b.lastSeenAt||0))[0];
+  if(evict){this.tokens.delete(evict.mint);this.pending.delete(evict.mint)}
+ }
+ persistSoon(){
+  if(this.persistTimer)return;
+  this.persistTimer=setTimeout(()=>{this.persistTimer=null;this.persist()},3000);
+  this.persistTimer.unref?.();
+ }
+
  receiveTransaction(transaction,context){
   const decoded=extractTokenIdentities(transaction,context);
   if(!decoded.length)return [];
@@ -204,6 +250,7 @@ export class TokenIntelligence{
     programs:[],observedRpcTransactions:0,
     launchObserved:false,creationMethod:null,metadataUri:null
    };
+   record.verifiedOnchain=true;
    record.lastSeenAt=evidence.at;
    record.lastSignature=evidence.signature;
    record.observedRpcTransactions++;
@@ -227,17 +274,9 @@ export class TokenIntelligence{
     name:evidence.name,symbol:evidence.symbol,
     directionalTradeVerified:false});
    if(!existing)this.counters.uniqueTokens++;
-   if(this.tokens.size>this.maxTokens){
-    const oldest=[...this.tokens.values()].sort((a,b)=>a.lastSeenAt-b.lastSeenAt)[0];
-    if(oldest){this.tokens.delete(oldest.mint);this.pending.delete(oldest.mint)}
-   }
+   this.enforceSize();
   }
-  if(!this.persistTimer){
-   this.persistTimer=setTimeout(()=>{
-    this.persistTimer=null;this.persist();
-   },3000);
-   this.persistTimer.unref?.();
-  }
+  this.persistSoon();
   return decoded;
  }
  async fetchMarket(){
