@@ -235,6 +235,30 @@ test('quiet source is marked stale, never a live reclaim or safe active pattern'
  assert.equal(stale.stage,'RECLAIM_FLOW_OBSERVED');
  assert.equal(e.summary({now:T+14*240+45000}).paperEntriesEnabled,false);
 });
+test('research record cap evicts an older active episode with explicit outcome, never bypasses memory limit',()=>{
+ const engine=make({maxRecords:30});
+ const alphabet='ABCDEFGHJKLMNPQRSTUVWXYZ';
+ for(let i=0;i<21;i++){
+  const mint=alphabet[i].repeat(40)+'pump';
+  const prices=[10000,12500,15000,20000,17000];
+  for(let j=0;j<prices.length;j++)engine.observe({
+   mint,at:T+i*10000+j*240,fdvUsd:prices[j],
+   sourceSegment:1,sequence:j+1,
+   sourceAccepted:true,coverageStatus:'CONFIRMED',feedHealthy:true,
+   side:j>=4?'sell':'buy',sol:.5,wallet:'WalletA'
+  });
+ }
+ assert.equal(engine.records.size,21);
+ engine.rules.maxRecords=20;
+ const evicted=engine.prune(T+250000);
+ assert.equal(engine.records.size,20);
+ assert.ok(evicted.some(x=>x.type==='dip_episode_closed'&&
+  x.outcome==='RESEARCH_CAPACITY_EVICTED'));
+ assert.ok(evicted.some(x=>x.type==='dip_price_segment_interrupted'&&
+  x.reason==='RESEARCH_CAPACITY_EVICTED'));
+ assert.equal(engine.totalEvictedRecords,1);
+ assert.equal(engine.summary({now:T+250000}).counts.evictedRecords,1);
+});
 test('malformed receipts and configuration fail closed',()=>{
  assert.throws(()=>make({collapsePct:20}));
  assert.throws(()=>make({reclaimMinBuyers:0}));
