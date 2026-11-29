@@ -71,7 +71,7 @@ class MockProviderSocket{
       process.env.TEST_MOCK_DIP_PULLBACK==='1')&&
      i>=7&&i<=10?'sell':
       process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',
-      traderPublicKey:wallets[i],
+      traderPublicKey:wallets[i%wallets.length],
       solAmount:1.15,tokenAmount:1000000-i*1000,
       marketCapSol:cap,signature:'TestSignature'+i,
       quoteMint:'So11111111111111111111111111111111111111112',
