@@ -254,7 +254,15 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  const researchSelected=researchCandidates.slice(0,
   Math.min(highCapQuota,researchRoom));
  for(const t of researchSelected)chosen.add(t.mint);
- const remaining=candidates.filter(t=>!chosen.has(t.mint));
+ // Once the DR.1 budget is exhausted, a research-only candidate must not
+ // sneak back through the regular optional lane solely because its stage
+ // was REJECTED/EXPIRED or otherwise ineligible before DR.1.
+ const highCapExclusive=t=>t.dipResearchEligible===true&&
+  (['REJECTED','EXPIRED'].includes(t.stage)||
+   (t.stage==='QUEUED'&&numeric(t.capSol)!==null&&
+    numeric(solUsd)!==null&&t.capSol*solUsd>rules.screenMaxUsd));
+ const remaining=candidates.filter(t=>!chosen.has(t.mint)&&
+  !(rules.highCapResearchEnabled&&highCapExclusive(t)));
  const rank=t=>{
   const priority=subscriptionPriority(t,solUsd,rules,now);
   if(!Number.isFinite(t.entryPinnedAt))return priority;
