@@ -54,9 +54,17 @@ test('R9 read-only API and dashboard state never claim live profit or enable ord
   const state=await(await fetch(url+'/api/state')).json();
   assert.equal(state.profitabilitySurvival.realTradingApproved,false);
   assert.equal(state.profitabilitySurvival.models.length,3);
-  const html=await(await fetch(url+'/')).text();
-  assert.ok(html.includes('id="dipSurvivalRows"'));
-  assert.ok(html.includes('/api/profitability-survival?format=csv'));
+  const page=await(await fetch(url+'/')).text();
+  assert.ok(page.includes('id="modelRows"'),
+   'Focused dashboard must display DIP model research');
+  assert.ok(page.includes('id="pipelineLaunches"'),
+   'Focused dashboard must preserve the live launch pipeline');
+  assert.ok(page.includes('/api/profitability-survival?format=csv'),
+   'Survival audit export must still be available');
+  const focused=await(await fetch(url+'/api/focus')).json();
+  assert.equal(focused.view,'DIP_RECLAIM_ONLY');
+  assert.equal(focused.evidence.realProfitVerified,false);
+  assert.equal(focused.realOrdersEnabled,false);
  }finally{
   if(child.exitCode===null){
    child.kill('SIGTERM');
