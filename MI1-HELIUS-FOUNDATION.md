@@ -64,7 +64,17 @@ journal write bandwidth. A missing receipt is unknown, never a zero-volume event
 * GET /api/mi/archives — available UTC journal dates and file size
 * GET /api/mi/export?day=YYYY-MM-DD — download the selected NDJSON day
 
-The browser offers the same UTC-day export directly. Archive files remain
+The browser offers the same UTC-day export directly. For sharing ALL
+retained MI.1 observation days and the local status snapshot as one ZIP,
+keep the MI.1 server running on 8788 and execute:
+
+    npm.cmd run audit:export
+
+The ZIP appears in audit-exports/meme-mi1-helius-audit-*.zip, with SHA256 file
+checksums, provenance, and explicitly non-atomic snapshot warnings. This
+new script does not include .env, old paper accounts or old strategy exports.
+
+Archive files remain
 append-only between restarts. Stop capture when you need a stable final
 snapshot; copying while writing is a non-atomic snapshot.
 
