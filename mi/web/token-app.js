@@ -121,10 +121,11 @@ function makeCard(t){
   finally{watch.disabled=false}
  });
  footer.append(seen,watch,link);
+ const flowNote=el('p','flow-note compact-flow-note','5M PAIR BUY/SELL TRANSACTIONS');
  const provider=el('p','source-note','MARKET DATA UNKNOWN');
- card.append(header,primary,meta,activity,footer,provider);
+ card.append(header,primary,meta,activity,flowNote,footer,provider);
  card._refs={...f,symbol,name,mint,verified,capKey,cap,change,liq,vol,fdv,
-  buys,sells,buyBar,sellBar,seen,watch,link,provider};
+  buys,sells,buyBar,sellBar,flowNote,seen,watch,link,provider};
  return card;
 }
 function setWatchButton(button,yes){
@@ -154,8 +155,13 @@ function patchCard(card,t){
  text(f.liq,fmtUsd(m.liquidityUsd));
  text(f.vol,fmtUsd(m.volume5mUsd));
  text(f.fdv,fmtUsd(m.fdvUsd));
- const buy=Number.isSafeInteger(m.buys5m)?m.buys5m:null,
-  sell=Number.isSafeInteger(m.sells5m)?m.sells5m:null;
+ const watchFlow=t.watchFlow5m;
+ const flow=watchFlow?.source==='PUMPDEV_WATCHED_TOKEN_FEED'?watchFlow:m;
+ const buy=Number.isSafeInteger(flow.buys5m)?flow.buys5m:null,
+  sell=Number.isSafeInteger(flow.sells5m)?flow.sells5m:null;
+ text(f.flowNote,watchFlow?
+  'OBSERVED WATCH TRADES 5M · PARTIAL COVERAGE':
+  'DEX PAIR BUY/SELL TRANSACTIONS 5M');
  text(f.buys,number(buy));text(f.sells,number(sell));
  const n=buy!==null&&sell!==null?buy+sell:0;
  f.buyBar.style.width=n?(buy/n*100)+'%':'0%';
