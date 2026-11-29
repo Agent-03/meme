@@ -877,6 +877,7 @@ function render(){
  window.MemeSentimentStudy?.render(state.sentimentResearch);
  window.MemeDipDiscovery?.render(state.dipDiscovery);
  window.MemeRugRisk?.render(state.rugRisk);
+ window.MemeDipStructure?.render(state.dipStructure);
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
