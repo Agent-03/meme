@@ -479,7 +479,8 @@ function renderSubscriptionHygiene(data){
  set('hygieneNoTrades',fmt(counts.noTrades),true);
  set('hygieneWeak',fmt((counts.lowVolume||0)+(counts.thinTrades||0)),true);
  set('hygieneStatus',report.enabled?
-  fmt(counts.actuallyUnsubscribed)+' LIVE UNSUBSCRIBES':'DISABLED');
+  fmt(counts.unsubscribeRequests)+' REQUESTS · '+
+  fmt(counts.unsubscribeAcknowledged)+' ACKS':'DISABLED');
  const translations={
   CONFIRMED_HIGH_RISK:'VERIFIED RISK FLAG',
   NO_RECENT_TRADES:'NO RECENT TRADES',
