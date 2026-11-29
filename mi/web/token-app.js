@@ -24,8 +24,8 @@ function imageAlternates(uri){
  try{
   const u=new URL(uri),result=[u.href];
   if(['/ipfs/','/ipfs'].some(path=>u.pathname.startsWith(path))&&
-   ['ipfs.io','gateway.pinata.cloud','nftstorage.link'].includes(u.hostname)){
-   const hosts=['ipfs.io','gateway.pinata.cloud','nftstorage.link'];
+   ['ipfs.io','gateway.pinata.cloud','pump.mypinata.cloud','nftstorage.link','cf-ipfs.com','ipfs.filebase.io','dweb.link','w3s.link'].includes(u.hostname)){
+   const hosts=['ipfs.io','gateway.pinata.cloud','dweb.link','nftstorage.link'];
    for(const h of hosts){
     if(h!==u.hostname){
      const copy=new URL(u.href);copy.hostname=h;result.push(copy.href)
@@ -43,8 +43,8 @@ function imageFor(box,token){
   ...imageAlternates(first),...imageAlternates(alternative)
  ])];
  const key=sources.join('|');
- if(key===f.imageKey)return;
- f.imageKey=key;f.candidates=sources;f.imageIndex=0;
+ if(key===f.imageKey&&(!f.imageRetryAt||Date.now()<f.imageRetryAt))return;
+ f.imageKey=key;f.candidates=sources;f.imageIndex=0;f.imageRetryAt=0;
  f.img.hidden=true;f.fallback.hidden=false;f.img.removeAttribute('src');
  if(!sources.length)return;
  f.img.alt=(token.name||token.symbol||'Token')+' image';
@@ -57,17 +57,18 @@ function tryImageFallback(f){
   f.img.src=f.candidates[f.imageIndex];
  }else{
   f.img.hidden=true;f.fallback.hidden=false;
+  f.imageRetryAt=Date.now()+120000;
  }
 }
 function makeCard(t){
  const card=el('article','token-card');card.dataset.mint=t.mint;
  const header=el('div','token-head'),avatar=el('div','avatar'),
   fallback=el('span','avatar-letter','◈'),img=el('img','token-image');
- img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+ img.loading='eager';img.decoding='async';img.referrerPolicy='no-referrer';
  img.hidden=true;
  const f={fallback,img,candidates:[],imageIndex:0,imageKey:null};
  img.onload=()=>{
-  if(img.naturalWidth>0){img.hidden=false;fallback.hidden=true}
+  if(img.naturalWidth>0){f.imageRetryAt=0;img.hidden=false;fallback.hidden=true}
   else tryImageFallback(f);
  };
  img.onerror=()=>tryImageFallback(f);
@@ -124,8 +125,8 @@ function makeCard(t){
  const flowNote=el('p','flow-note compact-flow-note','5M PAIR BUY/SELL TRANSACTIONS');
  const provider=el('p','source-note','MARKET DATA UNKNOWN');
  card.append(header,primary,meta,activity,flowNote,footer,provider);
- card._refs={...f,symbol,name,mint,verified,capKey,cap,change,liq,vol,fdv,
-  buys,sells,buyBar,sellBar,flowNote,seen,watch,link,provider};
+ card._refs=Object.assign(f,{symbol,name,mint,verified,capKey,cap,change,liq,vol,fdv,
+  buys,sells,buyBar,sellBar,flowNote,seen,watch,link,provider});
  return card;
 }
 function setWatchButton(button,yes){
