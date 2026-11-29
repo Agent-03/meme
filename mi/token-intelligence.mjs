@@ -1,0 +1,329 @@
+// MI.2 — token identity and attributed market snapshots.
+// Only successful, targeted Pump.fun/PumpSwap transactions with a decoded
+// mint enter the visible registry. Provider aggregates never become on-chain
+// wallet identities, executable quotes, or claimed trade profit.
+import {createHash} from 'node:crypto';
+import {readFileSync,mkdirSync,writeFileSync,renameSync} from 'node:fs';
+import {dirname} from 'node:path';
+import {PROGRAMS} from './helius-collector.mjs';
+const SOL='So11111111111111111111111111111111111111112';
+const USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const USDT='Es9vMFrzaCERk1F1CbRmKefU8bcg3RoVLDN5gHGW6';
+const EXCLUDED=new Set([SOL,USDC,USDT]);
+const MINT=/^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+const finite=x=>typeof x==='number'&&Number.isFinite(x);
+const nonneg=x=>finite(x)&&x>=0?x:null;
+const tiny=x=>typeof x==='string'?x.slice(0,150):'';
+export const validMint=x=>typeof x==='string'&&MINT.test(x);
+const b58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+export function decodeBase58(value){
+ if(typeof value!=='string'||value.length>5000||!value)return null;
+ let bytes=[0];
+ for(const char of value){
+  const n=b58.indexOf(char);if(n<0)return null;
+  let carry=n;
+  for(let i=0;i<bytes.length;i++){
+   const num=bytes[i]*58+carry;bytes[i]=num&255;carry=num>>8;
+  }
+  while(carry){bytes.push(carry&255);carry>>=8}
+ }
+ for(const c of value){if(c==='1')bytes.push(0);else break}
+ return Buffer.from(bytes.reverse());
+}
+function disco(name){return createHash('sha256').update('global:'+name).digest().subarray(0,8)}
+function borshString(buf,offset,limit){
+ if(offset+4>buf.length)return null;
+ const n=buf.readUInt32LE(offset);offset+=4;
+ if(n>limit||offset+n>buf.length)return null;
+ return {value:buf.subarray(offset,offset+n).toString('utf8').replace(/\0/g,'').trim(),
+  offset:offset+n};
+}
+export function decodePumpCreate(transaction){
+ if(transaction?.meta?.err!==null)return [];
+ const instructions=transaction?.transaction?.message?.instructions||[];
+ const found=[];
+ for(const ix of instructions){
+  if(ix?.programId!==PROGRAMS.pumpfun||!Array.isArray(ix.accounts)||
+   !validMint(ix.accounts[0]))continue;
+  const data=decodeBase58(ix.data);
+  if(!data||data.length<20)continue;
+  const method=['create_v2','create'].find(name=>
+   data.subarray(0,8).equals(disco(name)));
+  if(!method)continue;
+  let off=8;
+  const name=borshString(data,off,64);if(!name)continue;off=name.offset;
+  const symbol=borshString(data,off,24);if(!symbol)continue;off=symbol.offset;
+  const uri=borshString(data,off,400);if(!uri)continue;
+  found.push({mint:ix.accounts[0],name:tiny(name.value),
+   symbol:tiny(symbol.value),metadataUri:tiny(uri.value),
+   method,source:'VERIFIED_PUMP_CREATE_INSTRUCTION',kind:'LAUNCH'});
+ }
+ return found;
+}
+function normalizedBalances(list){
+ const m=new Map();
+ for(const b of Array.isArray(list)?list:[]){
+  if(!validMint(b?.mint)||EXCLUDED.has(b.mint)||
+   !Number.isInteger(b.accountIndex))continue;
+  const amount=b.uiTokenAmount?.amount;
+  if(typeof amount!=='string'||!/^\d+$/.test(amount))continue;
+  m.set(b.accountIndex+':'+b.mint,BigInt(amount));
+ }
+ return m;
+}
+export function extractTokenIdentities(transaction,{signature,program,at=Date.now()}={}){
+ if(transaction?.meta?.err!==null||!Object.hasOwn(PROGRAMS,program))return [];
+ const logs=transaction.meta?.logMessages||[];
+ const invoked=logs.some(x=>typeof x==='string'&&
+  x.startsWith('Program '+PROGRAMS[program]+' invoke ['));
+ const instructions=[
+  ...(transaction?.transaction?.message?.instructions||[]),
+  ...(transaction.meta?.innerInstructions||[]).flatMap(group=>group.instructions||[])
+ ];
+ // Actual decoded RPC instruction for this program is mandatory,
+ // not merely the fact that logsSubscribe matched a mentioned address.
+ const actual=invoked||instructions.some(x=>x?.programId===PROGRAMS[program]);
+ if(!actual)return [];
+ const creates=program==='pumpfun'?decodePumpCreate(transaction):[];
+ const launchMints=new Set(creates.map(x=>x.mint));
+ const before=normalizedBalances(transaction.meta?.preTokenBalances);
+ const after=normalizedBalances(transaction.meta?.postTokenBalances);
+ const mints=new Set();
+ for(const [key,amount] of before)if(after.get(key)!==amount)mints.add(key.split(':')[1]);
+ for(const [key,amount] of after)if(before.get(key)!==amount)mints.add(key.split(':')[1]);
+ for(const x of creates)mints.add(x.mint);
+ return [...mints].slice(0,8).map(mint=>{
+  const create=creates.find(x=>x.mint===mint);
+  return {mint,program,signature,at,slot:transaction.slot,
+   blockTime:finite(transaction.blockTime)?transaction.blockTime:null,
+   association:create?'VERIFIED_PUMP_CREATE_INSTRUCTION':
+    'SUCCESSFUL_TARGET_PROGRAM_AND_TOKEN_BALANCE_CHANGE',
+   kind:create?'LAUNCH':'ACTIVITY',name:create?.name||null,
+   symbol:create?.symbol||null,metadataUri:create?.metadataUri||null,
+   creationMethod:create?.method||null,
+   directionalTradeVerified:false,verifiedBuyer:null,verifiedSeller:null};
+ });
+}
+export function safeHttps(input,{metadata=false}={}){
+ if(typeof input!=='string'||input.length>650)return null;
+ if(input.startsWith('ipfs://')){
+  const key=input.slice(7);
+  if(!/^[A-Za-z0-9]{40,110}$/.test(key))return null;
+  input='https://ipfs.io/ipfs/'+key;
+ }
+ try{
+  const u=new URL(input);if(u.protocol!=='https:'||u.username||u.password||
+   u.port||u.hash||!u.hostname.includes('.')||/^\d+\.\d+\.\d+\.\d+$/.test(u.hostname)||
+   /(^|\.)localhost$/i.test(u.hostname))return null;
+  if(metadata&&![
+   'ipfs.io','gateway.pinata.cloud','pump.mypinata.cloud',
+   'arweave.net','gateway.irys.xyz','nftstorage.link',
+   'cf-ipfs.com','ipfs.filebase.io'
+  ].includes(u.hostname.toLowerCase()))return null;
+  return u.href;
+ }catch{return null}
+}
+export function parseDexPair(raw,mint,at=Date.now()){
+ if(!Array.isArray(raw)||!validMint(mint))return null;
+ const list=raw.filter(p=>p?.chainId==='solana'&&
+  p.baseToken?.address===mint&&
+  typeof p.pairAddress==='string'&&validMint(p.pairAddress));
+ if(!list.length)return null;
+ // Primary pair is chosen by observed USD liquidity. Do not sum per-pair
+ // count fields unless a separately validated unique-trade aggregation exists.
+ list.sort((a,b)=>(nonneg(b.liquidity?.usd)||0)-(nonneg(a.liquidity?.usd)||0));
+ const p=list[0],tx=p.txns?.m5||{};
+ const price=Number(p.priceUsd);
+ const pct=finite(p.priceChange?.m5)?p.priceChange.m5:null;
+ return {
+  source:'DEXSCREENER_PRIMARY_PAIR_SNAPSHOT',at,pair:p.pairAddress,
+  dexId:tiny(p.dexId),name:tiny(p.baseToken?.name)||null,
+  symbol:tiny(p.baseToken?.symbol)||null,
+  imageUrl:safeHttps(p.info?.imageUrl),
+  priceUsd:Number.isFinite(price)&&price>0?price:null,
+  marketCapUsd:nonneg(p.marketCap),
+  fdvUsd:nonneg(p.fdv),
+  liquidityUsd:nonneg(p.liquidity?.usd),
+  volume5mUsd:nonneg(p.volume?.m5),
+  buys5m:Number.isSafeInteger(tx.buys)&&tx.buys>=0?tx.buys:null,
+  sells5m:Number.isSafeInteger(tx.sells)&&tx.sells>=0?tx.sells:null,
+  change5mPct:pct,
+  pairCreatedAt:nonneg(p.pairCreatedAt),
+  pairsObserved:list.length,
+  caveat:'Buys/sells are primary-pair transaction counts, NOT distinct buyer/seller wallets. Market cap and FDV are provider reports, not on-chain independent verifications.'
+ };
+}
+export class TokenIntelligence{
+ constructor({journal,fetchFn=fetch,now=()=>Date.now(),
+  stateFile='.data/mi2/tokens.json',dexEnabled=true,dexEveryMs=18000,
+  maxTokens=600,metadataEnabled=true}={}){
+  if(!journal?.append)throw Error('journal required');
+  this.journal=journal;this.fetchFn=fetchFn;this.now=now;
+  this.stateFile=stateFile;this.dexEnabled=dexEnabled;
+  this.metadataEnabled=metadataEnabled;
+  this.maxTokens=maxTokens;this.dexEveryMs=dexEveryMs;
+  this.tokens=new Map();this.pending=new Set();this.enriching=false;
+  this.lastDex=0;this.lastPersist=0;this.persistTimer=null;
+  this.counters={decodedTransactions:0,uniqueTokens:0,updates:0,
+   dexRequests:0,dexFailures:0,dexMissing:0,metadataRequests:0,
+   metadataFailures:0,metadataResolved:0,unknownMarketCap:0};
+  this.restore();
+ }
+ restore(){
+  try{
+   const data=JSON.parse(readFileSync(this.stateFile,'utf8'));
+   if(data?.version!==2||!Array.isArray(data.tokens))return;
+   for(const token of data.tokens.slice(0,this.maxTokens)){
+    if(!validMint(token?.mint))continue;
+    this.tokens.set(token.mint,token);
+   }
+   this.counters.uniqueTokens=this.tokens.size;
+  }catch{}
+ }
+ persist(){
+  try{
+   mkdirSync(dirname(this.stateFile),{recursive:true});
+   const tmp=this.stateFile+'.tmp';
+   writeFileSync(tmp,JSON.stringify({version:2,at:this.now(),
+    tokens:[...this.tokens.values()].slice(-this.maxTokens)}),'utf8');
+   renameSync(tmp,this.stateFile);this.lastPersist=this.now();
+  }catch{this.counters.persistErrors=(this.counters.persistErrors||0)+1}
+ }
+ receiveTransaction(transaction,context){
+  const decoded=extractTokenIdentities(transaction,context);
+  if(!decoded.length)return [];
+  this.counters.decodedTransactions++;
+  for(const evidence of decoded){
+   const existing=this.tokens.get(evidence.mint);
+   if(existing?.lastSignature===evidence.signature)continue;
+   const record=existing||{
+    mint:evidence.mint,seenAt:evidence.at,firstSignature:evidence.signature,
+    firstBlockTime:evidence.blockTime,
+    name:null,symbol:null,imageUrl:null,
+    metadataSource:null,market:null,marketUpdatedAt:null,
+    programs:[],observedRpcTransactions:0,
+    launchObserved:false,creationMethod:null,metadataUri:null
+   };
+   record.lastSeenAt=evidence.at;
+   record.lastSignature=evidence.signature;
+   record.observedRpcTransactions++;
+   if(!record.programs.includes(evidence.program))record.programs.push(evidence.program);
+   if(evidence.kind==='LAUNCH'){
+    record.launchObserved=true;
+    record.creationMethod=evidence.creationMethod;
+    record.metadataUri=safeHttps(evidence.metadataUri,{metadata:true});
+    record.name=evidence.name||record.name;
+    record.symbol=evidence.symbol||record.symbol;
+    record.metadataSource='ONCHAIN_CREATE_INSTRUCTION';
+   }
+   record.identification=evidence.association;
+   this.tokens.set(record.mint,record);
+   this.pending.add(record.mint);
+   this.counters.updates++;
+   this.journal.append({type:'mi2_token_identity',at:evidence.at,
+    source:'HELIUS_VERIFIED_RPC',mint:evidence.mint,
+    program:evidence.program,signature:evidence.signature,
+    slot:evidence.slot,association:evidence.association,
+    name:evidence.name,symbol:evidence.symbol,
+    directionalTradeVerified:false});
+   if(!existing)this.counters.uniqueTokens++;
+   if(this.tokens.size>this.maxTokens){
+    const oldest=[...this.tokens.values()].sort((a,b)=>a.lastSeenAt-b.lastSeenAt)[0];
+    if(oldest){this.tokens.delete(oldest.mint);this.pending.delete(oldest.mint)}
+   }
+  }
+  if(!this.persistTimer){
+   this.persistTimer=setTimeout(()=>{
+    this.persistTimer=null;this.persist();
+   },3000);
+   this.persistTimer.unref?.();
+  }
+  return decoded;
+ }
+ async fetchMarket(){
+  if(!this.dexEnabled||this.enriching)return;
+  if(this.now()-this.lastDex<this.dexEveryMs)return;
+  const freshPending=[...this.pending].filter(m=>this.tokens.has(m));
+  const periodic=[...this.tokens.values()]
+   .filter(x=>this.now()-(x.lastDexQueryAt||0)>60000)
+   .sort((a,b)=>(b.lastSeenAt||0)-(a.lastSeenAt||0))
+   .map(x=>x.mint);
+  const mints=[...new Set([...freshPending,...periodic])].slice(0,20);
+  if(!mints.length)return;
+  this.enriching=true;this.lastDex=this.now();
+  for(const mint of mints){
+   this.pending.delete(mint);
+   const t=this.tokens.get(mint);if(t)t.lastDexQueryAt=this.now();
+  }
+  this.counters.dexRequests++;
+  try{
+   const url='https://api.dexscreener.com/tokens/v1/solana/'+mints.join(',');
+   const response=await this.fetchFn(url,{signal:AbortSignal.timeout(8000),
+    headers:{Accept:'application/json'}});
+   if(!response.ok)throw Error('DEX_HTTP_'+response.status);
+   const body=await response.text();
+   if(Buffer.byteLength(body)>1800000)throw Error('DEX_RESPONSE_TOO_LARGE');
+   const all=JSON.parse(body);
+   for(const mint of mints){
+    const entry=this.tokens.get(mint);if(!entry)continue;
+    const market=parseDexPair(all,mint,this.now());
+    if(!market){this.counters.dexMissing++;continue}
+    entry.market=market;entry.marketUpdatedAt=this.now();
+    if(!entry.name&&market.name)entry.name=market.name;
+    if(!entry.symbol&&market.symbol)entry.symbol=market.symbol;
+    if(market.imageUrl)entry.imageUrl=market.imageUrl;
+    if(!entry.metadataSource)entry.metadataSource='DEXSCREENER_TOKEN_BASE';
+    this.journal.append({type:'mi2_market_snapshot',at:this.now(),
+     source:'DEXSCREENER',mint,market});
+   }
+   this.persist();
+  }catch(e){
+   this.counters.dexFailures++;
+   for(const mint of mints)this.pending.add(mint);
+   if(String(e.message||'').includes('429'))this.lastDex=this.now()+120000;
+  }finally{this.enriching=false}
+ }
+ async fetchMetadata(){
+  if(!this.metadataEnabled||this.metadataBusy)return;
+  const candidate=[...this.tokens.values()].find(x=>x.launchObserved&&
+   x.metadataUri&&!x.imageUrl&&!x.metadataAttempted);
+  if(!candidate)return;
+  candidate.metadataAttempted=true;this.metadataBusy=true;
+  this.counters.metadataRequests++;
+  try{
+   const response=await this.fetchFn(candidate.metadataUri,{
+    headers:{Accept:'application/json'},signal:AbortSignal.timeout(5500),
+    redirect:'error'});
+   if(!response.ok)throw Error('BAD_METADATA_HTTP');
+   const raw=await response.text();
+   if(Buffer.byteLength(raw)>75000)throw Error('METADATA_TOO_LARGE');
+   const info=JSON.parse(raw);
+   if(!this.tokens.has(candidate.mint))return;
+   const image=safeHttps(info.image);
+   if(image){
+    candidate.imageUrl=image;
+    candidate.imageSource='PUMP_OFFCHAIN_METADATA';
+    this.counters.metadataResolved++;
+    this.journal.append({type:'mi2_image_metadata',at:this.now(),
+     source:'PUMP_URI_JSON',mint:candidate.mint,imageUrl:image});
+   }
+  }catch{this.counters.metadataFailures++}
+  finally{this.metadataBusy=false;this.persist()}
+ }
+ view({query='',limit=100,sort='recent'}={}){
+  const q=String(query).toLowerCase().trim().slice(0,70);
+  const selected=[...this.tokens.values()].filter(x=>
+   !q||[x.name,x.symbol,x.mint].some(y=>String(y||'').toLowerCase().includes(q)));
+  selected.sort((a,b)=>sort==='marketcap'?
+   (b.market?.marketCapUsd??-1)-(a.market?.marketCapUsd??-1):
+   sort==='volume'?
+   (b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
+   (b.lastSeenAt||0)-(a.lastSeenAt||0));
+  return {at:this.now(),source:'VERIFIED_HELIUS_RPC_MINTS',
+   total:this.tokens.size,shown:Math.min(Math.max(1,limit),selected.length),
+   tokens:selected.slice(0,Math.min(150,Math.max(1,limit))),
+   counters:{...this.counters},readOnly:true,
+   caveat:'Only sampled successful program transactions with decoded mint balance changes or proven create instructions. DEX Screener market snapshots and image metadata are separately attributed; missing data stays unknown.'};
+ }
+ close(){clearTimeout(this.persistTimer);this.persist()}
+}

@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#07090b">
+<title>MEME RADAR · TOKEN INTELLIGENCE</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+ <header class="top">
+  <div class="brand"><div class="brand-glyph">◉</div>
+   <div><strong>MEME <span>RADAR</span></strong>
+    <small>TOKEN INTELLIGENCE / MI.2</small></div>
+  </div>
+  <div class="head-right">
+   <span id="captureState" class="capture"><i></i> CONNECTING</span>
+   <span class="readonly">OBSERVATION ONLY</span>
+  </div>
+ </header>
+ <section class="heading">
+  <div><div class="eyebrow"><span class="inline-dot"></span> VERIFIED IDENTITIES · LIVE MARKET DATA</div>
+   <h1>Decoded <span>tokens.</span></h1>
+   <p>Only tokens identified from successful, sampled on-chain program transactions. No fake listings, trade signals or paper accounts.</p>
+  </div>
+  <div class="heading-count"><strong id="totalTokens">0</strong><span>DECODED TOKEN IDENTITIES</span></div>
+ </section>
+ <section class="toolbar" aria-label="Token view controls">
+  <div class="tabs" role="group" aria-label="Filter tokens">
+   <button type="button" data-source="all" class="active" aria-pressed="true">All tokens</button>
+   <button type="button" data-source="pumpfun" aria-pressed="false">Pump.fun</button>
+   <button type="button" data-source="pumpswap" aria-pressed="false">PumpSwap</button>
+   <button type="button" data-source="market" aria-pressed="false">With market data</button>
+  </div>
+  <div class="actions">
+   <input id="search" aria-label="Search token name, symbol or mint" placeholder="Search token / mint" autocomplete="off" type="search">
+   <select id="sort" aria-label="Sort token cards">
+    <option value="recent">Recently seen</option>
+    <option value="marketcap">Market cap</option>
+    <option value="volume">Volume (5m)</option>
+   </select>
+   <button id="pause" type="button" aria-pressed="false" title="Pause updates to on-screen tokens">⏸ Pause</button>
+  </div>
+ </section>
+ <div class="strip" aria-live="polite"><div class="strip-left">
+  <span class="strip-pulse"></span><span id="summary">WAITING FOR VERIFIED TOKEN IDENTITIES</span>
+ </div><span id="snapshotTime">DATA SOURCES: HELIUS + OPTIONAL DEX SCREENER</span></div>
+ <main id="tokenGrid" class="token-grid" aria-label="Verified token cards">
+  <div class="empty">
+   <span class="radar-symbol">◎</span>
+   <h2>Decoding market transactions</h2>
+   <p>Tokens will appear only after Helius provides a successful Pump.fun or PumpSwap transaction with a verifiable mint. Images and market statistics appear when providers supply them.</p>
+   <small>NOTHING IS SIMULATED · UNKNOWN VALUES REMAIN UNKNOWN</small>
+  </div>
+ </main>
+ <footer class="foot">
+  <span>HELIUS: ON-CHAIN IDENTITIES · DEX SCREENER: THIRD-PARTY PAIR METRICS</span>
+  <span>BUY/SELL COUNTS ≠ UNIQUE WALLETS · RUG SAFETY UNVERIFIED · NO ORDERS</span>
+ </footer>
+</div>
+</body>
+</html>

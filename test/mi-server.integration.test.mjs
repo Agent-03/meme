@@ -12,7 +12,9 @@ test('MI1 default local server exposes only read-only market intelligence, no st
  const dir=await mkdtemp(join(tmpdir(),'meme-mi1-api-'));
  const child=spawn(process.execPath,[server],{
   env:{...process.env,PORT:'0',MI_OFFLINE:'1',
-   MI_JOURNAL_DIR:dir},stdio:['ignore','pipe','pipe']
+   MI_JOURNAL_DIR:dir,
+   MI_TOKEN_STATE:join(dir,'tokens.json'),
+   MI_USAGE_LEDGER:join(dir,'usage.json')},stdio:['ignore','pipe','pipe']
  });
  let stderr='';
  child.stderr.on('data',x=>stderr+=x.toString());
@@ -40,9 +42,14 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal(status.subscriptions.length,0);
   assert.equal(status.quota.actualCreditsRemaining,null);
   const page=await(await fetch(base+'/')).text();
-  assert.match(page,/MARKET INTELLIGENCE/);
-  assert.match(page,/NO PAPER ACCOUNTS/);
+  assert.match(page,/TOKEN INTELLIGENCE/);
+  assert.match(page,/OBSERVATION ONLY/);
+  assert.match(page,/Decoded/);
   assert.doesNotMatch(page,/BUY NOW|PAPER P\/L|FIRST ALERT/i);
+  const tokens=await(await fetch(base+'/api/mi/tokens')).json();
+  assert.equal(tokens.total,0);
+  assert.deepEqual(tokens.tokens,[]);
+  assert.equal(tokens.readOnly,true);
   assert.equal((await fetch(base+'/api/dip-paper')).status,404);
   assert.equal((await fetch(base+'/api/mi/export?day=..%2F.env')).status,400);
   const archives=await(await fetch(base+'/api/mi/archives')).json();

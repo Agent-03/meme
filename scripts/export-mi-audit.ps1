@@ -62,6 +62,16 @@ try {
   }
   if($files.Count -eq 0){$warnings.Add('No raw journal days captured yet.')}
  }
+ # Include only explicitly allowlisted MI.2 token-state and usage snapshots.
+ # Never walk arbitrary directories or include .env / credentials.
+ $mi2Folder=Join-Path $root '.data/mi2'
+ foreach($named in @('tokens.json','daily-usage.json')){
+  $source=Join-Path $mi2Folder $named
+  if(Test-Path -LiteralPath $source -PathType Leaf){
+   try{Add-Inventory $source 'mi2' $named}
+   catch{$warnings.Add('Unable to copy MI.2 '+$named+' snapshot.')}
+  }
+ }
  if($status.connectionState -ne 'ACTIVE'){
   $warnings.Add('Provider was not fully subscribed when this export was captured.')
  }
