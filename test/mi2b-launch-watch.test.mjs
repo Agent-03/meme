@@ -273,3 +273,41 @@ test('active radar prioritizes repeated market updates, qualifies with separate 
   assert.equal(db.view().total,1,'filtering does not delete retained data');
  }finally{db.close();await rm(dir,{recursive:true,force:true})}
 });
+
+test('faster market scheduler allows disjoint concurrent batches without exceeding three',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi2e-throughput-'));
+ let now=1800000000000;
+ const requests=[],releases=[];
+ const db=new TokenIntelligence({journal:journal(),stateFile:join(dir,'tokens.json'),
+  now:()=>now,dexEveryMs:500,metadataEnabled:false,fetchFn:async url=>{
+   requests.push(url.split('/').at(-1).split(','));
+   await new Promise(resolve=>releases.push(resolve));
+   return {ok:true,text:async()=> '[]'};
+  }});
+ try{
+  const alphabet='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
+  for(let i=0;i<100;i++){
+   const mint='5'.repeat(42)+alphabet[Math.floor(i/58)]+alphabet[i%58];
+   db.receiveAnnouncement({...parseLaunch(creation(),now),mint});
+  }
+  const a=db.fetchMarket();now+=500;
+  const b=db.fetchMarket();now+=500;
+  const c=db.fetchMarket();now+=500;
+  await db.fetchMarket();
+  assert.equal(requests.length,3);
+  assert.equal(new Set(requests.flat()).size,90);
+  assert.equal(db.view().pipeline.marketBatchesInFlight,3);
+  for(const release of releases)release();
+  await Promise.all([a,b,c]);
+  assert.equal(db.view().pipeline.marketInFlight,0);
+ }finally{for(const release of releases)release();db.close();await rm(dir,{recursive:true,force:true})}
+});
+test('free launches continue by default and rejected launch frames are counted',()=>{
+ const j=journal(),ws=new FakeSocket();
+ const feed=new LaunchFeed({journal:j,wsFactory:()=>ws});
+ feed.start();ws.emit('open');
+ ws.emit('message',{txType:'create',mint:'bad'});
+ assert.equal(feed.status().counters.launchDecodeRejected,1);
+ assert.equal(feed.status().launchMessageLimit,null);
+ feed.stop();
+});
