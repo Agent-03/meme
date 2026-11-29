@@ -44,8 +44,9 @@ import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismi
 import {assessTradeFeed,explicitProviderQuotaNotice,protectQuotaSubscriptions,chooseStaleRecoveryProbe} from './feed-health.mjs';
 
 // Research only: no wallet, transactions or order-execution paths.
+const demo=process.argv.includes('--demo');
 const envOverrides=[];
-try{
+if(!demo)try{
  for(const line of readFileSync('.env','utf8').split(/\r?\n/)){
   const m=line.match(/^([A-Z][A-Z0-9_]*)=(.*)$/);
   if(!m)continue;
@@ -59,7 +60,6 @@ try{
   }else if(process.env[key]===undefined||process.env[key]==='')process.env[key]=value;
  }
 }catch{}
-const demo=process.argv.includes('--demo');
 const journalEnabled=!demo||process.env.JOURNAL_RECORD_DEMO==='1';
 const journal=journalEnabled?new EventJournal({
  directory:process.env.JOURNAL_DIR||'.data/journal',
