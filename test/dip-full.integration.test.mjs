@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
@@ -14,7 +14,7 @@ const models=['FLOW_RECLAIM','RETEST_BOUNCE','CONTINUATION_BREAK'];
 test('DR5–DR8 real server: three independently modeled paper closes, stress research, locked holdout and unmodified baseline',
  {timeout:35000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-dr5-dr8-'));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',TEST_MOCK_DIP_FULL:'1',
    DIP_DISCOVERY_ENABLED:'1',DIP_DISCOVERY_SLOTS:'1',
