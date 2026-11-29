@@ -63,7 +63,7 @@ export class SubscriptionHygiene {
    throw Error('Invalid subscription hygiene settings');
   this.excluded=new Map();
   this.counts={highRisk:0,noTrades:0,lowVolume:0,thinTrades:0,maxAge:0,
-   actuallyUnsubscribed:0};
+   unsubscribeRequests:0,unsubscribeAcknowledged:0};
  }
  evaluate(t,options={}){
   const now=options.now??Date.now();
@@ -87,7 +87,10 @@ export class SubscriptionHygiene {
   return result;
  }
  recordRelease(mint){
-  if(this.excluded.has(mint))this.counts.actuallyUnsubscribed++;
+  if(this.excluded.has(mint))this.counts.unsubscribeRequests++;
+ }
+ confirmRelease(mint){
+  if(this.excluded.has(mint))this.counts.unsubscribeAcknowledged++;
  }
  snapshot(now=Date.now(),limit=12){
   for(const [mint,row]of this.excluded)
