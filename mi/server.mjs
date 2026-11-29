@@ -100,7 +100,7 @@ const server=createServer(async(req,res)=>{
     query:u.searchParams.get('q')||'',
     sort:['recent','marketcap','volume'].includes(u.searchParams.get('sort'))?
      u.searchParams.get('sort'):'recent',
-    limit:int(u.searchParams.get('limit'),1,150,100)
+    limit:int(u.searchParams.get('limit')??NaN,1,150,100)
    }));
   }
   if(u.pathname==='/api/mi/health'){
