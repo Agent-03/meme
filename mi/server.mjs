@@ -39,7 +39,8 @@ const journal=new MarketJournal({
 const usage=new DailyUsageBudget({
  file:resolve(root,env.MI_USAGE_LEDGER||'.data/mi2/daily-usage.json'),
  dailyMb:int(env.MI_WSS_DAILY_MB_CAP,1,20000,256),
- rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000,400)
+ rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000,400),
+ tradeDailyCap:int(env.MI_WATCH_TRADE_DAILY_CAP,0,10000,120)
 });
 const tokenRegistry=new TokenIntelligence({
  journal,stateFile:resolve(root,env.MI_TOKEN_STATE||'.data/mi2/tokens.json'),
@@ -62,6 +63,11 @@ const collector=new HeliusCollector({
 });
 const launchFeed=new LaunchFeed({
  journal,enabled:env.MI_OFFLINE!=='1'&&env.MI_LAUNCH_FEED_ENABLED!=='0',
+ budget:usage,apiKey:env.PUMPDEV_API_KEY||'',
+ tradeEnabled:env.MI_WATCH_TRADE_STREAM_ENABLED==='1',
+ maxTradeSubscriptions:int(env.MI_WATCH_TRADE_SLOTS,0,5,3),
+ tradeSessionLimit:int(env.MI_WATCH_TRADE_SESSION_CAP,1,10000,120),
+ onTrade:trade=>tokenRegistry.receiveWatchedTrade(trade),
  onLaunch:launch=>{
   tokenRegistry.receiveAnnouncement(launch);
   // Verify reported launch signatures within the existing Helius RPC budget.
@@ -120,8 +126,12 @@ const server=createServer(async(req,res)=>{
     return json(res,400,{error:'BAD_WATCH_REQUEST'});
    if(!tokenRegistry.setWatching(data.mint,data.watching))
     return json(res,404,{error:'TOKEN_NOT_FOUND'});
+   const watch=launchFeed.setWatching(data.mint,data.watching);
    return json(res,200,{ok:true,mint:data.mint,watching:data.watching,
-    mode:'BATCHED_MARKET_SNAPSHOT_MONITORING',tradeSubscription:false});
+    mode:'BATCHED_MARKET_SNAPSHOT_MONITORING',
+    tradeSubscriptionRequested:watch.tradeRequested,
+    tradeStreamEnabled:watch.tradeStreamEnabled,
+    tradeProviderAcknowledged:watch.providerAcknowledged});
   }
   if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_EXCEPT_LOCAL_WATCH_PREFERENCES'});
   if(u.pathname==='/api/mi/status')
@@ -178,12 +188,17 @@ server.listen(port,'127.0.0.1',()=>{
   'Helius credentials loaded locally (never displayed).':
   'HELIUS_API_KEY missing: console is offline; set it in the local .env.');
  collector.start();
+ // Preserve user-selected watch windows across restarts; source acknowledgments
+ // are still required before counting any live token-trade activity.
+ for(const token of tokenRegistry.tokens.values()){
+  if(token.watching)launchFeed.setWatching(token.mint,true);
+ }
  launchFeed.start();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
    void tokenRegistry.fetchMarket();
    void tokenRegistry.fetchMetadata();
-  },10000);
+  },2000);
   marketTimer.unref?.();
  }
 });
