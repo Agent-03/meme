@@ -125,6 +125,19 @@ test('RPC enrichment is sample-bounded, preserves raw confirmed transaction and 
  assert.ok(c.counters.rpcSkippedBudget>=1);
  await c.stop();
 });
+test('WSS per-process cap explicitly pauses collection without reconnect storm',async()=>{
+ const {c,ws,journal}=setup({wssSessionMbCap:16});
+ c.counters.sourceByteCount=16*1048576-2;
+ ws.emit('message',log(SIG));
+ assert.equal(c.status().connectionState,'BANDWIDTH_BUDGET_PAUSED');
+ assert.equal(c.status().quota.wssBudgetPaused,true);
+ assert.equal(c.status().counters.connectionGaps,1);
+ assert.equal(c.status().connected,false);
+ assert.equal(c.status().counters.observations,0);
+ assert.equal(journal.events.filter(x=>x.type==='coverage_budget_pause').length,1);
+ assert.equal(c.reconnectTimer,null);
+ await c.stop();
+});
 test('journal survives restart, records true loss and retries write failure',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'meme-mi1-'));
  let fails=1;
