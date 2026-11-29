@@ -77,7 +77,8 @@ export class HeliusCollector{
   this.lastEventAt=null;this.lastMessageAt=null;this.lastConnectAt=null;
   this.lastDisconnectAt=null;this.connectedSince=null;this.gapSince=null;
   this.lastIssue=null;this.reconnectAttempt=0;this.reconnectTimer=null;
-  this.handshakeTimer=null;this.rpcTimer=null;this.rpcDraining=false;
+  this.handshakeTimer=null;this.subscribeTimer=null;
+  this.watchdogTimer=null;this.rpcTimer=null;this.rpcDraining=false;
   this.reqIndex=100;this.pendingSubscribe=new Map();
   this.subscriptions=new Map();this.programCounts={pumpfun:0,pumpswap:0};
   this.lastSlot={pumpfun:null,pumpswap:null};
@@ -115,6 +116,13 @@ export class HeliusCollector{
   this.connect();
   this.rpcTimer=setInterval(()=>{void this.tickRpc()},1000);
   this.rpcTimer.unref?.();
+  this.watchdogTimer=setInterval(()=>{
+   if(this.connected&&this.now()-(this.lastMessageAt||0)>90000){
+    this.lastIssue='WEBSOCKET_ACTIVITY_TIMEOUT';
+    try{this.ws?.close()}catch{}
+   }
+  },10000);
+  this.watchdogTimer.unref?.();
  }
  connect(){
   if(this.stopped)return;
@@ -139,6 +147,13 @@ export class HeliusCollector{
    this.lastConnectAt=this.now();this.lastMessageAt=this.now();
    this.connectionState='SUBSCRIBING';
    this.reconnectAttempt=0;
+   this.subscribeTimer=setTimeout(()=>{
+    if(this.connectionState==='SUBSCRIBING'&&this.ws===socket){
+     this.lastIssue='PROGRAM_SUBSCRIPTION_ACK_TIMEOUT';
+     try{socket.close()}catch{}
+    }
+   },16000);
+   this.subscribeTimer.unref?.();
    for(const [program,address] of Object.entries(PROGRAMS)){
     const id=++this.reqIndex;this.pendingSubscribe.set(id,program);
     try{socket.send(JSON.stringify({jsonrpc:'2.0',id,
@@ -160,6 +175,7 @@ export class HeliusCollector{
   socket.addEventListener('close',()=>{
    if(this.ws!==socket||this.stopped)return;
    clearTimeout(this.handshakeTimer);
+   clearTimeout(this.subscribeTimer);
    this.lastDisconnectAt=this.now();
    this.connected=false;this.connectionState='DISCONNECTED';
    this.subscriptions.clear();this.pendingSubscribe.clear();
@@ -204,6 +220,7 @@ export class HeliusCollector{
     {visible:false});
    if(this.subscriptions.size===Object.keys(PROGRAMS).length){
     this.connectionState='ACTIVE';
+    clearTimeout(this.subscribeTimer);
     if(this.gapSince!==null){
      this.record({type:'coverage_gap_close',source:'HELIUS',at:received,
       startedAt:this.gapSince,durationMs:received-this.gapSince,
@@ -326,7 +343,9 @@ export class HeliusCollector{
     blockTime:summary.blockTime,summary,
     rawTransaction:data.result,classification:'RECEIVED_RPC_TRANSACTION_NOT_TRADE_DECODING'});
   }catch(error){
-   const reason=bounded(error?.message||'RPC_UNAVAILABLE',80);
+   const reason=bounded(String(error?.message||'RPC_UNAVAILABLE')
+    .replaceAll(this.apiKey,'[REDACTED]')
+    .replaceAll(encodeURIComponent(this.apiKey),'[REDACTED]'),80);
    // Retry only transient failures, with a strict bounded count and daily cap.
    if(task.tries<2&&reason!=='RPC_TRANSACTION_TOO_LARGE'&&
     !reason.startsWith('RPC_JSON_ERROR_')&&
@@ -350,7 +369,9 @@ export class HeliusCollector{
   const delay=Math.min(60000,1000*2**Math.min(6,this.reconnectAttempt-1));
   this.reconnectTimer=setTimeout(()=>{
    this.reconnectTimer=null;
-   if(this.ws){try{this.ws.close()}catch{}}
+   const stale=this.ws;
+   this.ws=null; // Ignore late close events from a superseded socket.
+   if(stale){try{stale.close()}catch{}}
    this.connected=false;this.connect();
   },delay);
   this.reconnectTimer.unref?.();
@@ -386,7 +407,8 @@ export class HeliusCollector{
  }
  async stop(){
   this.stopped=true;clearInterval(this.rpcTimer);
-  clearTimeout(this.handshakeTimer);clearTimeout(this.reconnectTimer);
+  clearTimeout(this.handshakeTimer);clearTimeout(this.subscribeTimer);
+  clearTimeout(this.reconnectTimer);clearInterval(this.watchdogTimer);
   try{this.ws?.close()}catch{}
   this.connected=false;this.connectionState='STOPPED';
   await this.journal.close();
