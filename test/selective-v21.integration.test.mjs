@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 const provider=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
@@ -24,7 +24,7 @@ test('saved 2.1 $50 OPEN exposure survives restart; .env focus wins over shell',
   ruleSnapshot:{entrySlippageBps:100,exitSlippageBps:100,feeBpsPerSide:30}};
  await writeFile(join(cwd,'.data','selective-v21-positions.json'),
   JSON.stringify({version:1,positions:[pos]}));
- const child=spawn(process.execPath,['--import',provider,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(provider).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    FOCUS_MODE:'0',SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',
    JOURNAL_DIR:join(cwd,'.data','journal')},stdio:['ignore','pipe','pipe']
