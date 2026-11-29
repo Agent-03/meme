@@ -45,12 +45,13 @@ export class DipPaperEngine{
   this.lastEventId=0;this.createdAt=null;this.restoredAt=null;
   this.attempts=0;this.blocked=0;this.modeledEntries=0;
   this.unresolved=0;this.closed=0;this.exitAttempts=0;
+  this.unverifiedExitObservations=0;
  }
  event(type,at,extra={}){
   const e={version:DIP_PAPER_VERSION,
    type,at,...extra,id:++this.lastEventId,
    system:'DR5_HYPOTHETICAL_PAPER',
-   source:'RECEIVED_COVERED_PRICE_WITH_PROVIDER_RESERVES',
+   source:'RECEIVED_COVERED_PRICE_AND_OPTIONAL_POOL_EVIDENCE',
    controlsTrading:false,realOrder:false,
    entryApproved:false,executionVerified:false};
   this.events.push(copy(e));
@@ -173,6 +174,7 @@ export class DipPaperEngine{
    if(assessed.status!=='MODEL_ONLY'||!finite(assessed.model?.proceedsUsd)||
     !finite(assessed.stress?.proceedsUsd)){
     p.exitEvidenceUnavailable=true;p.lastExitBlock=assessed.reason;
+    this.unverifiedExitObservations++;
     events.push(this.event('dip_paper_exit_unverified',at,{
      positionId:p.id,mint,model:p.model,reason,
      evidenceReason:assessed.reason,
@@ -296,6 +298,7 @@ export class DipPaperEngine{
   const metrics={modeledEntries:this.modeledEntries,
    attempts:this.attempts,blocked:this.blocked,modeledClosed:this.closed,
    unresolved:this.unresolved,exitAttempts:this.exitAttempts,
+   unverifiedExitObservations:this.unverifiedExitObservations,
    open:open.length,pending:this.pending.size,
    retainedPositions:positions.length,
    retentionCapacityReached:positions.length>=this.rules.maxPositions};
@@ -331,7 +334,8 @@ export class DipPaperEngine{
    counters:{createdAt:this.createdAt,attempts:this.attempts,
     modeledEntries:this.modeledEntries,blocked:this.blocked,
     unresolved:this.unresolved,closed:this.closed,
-    exitAttempts:this.exitAttempts}
+    exitAttempts:this.exitAttempts,
+    unverifiedExitObservations:this.unverifiedExitObservations}
   };
  }
  static restore(raw,rules={}){
