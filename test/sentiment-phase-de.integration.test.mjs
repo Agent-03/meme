@@ -16,7 +16,7 @@ test('Phase D/E integration: original strategy decisions capture frozen research
  {timeout:27000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-sentiment-phase-de-'));
  const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+  cwd,env:{...process.env,LEGACY_NEW_ENTRIES_ENABLED:'1',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',MAX_TRACKED_TOKENS:'8',
    FOCUS_ENTRY_MIN_USD:'6000',FOCUS_ENTRY_MAX_USD:'10000',
    JOURNAL_DIR:join(cwd,'.data/journal')
