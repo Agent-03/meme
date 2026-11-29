@@ -2352,6 +2352,7 @@ function sync(){
    queueDipDiscoverySave();
   }
   const excluded=subscriptionHygiene.excluded.get(mint);
+  if(excluded&&excluded.until>now)subscriptionHygiene.recordRelease(mint);
   record({type:'subscription_closed',mint,at:now,
    reason:excluded&&excluded.until>now?
     'hygiene_'+excluded.reason:t?.entryDismissed?'manually_dismissed':
