@@ -45,7 +45,13 @@ const usage=new DailyUsageBudget({
 const tokenRegistry=new TokenIntelligence({
  journal,stateFile:resolve(root,env.MI_TOKEN_STATE||'.data/mi2/tokens.json'),
  dexEnabled:env.MI_DEX_ENABLED!=='0',
- metadataEnabled:env.MI_METADATA_ENABLED!=='0'
+ metadataEnabled:env.MI_METADATA_ENABLED!=='0',
+ dexEveryMs:int(env.MI_DEX_REFRESH_MS,2000,12000,2000),
+ buyerEnabled:env.MI_BUYER_ENABLED!=='0',
+ activeSettings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
+  minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
+  minBuys5m:int(env.MI_ACTIVE_MIN_BUYS,1,100000,3),
+  minBuyers5m:int(env.MI_ACTIVE_MIN_BUYERS,1,100000,3)}
 });
 const collector=new HeliusCollector({
  apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',
@@ -137,10 +143,12 @@ const server=createServer(async(req,res)=>{
   if(u.pathname==='/api/mi/status')
    return json(res,200,{...collector.status(),launchFeed:launchFeed.status(),
     tokens:tokenRegistry.view({limit:1}).counters,
+    activeTotal:tokenRegistry.view({limit:1}).activeTotal,
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
   if(u.pathname==='/api/mi/tokens'){
    return json(res,200,tokenRegistry.view({
     query:u.searchParams.get('q')||'',
+    activeOnly:u.searchParams.get('active')==='1',
     sort:['recent','marketcap','volume'].includes(u.searchParams.get('sort'))?
      u.searchParams.get('sort'):'recent',
     limit:int(u.searchParams.get('limit')??NaN,1,150,100)
@@ -182,7 +190,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.2B live token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.2C active token console: http://127.0.0.1:'+server.address().port);
  console.log('Launch discovery: '+(env.MI_OFFLINE==='1'||env.MI_LAUNCH_FEED_ENABLED==='0'?'disabled':'PumpDev (connecting)')+'; Helius program stream: '+(env.MI_OFFLINE!=='1'&&env.MI_HELIUS_PROGRAM_STREAM==='1'?'enabled':'disabled')+'; no trading or strategy processes.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
@@ -199,6 +207,7 @@ server.listen(port,'127.0.0.1',()=>{
   marketTimer=setInterval(()=>{
    void tokenRegistry.fetchMarket();
    void tokenRegistry.fetchMetadata();
+   void tokenRegistry.fetchBuyerActivity();
   },2000);
   marketTimer.unref?.();
  }
