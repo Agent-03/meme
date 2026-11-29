@@ -2,10 +2,11 @@
 // No DEX aggregator, off-chain pricing API, simulated amounts or order logic.
 import {createHash} from 'node:crypto';
 import {decodeLogEvents,decodeTransactionEvents} from './native-decoder.mjs';
-import {decodeSolUsd,oracleFresh} from './native-oracle.mjs';
+import {decodeQuoteUsd,oracleFresh,QUOTE_ORACLES} from './native-oracle.mjs';
 import {safeHttps,validMint,ACTIVE_DEFAULTS} from './token-intelligence.mjs';
 const SOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
-const isSol=m=>m===SOL||m===ZERO;
+const USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+const quoteOf=m=>m===SOL||m===ZERO?'SOL':m===USDC?'USDC':null;
 const num=x=>{const n=Number(x);return Number.isFinite(n)?n:null};
 const positive=x=>num(x)>0;
 const WINDOW=300000,MAX_ROWS=10000;
@@ -13,14 +14,14 @@ const PRICE_SOURCE='NATIVE_CONFIRMED_PROGRAM_EVENTS';
 export class NativeMarket{
  constructor({registry,journal,now=()=>Date.now(),settings={},transport='logs'}){
   this.registry=registry;this.journal=journal;this.now=now;this.settings={...ACTIVE_DEFAULTS,...settings};
-  this.transport=transport;this.oracle=null;this.states=new Map();this.pools=new Map();this.seen=new Map();
+  this.transport=transport;this.oracles=new Map();this.oracleHistory=new Map();this.states=new Map();this.pools=new Map();this.seen=new Map();
   this.startedAt=now();this.windowSince=this.startedAt;this.connected=false;
   this.counters={launches:0,trades:0,unsupportedQuote:0,unknownMint:0,unknownPool:0,
    decodeRejected:0,emptyTransactions:0,truncatedLogs:0,duplicates:0,latePrice:0,unpricedTrades:0,overflow:0,gaps:0};
   // Recover only factual identities, not prior-session rolling windows.
   for(const t of registry.tokens.values())if(t.nativeIdentity?.supplyRaw&&t.nativeIdentity?.curve){
    const id=t.nativeIdentity;
-   if(t.nativeLifecycle?.pool&&isSol(id.quoteMint))this.pools.set(t.nativeLifecycle.pool,t.mint);
+   if(t.nativeLifecycle?.pool&&quoteOf(id.quoteMint))this.pools.set(t.nativeLifecycle.pool,t.mint);
   }
  }
  setConnected(connected){
@@ -28,15 +29,24 @@ export class NativeMarket{
   this.connected=connected;
   if(!connected){this.counters.gaps++;this.states.clear();this.windowSince=this.now();
    this.journal.append({type:'mi3_coverage_gap',at:this.now(),source:PRICE_SOURCE,coverageComplete:false});
-  }else this.windowSince=this.now();
+  }else {this.states.clear();this.windowSince=this.now()}
  }
- acceptOracle(account){
-  const next=decodeSolUsd(account,this.now());
+ acceptOracle(account,symbol='SOL'){
+  const next=decodeQuoteUsd(account,this.now(),symbol);
   if(!next)return false;
-  if(this.oracle&&next.publishedAt<this.oracle.publishedAt)return false;
-  if(!this.oracle||next.publishedAt!==this.oracle.publishedAt||next.price!==this.oracle.price)
-   this.journal.append({type:'mi3_sol_usd',at:this.now(),...next});
-  this.oracle=next;return true;
+  const old=this.oracles.get(symbol);
+  if(old&&next.publishedAt<old.publishedAt)return false;
+  if(!old||next.publishedAt!==old.publishedAt||next.price!==old.price){
+   this.journal.append({type:'mi3_quote_usd',at:this.now(),...next});
+   const history=this.oracleHistory.get(symbol)||[];
+   history.push(next);
+   this.oracleHistory.set(symbol,history.filter(x=>this.now()-x.publishedAt<=WINDOW+120000).slice(-512));
+  }
+  this.oracles.set(symbol,next);return true;
+ }
+ oracleAt(symbol,chainAt,receivedAt){
+  return (this.oracleHistory.get(symbol)||[]).filter(x=>x.receivedAt<=receivedAt&&
+   x.publishedAt<=chainAt&&chainAt-x.publishedAt<=120000).at(-1)||null;
  }
  ingestLogs(logs,context){return this.ingest(decodeLogEvents(logs),context)}
  ingestTransaction(tx,context){return this.ingest(decodeTransactionEvents(tx),context)}
@@ -62,7 +72,7 @@ export class NativeMarket{
  apply(event,ctx){
   const f=event.fields,at=ctx.at;
   const chainAt=Number(f.timestamp)*1000;
-  if(!Number.isSafeInteger(chainAt)||chainAt>at+5000||chainAt<at-WINDOW)return false;
+  if(!Number.isSafeInteger(chainAt)||chainAt>at||chainAt<at-WINDOW)return false;
   if(event.program==='pumpfun'&&event.name==='CreateEvent'){
    if(!validMint(f.mint)||!validMint(f.bonding_curve)||!positive(f.token_total_supply))return false;
    const previous=this.registry.tokens.get(f.mint);
@@ -88,50 +98,54 @@ export class NativeMarket{
    const t=this.registry.tokens.get(f.base_mint);
    // Only the explicit migration event identifies the canonical pool; do not
    // silently choose a random pool sharing the same token mint.
-   if(t?.nativeLifecycle?.pool!==f.pool||!isSol(f.quote_mint)||f.base_mint_decimals!==6||f.quote_mint_decimals!==9)return false;
+   if(t?.nativeLifecycle?.pool!==f.pool||!quoteOf(f.quote_mint)||quoteOf(f.quote_mint)!==quoteOf(t.nativeIdentity.quoteMint)||f.base_mint_decimals!==6||f.quote_mint_decimals!==QUOTE_ORACLES[quoteOf(f.quote_mint)].decimals)return false;
    this.pools.set(f.pool,t.mint);return true;
   }
-  let mint,pair,side,user,quoteRaw,baseRaw,priceSol,realQuoteSol=null;
+  let mint,pair,side,user,quoteRaw,baseRaw,priceQuote,quoteSymbol,realQuote=null;
   if(event.program==='pumpfun'&&event.name==='TradeEvent'){
    mint=f.mint;const t=this.registry.tokens.get(mint);
    if(!t?.nativeIdentity){this.counters.unknownMint++;return false}
-   if(!isSol(f.quote_mint)||!isSol(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;return false}
+   quoteSymbol=quoteOf(f.quote_mint);
+   if(!quoteSymbol||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;return false}
    if(t.nativeLifecycle?.complete)return false;
    pair=t.nativeIdentity.curve;side=f.is_buy?'buy':'sell';user=f.user;
    // Current IDL has explicit quote fields. Never treat an arbitrary SPL quote as SOL.
    quoteRaw=f.quote_amount;baseRaw=f.token_amount;
    if(!positive(f.virtual_quote_reserves)||!positive(f.virtual_token_reserves))return false;
-   priceSol=(Number(f.virtual_quote_reserves)/1e9)/(Number(f.virtual_token_reserves)/1e6);
-   realQuoteSol=Number(f.real_quote_reserves)/1e9;
+   const scale=10**QUOTE_ORACLES[quoteSymbol].decimals;
+   priceQuote=(Number(f.virtual_quote_reserves)/scale)/(Number(f.virtual_token_reserves)/1e6);
+   realQuote=Number(f.real_quote_reserves)/scale;
   }else if(event.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(event.name)){
    pair=f.pool;mint=this.pools.get(pair);
    if(!mint){this.counters.unknownPool++;return false}
    const t=this.registry.tokens.get(mint);
-   if(!t?.nativeIdentity||!isSol(t.nativeIdentity.quoteMint)||t.nativeLifecycle?.pool!==pair)return false;
+   quoteSymbol=quoteOf(t?.nativeIdentity?.quoteMint);
+   if(!t?.nativeIdentity||!quoteSymbol||t.nativeLifecycle?.pool!==pair)return false;
    side=event.name==='BuyEvent'?'buy':'sell';user=f.user;
    quoteRaw=side==='buy'?f.quote_amount_in:f.quote_amount_out;
    baseRaw=side==='buy'?f.base_amount_out:f.base_amount_in;
    // AMM event reserve fields are pre-trade; use actual gross execution price,
    // not a falsely labeled post-trade reserve mark. Liquidity remains unknown.
-   priceSol=(Number(quoteRaw)/1e9)/(Number(baseRaw)/1e6);
+   priceQuote=(Number(quoteRaw)/10**QUOTE_ORACLES[quoteSymbol].decimals)/(Number(baseRaw)/1e6);
   }else return false;
-  if(!positive(quoteRaw)||!positive(baseRaw)||!positive(priceSol)||!validMint(user))return false;
+  if(!positive(quoteRaw)||!positive(baseRaw)||!positive(priceQuote)||!validMint(user))return false;
   const t=this.registry.tokens.get(mint);
   let s=this.states.get(mint);
   if(!s||s.pair!==pair){s={pair,rows:[],price:null,movement:null,anchor:null,overflowAt:null};this.states.set(mint,s)}
-  const oracle=oracleFresh(this.oracle,at)&&this.oracle.publishedAt<=chainAt?this.oracle:null;
-  const usd=oracle?Number(quoteRaw)/1e9*oracle.price:null;
+  const oracle=this.oracleAt(quoteSymbol,chainAt,at);
+  const usd=oracle?Number(quoteRaw)/10**QUOTE_ORACLES[quoteSymbol].decimals*oracle.price:null;
   if(usd===null)this.counters.unpricedTrades++;
-  const row={at:chainAt,receivedAt:at,side,user,quoteRaw,baseRaw,usd,oraclePublishedAt:oracle?.publishedAt??null,priceSol};
+  const row={at:chainAt,receivedAt:at,side,user,quoteRaw,baseRaw,usd,oraclePublishedAt:oracle?.publishedAt??null,quoteSymbol,priceQuote};
   s.rows.push(row);
   s.rows=s.rows.filter(r=>r.at>=at-WINDOW);
   if(s.rows.length>MAX_ROWS){s.rows.splice(0,s.rows.length-MAX_ROWS);s.overflowAt=at;this.counters.overflow++}
-  if(!s.price||ctx.slot>=s.price.slot){
+  s.version=(s.version||0)+1;
+  if(!s.price||ctx.slot>s.price.slot||ctx.slot===s.price.slot&&chainAt>=s.price.chainAt){
    const previous=s.price;
-   s.price={at,chainAt,slot:ctx.slot,priceSol,realQuoteSol,kind:event.program==='pumpfun'?'CURVE_RESERVE_MARK':'AMM_EXECUTION_PRICE'};
-   if(!s.anchor||at-s.anchor.at>30000)s.anchor=previous&&at-previous.at<=30000?previous:s.price;
-   const change=(priceSol/s.anchor.priceSol-1)*100;
-   if(Math.abs(change)>=this.settings.minMovePct){s.movement={at,pair,changePct:change};s.anchor=s.price}
+   s.price={at:chainAt,receivedAt:at,chainAt,slot:ctx.slot,priceQuote,quoteSymbol,realQuote,kind:event.program==='pumpfun'?'CURVE_RESERVE_MARK':'AMM_EXECUTION_PRICE'};
+   if(!s.anchor||chainAt-s.anchor.at>30000)s.anchor=previous&&chainAt-previous.at<=30000?previous:s.price;
+   const change=(priceQuote/s.anchor.priceQuote-1)*100;
+   if(Math.abs(change)>=this.settings.minMovePct){s.movement={at:chainAt,pair,changePct:change};s.anchor=s.price}
   }else this.counters.latePrice++;
   t.lastSeenAt=Math.max(t.lastSeenAt||0,at);
   if(event.program==='pumpswap'&&!t.programs.includes('pumpswap'))t.programs.push('pumpswap');
@@ -139,28 +153,36 @@ export class NativeMarket{
  }
  metrics(t,s,now){
   if(!s?.price)return null;
-  const rows=s.rows.filter(r=>r.at>=now-WINDOW&&r.at<=now);
-  const buys=rows.filter(r=>r.side==='buy'),sells=rows.filter(r=>r.side==='sell');
-  const distinct=r=>new Set(r.map(x=>x.user)).size;
-  const currentOracle=oracleFresh(this.oracle,now)?this.oracle:null;
-  const priceUsd=currentOracle?s.price.priceSol*currentOracle.price:null;
+  const second=Math.floor(now/1000);
+  if(s.cached?.second!==second||s.cached.version!==s.version){
+   const rows=s.rows.filter(r=>r.at>=now-WINDOW&&r.at<=now);
+   s.rows=rows;
+   const buys=rows.filter(r=>r.side==='buy'),sells=rows.filter(r=>r.side==='sell');
+   const sum=rs=>rs.every(r=>r.usd!==null)?rs.reduce((n,r)=>n+r.usd,0):null;
+   s.cached={second,version:s.version,buys:buys.length,sells:sells.length,
+    distinctBuyers:new Set(buys.map(r=>r.user)).size,distinctSellers:new Set(sells.map(r=>r.user)).size,
+    volume:sum(rows),volume1m:sum(rows.filter(r=>r.at>=now-60000)),buyVolume:sum(buys),sellVolume:sum(sells),
+    newest:rows.reduce((n,r)=>Math.max(n,r.at),0),oldest:rows.reduce((a,r)=>!a||r.at<a.at?r:a,null)};
+  }
+  const c=s.cached;
+  const candidate=this.oracles.get(s.price.quoteSymbol);
+  const currentOracle=oracleFresh(candidate,now)?candidate:null;
+  const priceUsd=currentOracle?s.price.priceQuote*currentOracle.price:null;
   const supply=Number(t.nativeIdentity.supplyRaw)/1e6;
   const fdv=priceUsd!==null&&positive(supply)?priceUsd*supply:null;
-  const volume=rs=>rs.every(r=>r.usd!==null)?rs.reduce((n,r)=>n+r.usd,0):null;
   const overflow=s.overflowAt!==null&&now-s.overflowAt<=WINDOW;
-  const volume5mUsd=overflow?null:volume(rows);
-  const newest=rows.reduce((n,r)=>Math.max(n,r.receivedAt),0);
-  const oldest=rows.reduce((a,r)=>!a||r.at<a.at?r:a,null);
+  const volume5mUsd=overflow?null:c.volume;
   const market={source:PRICE_SOURCE,at:s.price.at,pair:s.pair,priceUsd,
    marketCapUsd:fdv,fdvUsd:fdv,valuationKind:'LAUNCH_SUPPLY_FDV_ESTIMATE',
-   priceKind:s.price.kind,liquidityUsd:null,realCurveQuoteUsd:currentOracle&&s.price.realQuoteSol!==null?s.price.realQuoteSol*currentOracle.price:null,
-   volume5mUsd,volume1mUsd:overflow?null:volume(rows.filter(r=>r.at>=now-60000)),
-   buyVolume5mUsd:overflow?null:volume(buys),sellVolume5mUsd:overflow?null:volume(sells),
-   buys5m:buys.length,sells5m:sells.length,
-   change5mPct:oldest?(s.price.priceSol/oldest.priceSol-1)*100:null,
+   priceKind:s.price.kind,quoteSymbol:s.price.quoteSymbol,lastReceivedAt:s.price.receivedAt,
+   liquidityUsd:null,realCurveQuoteUsd:currentOracle&&s.price.realQuote!==null?s.price.realQuote*currentOracle.price:null,
+   volume5mUsd,volume1mUsd:overflow?null:c.volume1m,
+   buyVolume5mUsd:overflow?null:c.buyVolume,sellVolume5mUsd:overflow?null:c.sellVolume,
+   buys5m:c.buys,sells5m:c.sells,
+   change5mPct:c.oldest?(s.price.priceQuote/c.oldest.priceQuote-1)*100:null,
    oraclePublishedAt:currentOracle?.publishedAt??null,coverageComplete:false,
    observedOnly:true,windowSince:this.windowSince};
-  const buyerSnapshot={source:'NATIVE_OBSERVED_WALLETS',pair:s.pair,at:newest||null,buyers5m:distinct(buys),sellers5m:distinct(sells),
+  const buyerSnapshot={source:'NATIVE_OBSERVED_WALLETS',pair:s.pair,at:c.newest||null,buyers5m:c.distinctBuyers,sellers5m:c.distinctSellers,
    coverageComplete:false};
   return {market,buyerSnapshot,movement:s.movement};
  }
@@ -198,6 +220,6 @@ export class NativeMarket{
    pipeline:{withMarket:all.filter(t=>!!t.market).length,withBuyerEvidence:all.filter(t=>t.buyerSnapshot?.buyers5m>0).length},
    imageCoverage:{withImageUrl:all.filter(t=>!!t.imageUrl).length},
    coverage:{complete:false,transport:this.transport,connected:this.connected,windowSince:this.windowSince,
-    oracle:oracleFresh(this.oracle,now)?this.oracle:null,note:'Observed confirmed events only; no gap backfill; USD cap is launch-supply FDV.'}};
+    oracles:Object.fromEntries([...this.oracles].filter(([,o])=>oracleFresh(o,now))),note:'Observed confirmed events only; no gap backfill; USD cap is launch-supply FDV.'}};
  }
 }
