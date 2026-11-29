@@ -60,8 +60,10 @@ export function screenRiskAsOf(risk,at){
   .filter(x=>typeof x==='string').slice(0,15);
  answer.unknowns=(Array.isArray(risk.unknowns)?risk.unknowns:[])
   .filter(x=>typeof x==='string').slice(0,15);
- answer.classification=answer.riskFlags.length?'CRITICAL_FLAGS_OBSERVED':
-  answer.cautions.length?'OBSERVED_CAUTION':'INCOMPLETE_RISK_CONTEXT';
+ answer.classification=answer.riskFlags.length||
+  risk.riskStatus==='HIGH_RISK'?'CRITICAL_FLAGS_OBSERVED':
+  answer.cautions.length||risk.riskStatus==='CAUTION'?
+   'OBSERVED_CAUTION':'INCOMPLETE_RISK_CONTEXT';
  // Distinct from approval: it only describes the listed current checks.
  answer.noCurrentCriticalFlagsEstablished=
   risk.riskStatus==='NO_CRITICAL_FLAGS_OBSERVED'&&
