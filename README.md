@@ -1,3 +1,38 @@
+# MEME RADAR 2.0 — HELIUS MARKET INTELLIGENCE (NEW DEFAULT)
+
+**MI.1 is the active application in this branch.** It is a clean, local,
+read-only Helius Pump.fun + PumpSwap market intelligence collector.
+
+The old research strategies and accounts are archived here as code and
+in earlier Git branches, but **npm start never loads or runs them**.
+
+Quick start on Windows:
+
+    cd C:\Users\Nodev\Desktop\social-intelligence-engine\meme
+    git fetch origin
+    git switch feature/mi1-helius-intelligence-foundation
+    git pull --ff-only origin feature/mi1-helius-intelligence-foundation
+    notepad .env
+
+Add HELIUS_API_KEY=YOUR_REAL_KEY to your existing local .env (never commit it).
+
+    npm.cmd run mi:test
+    npm.cmd test
+    npm.cmd start
+
+Open http://127.0.0.1:8788/ for real program logs and data quality.
+Run npm.cmd run audit:export for the NEW one-ZIP Helius raw vault exporter.
+Do not expect simulated trade prices, entries, signals, wallet profits,
+or complete-chain coverage. WebSocket metering is real; the app has per-process
+byte caps but cannot see your actual Helius credit balance.
+
+Read MI1-HELIUS-FOUNDATION.md for field provenance, quota controls, acceptance
+tests and the MI.2-5 intelligence roadmap.
+
+---
+
+# Archived legacy documentation (not loaded by the MI.1 app)
+
 ## R.10A — Execution evidence repair (MODEL_ONLY, never a verified fill)
 
 The November 29 audit found contradictory `quoteContextResolved` semantics between the receive journal and model. R.10A fixes that mismatch and adds a source-only native-SOL PumpSwap corroboration path for **hypothetical reserve scenarios**. Missing flags remain `null`, explicit `false` remains blocked, and any inconsistent canonical pool, mint, quote currency, decimals, amount or reserves still blocks a model. No executable buy/sell route or actual fill is claimed.
