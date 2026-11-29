@@ -270,7 +270,7 @@ export class DipPaperEngine{
    this.modeledEntries++;
    events.push(this.event('dip_paper_entry_modeled',at,{
     positionId:p.id,model:p.model,mint,groupId:p.groupId,
-    stakeUsd:p.stakeUsd,entryFdvUsd:fdvUsd,
+    stakeUsd:this.rules.stakeUsd,entryFdvUsd:fdvUsd,
     modelImpactPct:assessment.model.impactPct,
     stressImpactPct:assessment.stress.impactPct,
     confirmationAt:p.confirmedAt,executionStatus:'MODEL_ONLY',
