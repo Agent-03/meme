@@ -32,7 +32,11 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=process.env.TEST_MOCK_SNIPER_JUMP==='1'?
+  const caps=process.env.TEST_MOCK_DIP_RESEARCH==='1'?
+   // High-cap research fixture: first observed 12K then genuine
+   // covered 15K, 30K, 60K and 100K crossings.
+   [120,140,160,250,310,450,590,620,990,1030,980,740,650,540,430]:
+   process.env.TEST_MOCK_SNIPER_JUMP==='1'?
    // Sniper qualifies near $4.3K, then next genuine trade jumps to
    // $11K: paper account must NOT fill. Selective 2.1 must still see
    // its genuine $6K–$10K original baseline after the subsequent drop.
