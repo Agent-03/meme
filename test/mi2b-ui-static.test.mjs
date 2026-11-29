@@ -48,7 +48,7 @@ test('real card image error advances through candidates and retries without repl
   append(...nodes){this.children.push(...nodes)},addEventListener(){},
   removeAttribute(name){delete this[name]}});
  const context={document:{createElement},URL,Date};
- runInNewContext(app.slice(0,app.indexOf("for(const button of document.querySelectorAll")))+`
+ runInNewContext(app.slice(0,app.indexOf("for(const button of document.querySelectorAll"))+`
  const card=makeCard({mint:'5'.repeat(44)});
  imageFor(card,{imageUrl:'https://ipfs.io/ipfs/'+'a'.repeat(46),marketImageUrl:'https://cdn.dexscreener.com/cat.png'});
  const f=card._refs;
