@@ -38,18 +38,21 @@ export class MarketJournal{
   if(this.writing)return this.writing;
   this.writing=(async()=>{
    while(this.queue.length){
-    const batch=this.queue.slice(0,this.batchSize);
-    const groups=new Map();
-    for(const row of batch){
-     const day=dayOf(Number.isFinite(row.at)?row.at:Date.now());
-     if(!groups.has(day))groups.set(day,[]);
-     groups.get(day).push(JSON.stringify(row));
+    // Flush one contiguous UTC-day segment at a time. If a later date
+    // cannot be written, already confirmed earlier days are never requeued.
+    const day=dayOf(Number.isFinite(this.queue[0].at)?
+     this.queue[0].at:Date.now());
+    let count=0;
+    for(const event of this.queue){
+     if(count>=this.batchSize||dayOf(Number.isFinite(event.at)?
+      event.at:Date.now())!==day)break;
+     count++;
     }
+    const batch=this.queue.slice(0,count);
     try{
      await mkdir(this.directory,{recursive:true});
-     for(const [day,lines] of groups){
-      await this.write(join(this.directory,day+'.ndjson'),lines.join('\n')+'\n');
-     }
+     await this.write(join(this.directory,day+'.ndjson'),
+      batch.map(x=>JSON.stringify(x)).join('\n')+'\n');
      this.queue.splice(0,batch.length);
      this.persisted+=batch.length;
      this.lastError=null;this.lastPersistedAt=Date.now();
@@ -73,6 +76,13 @@ export class MarketJournal{
   this.closed=true;clearInterval(this.timer);
   if(this.writing)await this.writing;
   await this.flush();
+  if(this.pendingLoss&&this.queue.length<this.maxQueue){
+   this.queue.push({type:'storage_loss',at:Date.now(),source:'mi1',
+    lostEvents:this.pendingLoss,reason:'BOUNDED_QUEUE_OVERFLOW',
+    coverageComplete:false});
+   this.enqueued++;this.pendingLoss=0;
+   await this.flush();
+  }
   return this.status();
  }
 }
