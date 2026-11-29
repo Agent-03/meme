@@ -4,7 +4,7 @@ import {mkdtemp,mkdir,writeFile,readFile,readdir,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const preload=fileURLToPath(new URL('./mock-paused-provider.mjs',import.meta.url));
@@ -28,7 +28,7 @@ const position=(name,status='OPEN')=>({
 });
 const snapshot=async(file)=>JSON.parse(await readFile(file,'utf8'));
 async function start(cwd){
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',
    JOURNAL_DIR:join(cwd,'.data/journal')},
