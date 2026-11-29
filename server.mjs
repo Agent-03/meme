@@ -3073,19 +3073,53 @@ function focusedDipView(now=Date.now()){
  const stages=new Map(structure.tokens.map(t=>[t.mint,t]));
  const risks=new Map(risk.records.map(t=>[t.mint,t]));
  const feed=feedHealth(now),journalStateNow=journalState();
+ // Do not emit data: / javascript: / local network URLs supplied by token metadata.
+ // Images are cosmetic and MUST never affect the research feed or risk decisions.
+ const publicImage=t=>{
+  if(typeof t?.image!=='string'||t.image.length>900)return null;
+  try{
+   const u=new URL(t.image);
+   if(u.protocol!=='https:'||!u.hostname||u.username||u.password)return null;
+   const host=u.hostname.toLowerCase();
+   if(host==='localhost'||host==='127.0.0.1'||host==='::1'||host.endsWith('.local'))
+    return null;
+   return u.href;
+  }catch{return null}
+ };
+ const safeSeries=points=>points.slice(-36).filter(x=>
+  Number.isFinite(x?.fdvUsd)&&x.fdvUsd>0&&Number.isFinite(x?.at))
+  .map(x=>({at:x.at,fdvUsd:x.fdvUsd}));
  const compactToken=t=>{
-  const fiveSecond=rollup(Array.isArray(t.trades)?t.trades:[],5000,now);
+  const trades=Array.isArray(t.trades)?t.trades:[];
+  const fiveSecond=rollup(trades,5000,now);
+  const thirtySecond=rollup(trades,30000,now);
+  const pricePath=trades.filter(x=>Number.isFinite(x?.capSol)&&x.capSol>0&&
+   Number.isFinite(x?.at)&&x.at>=now-120000).slice(-36)
+   .map(x=>({at:x.at,capSol:x.capSol}));
   return {
-   mint:t.mint,name:t.name,symbol:t.symbol,launchedAt:t.launched,
+   mint:t.mint,name:t.name,symbol:t.symbol,imageUrl:publicImage(t),
+   launchedAt:t.launched,
    observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
     t.capSol*solUsd:null,
    stage:t.stage,coveredAt:t.totals?.lastObservedAt??null,
+   peakObservedFdvUsd:Number.isFinite(t.peakCapSol)&&Number.isFinite(solUsd)?
+    t.peakCapSol*solUsd:null,
    tracking:!!t.tracking,confirmed:confirmed.has(t.mint),
    requested:active.has(t.mint),coverageGaps:t.coverageGaps,
+   pricePath,
+   thirtySecond:{
+    buys:thirtySecond.buys,sells:thirtySecond.sells,
+    buySol:thirtySecond.buySol,sellSol:thirtySecond.sellSol,
+    buyers:thirtySecond.buyers,
+    capChangePct:thirtySecond.capChangePct,
+    volumeComplete:thirtySecond.volumeComplete
+   },
    fiveSecond:{
     buys:fiveSecond.buys,sells:fiveSecond.sells,
     buyers:fiveSecond.buyers,
     buySol:fiveSecond.buySol,sellSol:fiveSecond.sellSol,
+    buyShare:fiveSecond.buyShare,
+    tps:fiveSecond.tps,capChangePct:fiveSecond.capChangePct,
     volumeComplete:fiveSecond.volumeComplete
    },
    rejectionReason:t.stage==='REJECTED'?
@@ -3109,6 +3143,8 @@ function focusedDipView(now=Date.now()){
   .slice(0,18).map(g=>({
    mint:g.mint,name:items.get(g.mint)?.name??null,
    symbol:items.get(g.mint)?.symbol??null,
+   imageUrl:publicImage(items.get(g.mint)),
+   fiveSecond:items.has(g.mint)?rollup(items.get(g.mint).trades||[],5000,now):null,
    at:g.lastAt??g.at??null,
    observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
     g.lastFdvUsd:g.reclaimFdvUsd,
@@ -3160,7 +3196,11 @@ function focusedDipView(now=Date.now()){
    const s=stages.get(t.mint)||null,r=risks.get(t.mint)||null;
    return {
     mint:t.mint,name:t.name,symbol:t.symbol,
+    imageUrl:publicImage(items.get(t.mint)),
     fdvUsd:t.lastObservedFdvUsd,peakFdvUsd:t.peakObservedFdvUsd,
+    pricePath:safeSeries(t.latestSegmentSamples||[]),
+    fiveSecond:items.has(t.mint)?
+     rollup(items.get(t.mint).trades||[],5000,now):null,
     eligible:t.eligible,coveredAt:t.lastCoveredAt,
     coverageStatus:t.coverageStatus,coverageGaps:t.coverageGaps,
     drawdownPct:t.segmentDrawdownPct,recoveryPct:t.segmentRecoveryPct,
