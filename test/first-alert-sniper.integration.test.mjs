@@ -13,7 +13,7 @@ test('real server: original First Alert restored; stale Sniper env ignored; Sele
  {timeout:26000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-first-alert-restored-'));
  const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+  cwd,env:{...process.env,LEGACY_NEW_ENTRIES_ENABLED:'1',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',
    FOCUS_ENTRY_MIN_USD:'6000',FOCUS_ENTRY_MAX_USD:'10000',
    // Deliberately stale local config MUST NOT reactivate Sniper.
