@@ -352,17 +352,26 @@ export class HeliusCollector{
  }
  async tickRpc(){
   if(this.rpcDraining||this.stopped||!this.rpcQueue.length)return;
+  const before=this.rpcQueue.length;
+  this.rpcQueue=this.rpcQueue.filter(x=>x.at>=this.now()-this.config.maxTaskAgeMs);
+  this.counters.rpcEvicted+=before-this.rpcQueue.length;
+  if(!this.rpcQueue.length)return;
   const day=new Date(this.now()).toISOString().slice(0,10);
   if(day!==this.currentDay){this.currentDay=day;this.rpcToday=0}
-  if(this.rpcToday>=this.config.rpcDailyCap){
+  if(this.rpcToday>=this.config.rpcDailyCap||
+   (this.budget&&!this.budget.canRpc())){
    this.counters.rpcSkippedBudget+=this.rpcQueue.length;
    this.rpcQueue.length=0;return;
   }
   const minInterval=60000/Math.max(1,this.config.rpcPerMinute);
   if(this.config.rpcPerMinute===0||this.now()-this.lastRpcAt<minInterval)return;
-  const index=this.rpcQueue.findIndex(x=>x.readyAt<=this.now());
-  if(index<0)return;
-  const task=this.rpcQueue.splice(index,1)[0];
+  const index=this.rpcQueue.findIndex(x=>x.createHint&&x.readyAt<=this.now());
+  const readyIndex=index>=0?index:this.rpcQueue.findIndex(x=>x.readyAt<=this.now());
+  if(readyIndex<0)return;
+  const task=this.rpcQueue.splice(readyIndex,1)[0];
+  if(this.budget&&!this.budget.recordRpc()){
+   this.counters.rpcSkippedBudget++;return;
+  }
   this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
   this.rpcDraining=true;
   try{
@@ -371,7 +380,7 @@ export class HeliusCollector{
     {method:'POST',headers:{'Content-Type':'application/json'},
      body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getTransaction',
       params:[task.signature,{encoding:'jsonParsed',commitment:'confirmed',
-       maxSupportedTransactionVersion:0}]}),
+       maxSupportedTransactionVersion:1}]}),
      signal:AbortSignal.timeout(10000)}
    );
    if(!response.ok){
@@ -398,6 +407,11 @@ export class HeliusCollector{
     observedTokenMints:summary.observedTokenMints,
     blockTime:summary.blockTime,summary,
     rawTransaction:data.result,classification:'RECEIVED_RPC_TRANSACTION_NOT_TRADE_DECODING'});
+   if(this.onTransaction){
+    try{this.onTransaction(data.result,{signature:task.signature,
+     program:task.program,at:this.now(),priorityCreate:task.createHint})}
+    catch{this.counters.tokenDecodeErrors=(this.counters.tokenDecodeErrors||0)+1}
+   }
   }catch(error){
    const reason=bounded(String(error?.message||'RPC_UNAVAILABLE')
     .replaceAll(this.apiKey,'[REDACTED]')
@@ -452,6 +466,7 @@ export class HeliusCollector{
     rpcPerMinuteCap:this.config.rpcPerMinute,
     rpcDailyCap:this.config.rpcDailyCap,rpcCallsToday:this.rpcToday,
     rpcQueueDepth:this.rpcQueue.length,
+    dailyBudget:this.budget?.status()||null,
     wssReceivedBytesCapPerProcess:this.config.wssSessionMbCap*1048576,
     wssBudgetPaused:this.bandwidthPaused},
    journal:this.journal.status(),recent:this.recent.slice(0,70),
@@ -469,6 +484,7 @@ export class HeliusCollector{
   clearTimeout(this.reconnectTimer);clearInterval(this.watchdogTimer);
   try{this.ws?.close()}catch{}
   this.connected=false;this.connectionState='STOPPED';
+  this.budget?.close();
   await this.journal.close();
  }
 }
