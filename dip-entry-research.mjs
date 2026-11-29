@@ -61,10 +61,7 @@ export function screenRiskAsOf(risk,at){
  answer.unknowns=(Array.isArray(risk.unknowns)?risk.unknowns:[])
   .filter(x=>typeof x==='string').slice(0,15);
  answer.classification=answer.riskFlags.length?'CRITICAL_FLAGS_OBSERVED':
-  answer.cautions.length?'OBSERVED_CAUTION':
-  risk.riskStatus==='NO_CRITICAL_FLAGS_OBSERVED'&&
-   answer.unknowns.length===0?'INCOMPLETE_RISK_CONTEXT':
-  'INCOMPLETE_RISK_CONTEXT';
+  answer.cautions.length?'OBSERVED_CAUTION':'INCOMPLETE_RISK_CONTEXT';
  // Distinct from approval: it only describes the listed current checks.
  answer.noCurrentCriticalFlagsEstablished=
   risk.riskStatus==='NO_CRITICAL_FLAGS_OBSERVED'&&
@@ -218,6 +215,7 @@ export class DipEntryResearchEngine{
    return {accepted:false,events:[],reason:'MISSING_DR3_CAUSAL_COVERAGE'};
   }
   this.receiptsAccepted++;
+  if(this.createdAt===null)this.createdAt=at;
   let events=[];
   const relevant=(Array.isArray(structureEvents)?structureEvents:[])
    .filter(x=>x?.mint===mint&&x.at===at);
