@@ -145,7 +145,15 @@ function updateTrace(svg,points,key='capSol',compact=true){
   const yy=h-4-(x[key]-min)/range*(h-8);
   return xx.toFixed(1)+','+yy.toFixed(1);
  }).join(' ');
- if(path.getAttribute('points')!==p)path.setAttribute('points',p);
+ if(path.getAttribute('points')!==p){
+  const wasDrawn=!!path.getAttribute('points');
+  path.setAttribute('points',p);
+  if(wasDrawn){
+   svg.classList.remove('trace-tick');
+   void svg.getBoundingClientRect();
+   svg.classList.add('trace-tick');
+  }
+ }
  svg.dataset.trend=list.at(-1)[key]>=list[0][key]?'up':'down';
  svg.setAttribute('aria-label','Observed valuation path across '+list.length+' samples');
 }
