@@ -38,7 +38,8 @@ const collector=new HeliusCollector({
  journal,config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??64,
   rpcPerMinute:env.MI_RPC_PER_MINUTE??5,
-  rpcDailyCap:env.MI_RPC_DAILY_CAP??400
+  rpcDailyCap:env.MI_RPC_DAILY_CAP??400,
+  wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
  }
 });
 const startTime=Date.now();
