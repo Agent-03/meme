@@ -3091,8 +3091,12 @@ function focusedDipView(now=Date.now()){
  const safeSeries=points=>points.slice(-36).filter(x=>
   Number.isFinite(x?.fdvUsd)&&x.fdvUsd>0&&Number.isFinite(x?.at))
   .map(x=>({at:x.at,fdvUsd:x.fdvUsd}));
+ // Never visually connect two observed trade segments separated by a feed gap.
+ const coveredTrades=t=>(Array.isArray(t?.trades)?t.trades:[])
+  .filter(x=>!Number.isFinite(t?.lastCoverageInterruptedAt)||
+   x.at>t.lastCoverageInterruptedAt);
  const compactToken=t=>{
-  const trades=Array.isArray(t.trades)?t.trades:[];
+  const trades=coveredTrades(t);
   const fiveSecond=rollup(trades,5000,now);
   const thirtySecond=rollup(trades,30000,now);
   const pricePath=trades.filter(x=>Number.isFinite(x?.capSol)&&x.capSol>0&&
@@ -3147,7 +3151,7 @@ function focusedDipView(now=Date.now()){
    symbol:items.get(g.mint)?.symbol??null,
    imageUrl:publicImage(items.get(g.mint)),
    pricePath:safeSeries(dipDiscovery.records.get(g.mint)?.samples||[]),
-   fiveSecond:items.has(g.mint)?rollup(items.get(g.mint).trades||[],5000,now):null,
+   fiveSecond:items.has(g.mint)?rollup(coveredTrades(items.get(g.mint)),5000,now):null,
    at:g.lastAt??g.at??null,
    observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
     g.lastFdvUsd:g.reclaimFdvUsd,
@@ -3203,7 +3207,7 @@ function focusedDipView(now=Date.now()){
     fdvUsd:t.lastObservedFdvUsd,peakFdvUsd:t.peakObservedFdvUsd,
     pricePath:safeSeries(t.latestSegmentSamples||[]),
     fiveSecond:items.has(t.mint)?
-     rollup(items.get(t.mint).trades||[],5000,now):null,
+     rollup(coveredTrades(items.get(t.mint)),5000,now):null,
     eligible:t.eligible,coveredAt:t.lastCoveredAt,
     coverageStatus:t.coverageStatus,coverageGaps:t.coverageGaps,
     drawdownPct:t.segmentDrawdownPct,recoveryPct:t.segmentRecoveryPct,
