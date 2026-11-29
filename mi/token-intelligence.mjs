@@ -222,8 +222,8 @@ export function activeAssessment(t,now,settings=ACTIVE_DEFAULTS,{requireBuyers=t
  if(!Number.isSafeInteger(m?.buys5m)||m.buys5m<settings.minBuys5m)reasons.push('LOW_BUYS');
  if(!move||move.pair!==m?.pair||!fresh(move.at,settings.maxMovementAgeMs))reasons.push('NO_RECENT_MOVEMENT');
  if(!t.imageUrl&&!t.marketImageUrl&&!m?.imageUrl)reasons.push('NO_IMAGE_URL');
- if(requireBuyers&&(!b||b.pair!==m?.pair||!fresh(b.at,settings.maxBuyerAgeMs)||
-  b.buyers5m<settings.minBuyers5m))reasons.push('INSUFFICIENT_BUYER_EVIDENCE');
+ if(requireBuyers&&(!b||b.source!=='GECKOTERMINAL_POOL_PARTICIPANTS'||b.pair!==m?.pair||!fresh(b.at,settings.maxBuyerAgeMs)||
+  !Number.isSafeInteger(b.buyers5m)||b.buyers5m<settings.minBuyers5m))reasons.push('INSUFFICIENT_BUYER_EVIDENCE');
  return {eligible:reasons.length===0,reasons,lastMovementAt:move?.at??null};
 }
 export class TokenIntelligence{
@@ -235,7 +235,7 @@ export class TokenIntelligence{
   this.stateFile=stateFile;this.dexEnabled=dexEnabled;
   this.metadataEnabled=metadataEnabled;
   this.activeSettings={...ACTIVE_DEFAULTS,...activeSettings};this.buyerEnabled=buyerEnabled;
-  this.lastBuyerQuery=0;this.buyerBusy=false;this.marketBatch=0;
+  this.lastBuyerQuery=0;this.buyerBusy=false;
   this.maxTokens=maxTokens;this.dexEveryMs=dexEveryMs;
   this.tokens=new Map();this.pending=new Set();this.enriching=false;
   this.lastDex=0;this.lastPersist=0;this.persistTimer=null;
@@ -438,7 +438,7 @@ export class TokenIntelligence{
    for(const mint of mints){
     const entry=this.tokens.get(mint);if(!entry)continue;
     const market=parseDexPair(all,mint,this.now());
-    if(!market){this.counters.dexMissing++;continue}
+    if(!market){this.counters.dexMissing++;entry.market=null;entry.movement=null;entry.buyerSnapshot=null;continue}
     entry.movement=movementEvidence(entry.market,market,entry.movement,this.activeSettings);
     if(entry.market?.pair!==market.pair)entry.buyerSnapshot=null;
     entry.market=market;entry.marketUpdatedAt=this.now();
@@ -482,7 +482,7 @@ export class TokenIntelligence{
     const token=this.tokens.get(item.mint);
     if(!token||token.market?.pair!==item.pair)continue;
     const buyers=parseBuyerPool(raw,item.mint,item.pair,this.now());
-    if(!buyers){this.counters.buyerMissing=(this.counters.buyerMissing||0)+1;continue}
+    if(!buyers){this.counters.buyerMissing=(this.counters.buyerMissing||0)+1;token.buyerSnapshot=null;continue}
     token.buyerSnapshot=buyers;
     this.journal.append({type:'mi2c_buyer_snapshot',at:buyers.at,mint:item.mint,...buyers});
    }
@@ -626,6 +626,9 @@ export class TokenIntelligence{
   return {at:now,source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
    total:this.tokens.size,shown:output.length,activeTotal:[...assessments.values()].filter(x=>x.eligible).length,
    activeOnly,activeSettings:this.activeSettings,
+   filteredCounts:[...assessments.values()].reduce((counts,x)=>{
+    for(const reason of x.reasons)counts[reason]=(counts[reason]||0)+1;return counts;
+   },{}),
    tokens:tokenViews,
    imageCoverage:{total:this.tokens.size,
     withImageUrl:[...this.tokens.values()].filter(x=>!!(x.imageUrl||x.marketImageUrl)).length,
