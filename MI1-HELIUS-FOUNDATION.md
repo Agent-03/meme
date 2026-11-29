@@ -22,6 +22,7 @@ your own secret key, which MUST NOT be committed or pasted into chat:
     MI_TX_SAMPLE_EVERY=64
     MI_RPC_PER_MINUTE=5
     MI_RPC_DAILY_CAP=400
+    MI_WSS_SESSION_MB_CAP=512
 
 If a shell environment variable is already defined, it takes precedence over
 the same name in .env. The API key stays exclusively in the backend process.
