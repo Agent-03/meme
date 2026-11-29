@@ -183,7 +183,7 @@ test('optional pin headroom is kept ahead of highcap research, no subscription o
  const pinned={
   mint:'PIN',stage:'ENTRY_WATCH',tracking:false,
   entryPinnedAt:T-1000,entryDismissed:false,
-  launched:T-40000,capSol:70
+  launched:T-40000,capSol:95
  };
  const research={
   mint:'DIP',stage:'REJECTED',tracking:false,
