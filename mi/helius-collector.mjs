@@ -438,7 +438,14 @@ export class HeliusCollector{
   return true;
  }
  async tickRpc(){
-  if(this.rpcDraining||this.stopped||!this.rpcQueue.length)return;
+  if(this.rpcDraining||this.stopped)return;
+  // Alternate native account recovery with transaction enrichment on the
+  // same rate limiter. Recovery cannot consume an independent quota.
+  if(this.nativeRecovery?.pending.size&&this.canNativeRpc()&&(!this.rpcQueue.length||!this.lastRpcWasRecovery)){
+   const beforeCalls=this.rpcToday;await this.nativeRecovery.tick();
+   if(this.rpcToday!==beforeCalls){this.lastRpcWasRecovery=true;return}
+  }
+  if(!this.rpcQueue.length)return;
   const before=this.rpcQueue.length;
   this.rpcQueue=this.rpcQueue.filter(x=>x.at>=this.now()-this.config.maxTaskAgeMs);
   this.counters.rpcEvicted+=before-this.rpcQueue.length;
@@ -459,7 +466,7 @@ export class HeliusCollector{
   if(this.budget&&!this.budget.recordRpc()){
    this.counters.rpcSkippedBudget++;return;
   }
-  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;this.lastRpcWasRecovery=false;
   this.rpcDraining=true;
   try{
    const response=await this.fetchFn(
