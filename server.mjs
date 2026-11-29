@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
-import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDeduplicator} from './market.mjs';
+import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,rollup,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
@@ -3049,8 +3049,7 @@ function focusedDipView(now=Date.now()){
  const risks=new Map(risk.records.map(t=>[t.mint,t]));
  const feed=feedHealth(now),journalStateNow=journalState();
  const compactToken=t=>{
-  const fiveSecond=marketActivity(Array.isArray(t.trades)?t.trades:[],now)
-   .windows['5s'];
+  const fiveSecond=rollup(Array.isArray(t.trades)?t.trades:[],5000,now);
   return {
    mint:t.mint,name:t.name,symbol:t.symbol,launchedAt:t.launched,
    observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
