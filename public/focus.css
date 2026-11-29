@@ -369,3 +369,10 @@ footer{padding-top:20px}
  .row-new,.value-update,.flow-led,.live i{animation:none!important}
  .volume-meter-buy,.progress-fill,.flow-bar span{transition:none!important}
 }
+
+/* Real observation redraws glow briefly; no perpetual chart animation. */
+.trace-tick polyline{animation:observedTrace .33s ease-out}
+@keyframes observedTrace{from{opacity:.43;filter:brightness(1.4)}
+ to{opacity:1;filter:brightness(1)}}
+@media(prefers-reduced-motion:reduce){.trace-tick polyline{animation:none!important}}
+@media(max-width:660px){.pipeline-volume{display:none}}
