@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const provider=fileURLToPath(new URL('./mock-early-cap-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
@@ -12,7 +12,7 @@ const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env flags',
  {timeout:20000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-restored-v21-'));
- const child=spawn(process.execPath,['--import',provider,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(provider).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',
    FOCUS_ENTRY_MIN_USD:'6000',FOCUS_ENTRY_MAX_USD:'10000',
