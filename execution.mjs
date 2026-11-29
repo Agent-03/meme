@@ -1,8 +1,9 @@
+import {classifyQuoteContext,NATIVE_SOL_QUOTE} from './quote-context.mjs';
 // Shared, research-only execution-quality model.
 // IMPORTANT: An FDV observation is NOT a tradable quote. A tiny trade is NOT
 // evidence that a $100 order could have filled at the same valuation.
 // Reserve estimates are hypothetical constant-product scenarios, never verified fills.
-const SOL='So11111111111111111111111111111111111111112';
+const SOL=NATIVE_SOL_QUOTE;
 const finite=x=>typeof x==='number'&&Number.isFinite(x);
 const positive=x=>finite(x)&&x>0;
 const rounded=x=>finite(x)?Math.round((x+Number.EPSILON)*1e6)/1e6:null;
@@ -17,6 +18,7 @@ export const DEFAULT_EXECUTION_RULES=Object.freeze({
 export function captureExecutionEvidence(raw,trade,solUsd,receivedAt){
  if(!raw||!trade)return null;
  const quoteMint=typeof raw.quoteMint==='string'?raw.quoteMint:null;
+ const quoteAudit=classifyQuoteContext(raw,trade);
  const poolQuoteReservesUi=raw.poolQuoteReservesUi;
  const poolBaseReservesUi=raw.poolBaseReservesUi;
  return {
@@ -24,7 +26,18 @@ export function captureExecutionEvidence(raw,trade,solUsd,receivedAt){
   observedTradeSol:finite(trade.sol)&&trade.sol>=0?trade.sol:null,
   observedTradeSide:trade.side||null,
   signature:typeof trade.signature==='string'?trade.signature:null,
-  quoteContextResolved:raw.quoteContextResolved===true,
+  quoteContextResolved:quoteAudit.quoteContextResolved,
+  quoteContextStatus:quoteAudit.status,
+  contextProvenance:quoteAudit.provenance,
+  modelContextEligible:quoteAudit.modelContextEligible,
+  contextCorroborationFailures:quoteAudit.corroborationFailures,
+  quoteLookupDisabled:raw.quoteLookupDisabled===true,
+  quoteTokenDecimals:Number.isInteger(raw.quoteTokenDecimals)?
+   raw.quoteTokenDecimals:null,
+  observedSource:typeof raw.source==='string'?raw.source:null,
+  reportedPool:typeof raw.pool==='string'?raw.pool:null,
+  observedQuoteAmount:finite(raw.quoteAmount)?raw.quoteAmount:null,
+  observedMarketCapSol:positive(raw.marketCapSol)?raw.marketCapSol:null,
   isCanonicalPool:raw.isCanonicalPool===true,
   canonicalPool:typeof raw.canonicalPool==='string'?raw.canonicalPool:null,
   baseMint:typeof raw.baseMint==='string'?raw.baseMint:null,
@@ -38,22 +51,80 @@ export function captureExecutionEvidence(raw,trade,solUsd,receivedAt){
  };
 }
 export function reserveAssessment(evidence){
- if(!evidence)return {available:false,reason:'NO_SAME_TRADE_RESERVE_EVIDENCE'};
- if(evidence.quoteMint!==SOL)return {available:false,reason:'SOL_QUOTE_NOT_CONFIRMED'};
- if(evidence.quoteContextResolved!==true)
-  return {available:false,reason:'QUOTE_CONTEXT_UNRESOLVED'};
- if(evidence.isCanonicalPool!==true||!evidence.canonicalPool)
-  return {available:false,reason:'CANONICAL_POOL_NOT_VERIFIED'};
- if(evidence.baseMint&&evidence.observedMint&&
-  evidence.baseMint!==evidence.observedMint)
-  return {available:false,reason:'POOL_BASE_MINT_MISMATCH'};
- if(!positive(evidence.poolQuoteReservesUi)||!positive(evidence.poolBaseReservesUi))
-  return {available:false,reason:'POOL_RESERVES_MISSING_OR_INVALID'};
- if(!positive(evidence.solUsd))return {available:false,reason:'USD_CONVERSION_UNAVAILABLE'};
- return {available:true,quoteReserveUsd:evidence.poolQuoteReservesUi*evidence.solUsd,
+ // Check every independent requirement, not just the first failure.
+ // MODEL_ONLY means a hypothetical pool-reserve scenario, not a buy/sell route.
+ const contextStatus=evidence?.quoteContextStatus||
+  (evidence?.quoteContextResolved===true?'EXPLICIT_PROVIDER_TRUE':
+   evidence?.quoteContextResolved===false?'EXPLICIT_PROVIDER_FALSE':
+    'UNATTESTED_PROVIDER_FIELDS');
+ const quotedSol=evidence?.quoteMint===SOL;
+ const eligibleContext=!!evidence&&evidence.quoteContextResolved!==false&&
+  evidence.quoteLookupDisabled!==true&&
+  (evidence.quoteContextResolved===true||
+   (contextStatus==='CORROBORATED_NATIVE_SOL_PUMPSWAP_FIELDS'&&
+    evidence.modelContextEligible===true));
+ const canonical=!!evidence&&evidence.isCanonicalPool===true&&
+  typeof evidence.canonicalPool==='string'&&
+  evidence.canonicalPool.length>0;
+ const poolMatch=!!evidence&&(!evidence.reportedPool||
+  evidence.canonicalPool===evidence.reportedPool);
+ const baseMatch=!!evidence&&(!evidence.baseMint||!evidence.observedMint||
+  evidence.baseMint===evidence.observedMint);
+ const validReserves=!!evidence&&positive(evidence.poolQuoteReservesUi)&&
+  positive(evidence.poolBaseReservesUi);
+ const validSolUsd=!!evidence&&positive(evidence.solUsd);
+ const checks={
+  sameTradeEvidence:!!evidence,
+  nativeSolQuote:quotedSol,
+  sourceQuoteContext:eligibleContext,
+  canonicalPool:canonical,
+  reportedPoolMatchesCanonical:poolMatch,
+  baseMintMatchesObserved:baseMatch,
+  positiveSameTradeReserves:validReserves,
+  usdConversion:validSolUsd,
+  // Future work: independently obtain a route quote for exact notional,
+  // block slot and buy/sell direction. Never mark that here.
+  executableSwapRoute:false
+ };
+ const failures=[];
+ if(!checks.sameTradeEvidence)failures.push('NO_SAME_TRADE_RESERVE_EVIDENCE');
+ if(!checks.nativeSolQuote)failures.push('SOL_QUOTE_NOT_CONFIRMED');
+ if(!checks.sourceQuoteContext)failures.push('QUOTE_CONTEXT_UNRESOLVED');
+ if(!checks.canonicalPool)failures.push('CANONICAL_POOL_NOT_VERIFIED');
+ if(!checks.reportedPoolMatchesCanonical)
+  failures.push('POOL_ID_MISMATCH');
+ if(!checks.baseMintMatchesObserved)failures.push('POOL_BASE_MINT_MISMATCH');
+ if(!checks.positiveSameTradeReserves)
+  failures.push('POOL_RESERVES_MISSING_OR_INVALID');
+ if(!checks.usdConversion)failures.push('USD_CONVERSION_UNAVAILABLE');
+ const contextFailureDetail=!eligibleContext?
+  contextStatus==='EXPLICIT_PROVIDER_FALSE'?'PROVIDER_EXPLICITLY_UNRESOLVED':
+  evidence?.quoteLookupDisabled?'PROVIDER_QUOTE_LOOKUP_DISABLED':
+  contextStatus==='INVALID_PROVIDER_FLAG'?'INVALID_PROVIDER_QUOTE_FLAG':
+  'NO_EXPLICIT_OR_CORROBORATED_SOL_QUOTE_CONTEXT':null;
+ const audit={
+  contextStatus,contextProvenance:evidence?.contextProvenance||
+   (eligibleContext?'EXPLICIT_PROVIDER_TRUE':'UNVERIFIED'),
+  contextFailureDetail,
+  corroborationFailures:evidence?.contextCorroborationFailures??[],
+  checks,failedChecks:failures,
+  executableQuoteVerified:false,actualFillVerified:false,
+  executionLimitations:['NO_SIZE_SPECIFIC_SWAP_QUOTE',
+   'POOL_RESERVES_PROVIDER_REPORTED_NOT_INDEPENDENTLY_VERIFIED',
+   'NO_VERIFIED_BUY_AND_SELL_ROUTE']
+ };
+ const available=failures.length===0;
+ if(!available)return {available:false,reason:failures[0],...audit};
+ return {
+  available:true,reason:null,...audit,
+  quoteReserveUsd:evidence.poolQuoteReservesUi*evidence.solUsd,
   quoteReserveSol:evidence.poolQuoteReservesUi,
-  pool:evidence.canonicalPool,source:'SAME_TRADE_CANONICAL_POOL_RESERVES',
-  caveat:'Pool reserve values are provider-reported snapshots, possibly post-trade; price and route still unverified.'};
+  pool:evidence.canonicalPool,
+  source:contextStatus==='CORROBORATED_NATIVE_SOL_PUMPSWAP_FIELDS'?
+   'SOURCE_CORROBORATED_NATIVE_SOL_RESERVE_SCENARIO':
+   'SAME_TRADE_CANONICAL_POOL_RESERVES',
+  caveat:'Only a source-reported same-trade reserve scenario. Pool state, exact route, fills and sellability are NOT independently verified.'
+ };
 }
 function diagnostic(evidence,notionalUsd,rules){
  const referenceUsd=positive(evidence?.solUsd)&&finite(evidence?.observedTradeSol)?
@@ -105,7 +176,17 @@ export function assessEntryExecution({
   notionalUsd:positive(stakeUsd)?stakeUsd:null,
   ...obs,source:reserve.source??null,reason:reserve.reason??null,
   canonicalPool:reserve.pool??null,
-  reserveQuoteSol:reserve.quoteReserveSol??null,model:null,stress:null,
+  reserveQuoteSol:reserve.quoteReserveSol??null,
+  evidenceAudit:{
+   contextStatus:reserve.contextStatus,
+   contextProvenance:reserve.contextProvenance,
+   contextFailureDetail:reserve.contextFailureDetail,
+   corroborationFailures:reserve.corroborationFailures,
+   checks:reserve.checks,failedChecks:reserve.failedChecks,
+   executionLimitations:reserve.executionLimitations
+  },
+  executableQuoteVerified:false,realOrder:false,
+  model:null,stress:null,
   note:'Neither FDV nor the observed reference trade is an executable buy quote.'};
  if(!positive(stakeUsd)||!positive(fdvUsd)){
   entry.reason='INVALID_STAKE_OR_FDV';return entry;
@@ -127,7 +208,8 @@ export function assessEntryExecution({
   impactPct:rounded(stress.priceImpactFraction*100)};
  entry.flags=[...entry.flags,
   ...(base.notionalToReserve>rules.largeRelativePoolFraction?['ORDER_LARGE_RELATIVE_TO_POOL']:[])];
- entry.note='MODELED ONLY: hypothetical constant-product pool execution using provider-reported reserves; actual route, fee, spread, latency and sellability are unverified.';
+ entry.note='MODEL_ONLY: provider-reported reserve scenario ('+
+  reserve.contextProvenance+'), NOT a quote, fill or sale. Fees, spread, latency and sellability remain unverified.';
  return entry;
 }
 export function assessExitExecution({
@@ -146,7 +228,17 @@ export function assessExitExecution({
   fraction,estimatedReferenceNotionalUsd:rounded(notionalUsd),
   ...obs,source:reserve.source??null,reason:reserve.reason??null,
   canonicalPool:reserve.pool??null,
-  reserveQuoteSol:reserve.quoteReserveSol??null,model:null,stress:null,
+  reserveQuoteSol:reserve.quoteReserveSol??null,
+  evidenceAudit:{
+   contextStatus:reserve.contextStatus,
+   contextProvenance:reserve.contextProvenance,
+   contextFailureDetail:reserve.contextFailureDetail,
+   corroborationFailures:reserve.corroborationFailures,
+   checks:reserve.checks,failedChecks:reserve.failedChecks,
+   executionLimitations:reserve.executionLimitations
+  },
+  executableQuoteVerified:false,realOrder:false,
+  model:null,stress:null,
   note:'Observed trade price/FDV does not prove this position could be sold.'};
  if(!positive(fdvUsd)||!positive(fraction)){exit.reason='INVALID_EXIT_INPUT';return exit}
  if(!entryExecution||entryExecution.status!=='MODEL_ONLY'||
