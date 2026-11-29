@@ -44,7 +44,10 @@ export function inspectMintAccount(account,mint,slot){
  const parsed=account.data?.parsed;
  const info=parsed?.info;
  if(parsed?.type!=='mint'||!info||!hasOwn(info,'mintAuthority')||
-  !hasOwn(info,'freezeAuthority')||!Number.isInteger(info.decimals)||
+  !hasOwn(info,'freezeAuthority')||
+  !(info.mintAuthority===null||typeof info.mintAuthority==='string')||
+  !(info.freezeAuthority===null||typeof info.freezeAuthority==='string')||
+  !Number.isInteger(info.decimals)||
   info.decimals<0||info.decimals>18){
   base.reason='MINT_PARSER_UNVERIFIED';return base;
  }
