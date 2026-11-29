@@ -81,3 +81,27 @@ test('recovery never treats a pre-restart signal as continuously monitored',()=>
  assert.equal(restored.summary().counts.unresolved,1);
  assert.equal(restored.summary().realOrdersEnabled,false);
 });
+
+test('no follow-up receipts after 90s + tolerance must expire as unresolved',()=>{
+ const engine=new OrganicVolumeExpansion();
+ for(const s of samples)
+  engine.observe({mint,at:s.at,fdvUsd:s.fdvUsd,sourceSegment:1,
+   sequence:s.sequence,side:s.side,sol:s.sol,wallet:s.wallet,risk});
+ assert.equal(engine.expire(T+104999),false);
+ assert.equal(engine.expire(T+105000),true);
+ assert.equal(engine.summary().signals[0].status,'UNRESOLVED_NO_FUTURE_RECEIPT');
+ assert.equal(engine.summary().counts.unresolved,1);
+});
+test('fresh high-risk evidence ends existing breakout research without claiming outcome',()=>{
+ const engine=new OrganicVolumeExpansion();
+ for(const s of samples)
+  engine.observe({mint,at:s.at,fdvUsd:s.fdvUsd,sourceSegment:1,
+   sequence:s.sequence,side:s.side,sol:s.sol,wallet:s.wallet,risk});
+ engine.observe({mint,at:T+2000,fdvUsd:52000,sourceSegment:1,
+  sequence:11,side:'sell',sol:0.8,wallet:'dev',
+  risk:{riskStatus:'HIGH_RISK',riskFlags:['HEAVY_CREATOR_SELLING_DURING_DRAWDOWN']}});
+ const report=engine.summary();
+ assert.equal(report.signals[0].status,'UNRESOLVED_RISK_ALERT');
+ assert.equal(report.outcomes['30000'].n,0);
+ assert.equal(report.counts.unresolved,1);
+});
