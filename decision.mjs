@@ -5,6 +5,7 @@ export const DEFAULT_RULES=Object.freeze({
  entryMinUsd:9000,entryMaxUsd:10000,
  earlyMinUsd:6000,breakoutMaxUsd:25000,absorptionMaxUsd:18000,
  screenMaxUsd:40000,discoveryReserve:3,
+ highCapResearchEnabled:false,highCapResearchSlots:0,
  minSampleMs:6500,maxSampleMs:27000,staleMs:18000,
  monitorMs:180000,entryMs:300000,minBuySol:0.35,
  minUniqueBuyers:3,minBuyShare:0.57,rugDropPct:0.4
@@ -159,6 +160,10 @@ export function subscriptionPriority(t,solUsd=null,rules=DEFAULT_RULES,now=Date.
   return 100000+(t.tracking?500:0);
  }
  if(!rules.focusMode&&t.paperStatus==='PENDING_ENTRY')return 95000+(t.tracking?500:0);
+ // DR.1 optional research observations only. No First Alert qualification,
+ // entry pin, funded exposure or protected-position priority is modified.
+ if(rules.highCapResearchEnabled&&t.dipResearchEligible===true)
+  return 5900+(t.tracking?180:0);
  if(['REJECTED','EXPIRED'].includes(t.stage))return -Infinity;
  if(capUsd!==null&&capUsd>rules.screenMaxUsd&&t.stage==='QUEUED')return -Infinity;
  const age=Math.max(0,now-t.launched);
@@ -235,6 +240,20 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
  for(const t of freshSelected)chosen.add(t.mint);
  // Aged pinned Entries remain visible in the watchlist but are soft
  // monitoring priorities. They must not occupy all discovery capacity.
+ const highCapQuota=rules.highCapResearchEnabled?
+  clamp(Math.floor(Number(rules.highCapResearchSlots)||0),0,slots):0;
+ // Mandatory positions, fresh-launch reserves and the existing soft pinned
+ // headroom all outrank DR.1. The monitor is strictly optional within the
+ // EXISTING MAX_TRACKED_TOKENS budget and cannot create new subscriptions.
+ const researchRoom=Math.max(0,room-freshSelected.length-(optionalPinExists?1:0));
+ const researchCandidates=candidates.filter(t=>!chosen.has(t.mint)&&
+  t.dipResearchEligible===true&&rules.highCapResearchEnabled);
+ researchCandidates.sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
+  (b.dipResearchLastCoveredAt??0)-(a.dipResearchLastCoveredAt??0)||
+  a.mint.localeCompare(b.mint));
+ const researchSelected=researchCandidates.slice(0,
+  Math.min(highCapQuota,researchRoom));
+ for(const t of researchSelected)chosen.add(t.mint);
  const remaining=candidates.filter(t=>!chosen.has(t.mint));
  const rank=t=>{
   const priority=subscriptionPriority(t,solUsd,rules,now);
@@ -249,8 +268,8 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
    a.entryPinnedAt-b.entryPinnedAt:0)||
   Number(b.tracking)-Number(a.tracking)||
   b.launched-a.launched||a.mint.localeCompare(b.mint));
- const selected=[...selectedMandatory,...freshSelected,
-  ...remaining.slice(0,Math.max(0,room-freshSelected.length))];
+ const selected=[...selectedMandatory,...freshSelected,...researchSelected,
+  ...remaining.slice(0,Math.max(0,room-freshSelected.length-researchSelected.length))];
  const selectedSet=new Set(selected.map(t=>t.mint));
  const pinned=eligible.filter(t=>Number.isFinite(t.entryPinnedAt));
  const regular=eligible.filter(t=>!Number.isFinite(t.entryPinnedAt)&&!requiresTradeCoverage(t));
@@ -263,6 +282,12 @@ export function chooseSubscriptionPlan(tokens,capacity,solUsd=null,rules=DEFAULT
   pinnedActive:pinned.filter(t=>selectedSet.has(t.mint)).length,
   pinnedWaiting:pinned.filter(t=>!selectedSet.has(t.mint)).map(t=>t.mint),
   discoveryActive:regular.filter(t=>selectedSet.has(t.mint)).length,
+  highCapResearch:{enabled:!!rules.highCapResearchEnabled,slots:highCapQuota,
+   observedEligible:researchCandidates.length,
+   selected:researchSelected.length,
+   selectedMints:researchSelected.map(t=>t.mint),
+   waiting:researchCandidates.length-researchSelected.length,
+   note:'Optional 15K–100K+ research; never outranks open paper positions, fresh reserve, or changes First Alert.'},
   discoveryWaiting:regular.filter(t=>!selectedSet.has(t.mint)).length,
   freshnessWaiting:fresh.length-selectedFreshCount,
   protectedTotal:mandatory.length,
