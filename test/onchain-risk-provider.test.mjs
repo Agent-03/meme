@@ -52,6 +52,18 @@ test('Token-2022 transfer-hook, permanent delegate and freeze defaults must be e
  assert.ok(missing.flags.includes('TOKEN_2022_EXTENSIONS_NOT_PARSED'));
  assert.equal(missing.status,'VERIFIED_MINT_DATA');
 });
+test('unreviewed Token-2022 extensions remain UNKNOWN, never silently cleared',()=>{
+ const unreviewed=inspectMintAccount(mintInfo({extensions:[
+  {extension:'someNewRestrictionConfig'}
+ ]},TOKEN_2022_PROGRAM_ID),mint,1000);
+ assert.equal(unreviewed.extensionReview,'UNKNOWN');
+ assert.ok(unreviewed.flags.includes('TOKEN_2022_UNREVIEWED_EXTENSION'));
+ const transferFee=inspectMintAccount(mintInfo({extensions:[
+  {extension:'transferFeeConfig'}
+ ]},TOKEN_2022_PROGRAM_ID),mint,1000);
+ assert.equal(transferFee.extensionReview,'REVIEWED');
+ assert.ok(transferFee.flags.includes('TOKEN_2022_TRANSFERFEECONFIG'));
+});
 test('largest token ACCOUNT calculation uses exact bigint amounts, never pretends to know wallet owners',()=>{
  const r=inspectTopTokenAccounts({
   supply,largest,supplySlot:1000,largestSlot:1002
