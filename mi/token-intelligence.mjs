@@ -215,6 +215,29 @@ export class TokenIntelligence{
   this.counters.launchAnnouncements++;this.counters.uniqueTokens++;
   this.enforceSize();this.persistSoon();return true;
  }
+ receiveWatchedTrade(trade){
+  if(!validMint(trade?.mint)||!['buy','sell'].includes(trade.txType))return false;
+  const token=this.tokens.get(trade.mint);
+  if(!token||!token.watching)return false;
+  token.observedWatchTrades??=[];
+  if(token.lastObservedTradeSignature===trade.signature)return false;
+  token.lastObservedTradeSignature=trade.signature;
+  token.lastObservedTradeAt=trade.at;
+  const cutoff=this.now()-300000;
+  token.observedWatchTrades=token.observedWatchTrades.filter(x=>x.at>=cutoff);
+  token.observedWatchTrades.push({
+   at:trade.at,side:trade.txType,
+   wallet:trade.traderPublicKey||null,
+   signature:trade.signature
+  });
+  if(token.observedWatchTrades.length>400)
+   token.observedWatchTrades=token.observedWatchTrades.slice(-400);
+  if(Number.isFinite(trade.marketCapSol))
+   token.lastObservedMarketCapSol=trade.marketCapSol;
+  this.counters.observedWatchedTrades=(this.counters.observedWatchedTrades||0)+1;
+  this.persistSoon();return true;
+ }
+
  setWatching(mint,watching){
   if(!validMint(mint)||typeof watching!=='boolean')return false;
   const token=this.tokens.get(mint);if(!token)return false;
@@ -415,9 +438,29 @@ export class TokenIntelligence{
    sort==='volume'?
    (b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
    (b.lastSeenAt||0)-(a.lastSeenAt||0));
-  return {at:this.now(),source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
+  const output=selected.slice(0,Math.min(150,Math.max(1,limit)));
+  const now=this.now();
+  const tokenViews=output.map(token=>{
+   const rows=Array.isArray(token.observedWatchTrades)?
+    token.observedWatchTrades.filter(x=>x.at>=now-300000):[];
+   const active=token.watching&&rows.length>0&&
+    now-(token.lastObservedTradeAt||0)<60000;
+   const flow=active?{
+    source:'PUMPDEV_WATCHED_TOKEN_FEED',at:now,
+    buys5m:rows.filter(x=>x.side==='buy').length,
+    sells5m:rows.filter(x=>x.side==='sell').length,
+    distinctObservedBuyingWallets:new Set(rows.filter(x=>x.side==='buy'&&
+     x.wallet).map(x=>x.wallet)).size,
+    distinctObservedSellingWallets:new Set(rows.filter(x=>x.side==='sell'&&
+     x.wallet).map(x=>x.wallet)).size,
+    coverage:'ONLY_ACKNOWLEDGED_WATCH_INTERVALS; NOT FULL MARKET'
+   }:null;
+   const {observedWatchTrades,lastObservedTradeSignature,...publicToken}=token;
+   return {...publicToken,watchFlow5m:flow};
+  });
+  return {at:now,source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
    total:this.tokens.size,shown:Math.min(Math.max(1,limit),selected.length),
-   tokens:selected.slice(0,Math.min(150,Math.max(1,limit))),
+   tokens:tokenViews,
    counters:{...this.counters},readOnly:true,
    caveat:'PumpDev launch announcements are not independently on-chain verified. Helius confirms a sampled subset; DEX market data is third-party and buy/sell counts are not distinct wallets.'};
  }
