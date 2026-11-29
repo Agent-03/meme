@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {LaunchFeed,parseLaunch,parseWatchedTrade} from '../mi/launch-feed.mjs';
-import {TokenIntelligence,safeHttps} from '../mi/token-intelligence.mjs';
+import {TokenIntelligence,safeHttps,parseBuyerPool,activeAssessment,movementEvidence,ACTIVE_DEFAULTS} from '../mi/token-intelligence.mjs';
 import {DailyUsageBudget} from '../mi/daily-budget.mjs';
 
 const MINT='5'.repeat(44),SIGN='3'.repeat(88);
@@ -217,4 +217,26 @@ test('actual lego inu metadata URI resolves its JSON image and recovers previous
   assert.equal(db.view().tokens[0].imageSource,'PUMP_TOKEN_METADATA');
   assert.equal(db.view().tokens[0].verifiedOnchain,false);
  }finally{db.close();await rm(dir,{recursive:true,force:true})}
+});
+
+test('active radar requires fresh movement, USD cap, volume, real image URL and distinct buyer evidence',()=>{
+ const now=1800000000000,pair='A'.repeat(44),settings=ACTIVE_DEFAULTS;
+ const market={at:now,pair,priceUsd:0.00001,marketCapUsd:10000,volume5mUsd:900,buys5m:18};
+ const prev={...market,at:now-4000,priceUsd:0.000009};
+ const raw={data:[{id:'solana_'+pair,attributes:{address:pair,transactions:{m5:{buys:18,sells:9,buyers:6,sellers:4}}},
+  relationships:{base_token:{data:{id:'solana_'+MINT}}}}]};
+ const buyers=parseBuyerPool(raw,MINT,pair,now);
+ assert.equal(buyers.buyers5m,6);
+ assert.equal(parseBuyerPool(raw,'6'.repeat(44),pair,now),null);
+ assert.equal(parseBuyerPool({data:[{...raw.data[0],attributes:{address:pair,transactions:{m5:{buys:18,sells:9}}}}]},MINT,pair,now),null);
+ const t={market,imageUrl:'https://ipfs.io/ipfs/cat',movement:movementEvidence(prev,market,null),buyerSnapshot:buyers};
+ assert.equal(activeAssessment(t,now).eligible,true);
+ assert.equal(activeAssessment({...t,imageUrl:null},now).eligible,false);
+ assert.equal(activeAssessment({...t,buyerSnapshot:{...buyers,buyers5m:1}},now).eligible,false);
+ assert.equal(activeAssessment({...t,market:{...market,marketCapUsd:null}},now).eligible,false);
+ assert.equal(activeAssessment({...t,market:{...market,volume5mUsd:0}},now).eligible,false);
+ assert.equal(activeAssessment({...t,movement:null},now).eligible,false);
+ assert.equal(activeAssessment(t,now+settings.maxMarketAgeMs+1).eligible,false);
+ assert.equal(movementEvidence(market,{...market,at:now+4000},null),null);
+ assert.equal(movementEvidence(prev,{...market,pair:'B'.repeat(44)},null),null);
 });
