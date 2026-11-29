@@ -1,5 +1,83 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## CURRENT — DR.3 Advanced Pullback Pattern Recognition
+
+**DR.3 is an observational, forward-only research engine.**
+It does not make Dip Reclaim paper trades, generate an executable buy
+signal, or change First Alert / Selective 2.0 / 2.1 decisions.
+
+The new dip-structure.mjs uses ONLY accepted, confirmed, feed-healthy
+DR.1 trade receipts and their observed FDV. It never fills missing
+candles, guesses highs/lows between messages, or looks ahead to
+subsequent trades when classifying a current state.
+
+Observed stages:
+1. OBSERVING: high-cap momentum not yet demonstrated from a real past
+   observed low. A token first seen above $15K is NOT automatically an
+   impulse and carries no inference about the unseen price path.
+2. IMPULSE_OBSERVED: at least 20% rise from an earlier segment low,
+   high >= $15K and at least three distinct received trade observations
+   over a positive time span.
+3. PULLBACK_OBSERVED: >=10% decline from an observed impulse peak.
+   Research milestones at 10%, 15%, 20%, and 30% are each journaled
+   once per episode; a 29% dip does not count as a 30% dip.
+4. STABILIZING_PRICE: >=2% rebound from the latest observed dip low,
+   at least three distinct later covered trades and at least 600 ms.
+   This is descriptive price action, NOT proof sellers are exhausted.
+5. RECLAIM_FLOW_OBSERVED: after previous stabilization, the observed
+   rebound reaches >=6% and later covered buy-flow includes at least
+   three trades, two distinct buyer-address strings, complete observed
+   SOL sizes and at least 1.2x buy/sell volume. This is not a buy
+   recommendation, rug clearance or executable fill.
+6. COLLAPSE_RISK: decline reaches >=50% from an observed peak. This
+   terminates the previous episode instead of presenting a dip entry.
+7. INTERRUPTED: loss of source coverage, receive-time gap or collector
+   restart. This terminates an unfinished episode without inventing a
+   low, high or successful recovery.
+
+These values are *predefined candidate research thresholds*, not
+empirically optimized. The Sell-Flow Weakening indicator compares
+received sell volume before and after a dip low; reduced observed sell
+SOL cannot establish true seller exhaustion because off-feed sales and
+unlinked wallets may be missing.
+
+New independent checkpoint: .data/dip-structure.json.
+Recorded events: dip_impulse_observed, dip_pullback_observed,
+dip_depth_observed, dip_price_stabilization_observed,
+dip_reclaim_observed, dip_reclaim_later_invalidated,
+dip_collapse_risk_observed, dip_episode_closed and
+dip_price_segment_interrupted. Each event freezes the DR.2 risk
+status *known when that event was recorded*, if available. Missing
+risk data is INCOMPLETE, never safe. No historical backfill.
+
+The Dip Reclaim panel now includes ADVANCED PULLBACK RECOGNITION:
+active pattern stages, depth milestone counts, recent events, source
+interruption counts, and an export.
+
+Read-only API:
+    GET /api/dip-structure
+    GET /api/dip-structure?mint=<MINT_ADDRESS>
+    GET /api/dip-structure?format=csv
+
+Research configuration in .env:
+    DIP_STRUCTURE_ENABLED=1
+    DIP_STRUCTURE_MIN_IMPULSE_PCT=20
+    DIP_STRUCTURE_STABILIZATION_BOUNCE_PCT=2
+    DIP_STRUCTURE_RECLAIM_BOUNCE_PCT=6
+    DIP_STRUCTURE_COLLAPSE_PCT=50
+
+PowerShell verification:
+    npm.cmd test
+    npm.cmd start
+    $s = Invoke-RestMethod http://127.0.0.1:8787/api/dip-structure
+    $s.counts
+    $s.tokens | Select-Object -First 10 mint,stage,lastFdvUsd,activeEpisode
+
+Important: No real Dip Reclaim entry/exits are built in DR.3.
+No claimed profitable strategy, verified rug safety or execution.
+DR.4 Entry Confirmation Research will compare alternative
+after-reclaim entry definitions without changing baseline accounts.
+
 ## CURRENT — DR.2 Advanced Rug Risk Intelligence (read-only research)
 
 **DR.2 is implemented independently of First Alert and Selective 2.0 /
