@@ -342,7 +342,7 @@ export class HeliusCollector{
    instructionHints:hints,classification:!invoked?'PROGRAM_MENTION_ONLY':
     successful?'SUCCESSFUL_PROGRAM_INVOCATION':'FAILED_PROGRAM_INVOCATION',
    commitment:'confirmed',providerBlockTime:null,
-   coverageComplete:this.connectionState==='ACTIVE'
+   coverageComplete:!this.onProgramLogs&&this.connectionState==='ACTIVE'
   });
   if(invoked&&successful){
    let decoded=false;
@@ -515,7 +515,7 @@ export class HeliusCollector{
    connected:this.connected&&this.connectionState==='ACTIVE',
    subscriptions:[...this.subscriptions.values()].sort(),
    programs:Object.entries(PROGRAMS).map(([name,id])=>({
-    name,programId:id,subscribed:[...this.subscriptions.values()].includes(name),
+    name,programId:id,subscribed:[...this.subscriptions.values()].includes(name)||[...this.subscriptions.values()].includes('native-full'),
     observations:this.programCounts[name],lastSlot:this.lastSlot[name]
    })),
    started:this.started,lastEventAt:this.lastEventAt,
@@ -537,7 +537,7 @@ export class HeliusCollector{
     return {minute,count:this.minuteCounts.get(minute)||0};
    }),
    noTrading:true,transactionsDecoded:false,
-   coverageCaveat:'Program logs omit parsed trade amounts, FDV and verified wallet roles. Data is live-only with documented gaps; no historical market completeness.'
+   coverageCaveat:this.onProgramLogs||this.onFullTransaction?'Native event decoder is attached; subscription acknowledgement is not proof of complete event coverage.':'Program logs omit parsed trade amounts, FDV and verified wallet roles. Data is live-only with documented gaps; no historical market completeness.'
   };
  }
  async stop(){
