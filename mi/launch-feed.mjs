@@ -38,12 +38,12 @@ export function parseWatchedTrade(event,at=Date.now()){
 export class LaunchFeed{
  constructor({journal,onLaunch=()=>{},onTrade=()=>{},
   wsFactory=url=>new WebSocket(url),now=()=>Date.now(),enabled=true,
-  maxMessages=60000,apiKey='',budget=null,
+  maxMessages=0,apiKey='',budget=null,
   tradeEnabled=false,maxTradeSubscriptions=3,tradeSessionLimit=120}={}){
   if(!journal?.append)throw Error('journal is required');
   this.journal=journal;this.onLaunch=onLaunch;this.onTrade=onTrade;
   this.wsFactory=wsFactory;this.now=now;this.enabled=enabled;
-  this.maxMessages=cap(maxMessages,100,1000000,60000);
+  this.maxMessages=Number(maxMessages)===0?0:cap(maxMessages,100,1000000,60000);
   this.apiKey=apiKey;this.budget=budget;this.tradeEnabled=tradeEnabled;
   this.maxTradeSubscriptions=cap(maxTradeSubscriptions,0,5,3);
   this.tradeSessionLimit=cap(tradeSessionLimit,1,10000,120);
@@ -128,7 +128,7 @@ export class LaunchFeed{
   ws.addEventListener('message',ev=>{
    if(this.socket!==ws||!this.running)return;
    this.counters.messages++;
-   if(this.counters.messages>this.maxMessages){
+   if(this.maxMessages>0&&this.counters.messages>this.maxMessages){
     this.state='SESSION_LIMIT_REACHED';this.running=false;
     this.journal.append({type:'launch_feed_pause',at:this.now(),
      source:'PUMPDEV',reason:'SESSION_MESSAGE_LIMIT_REACHED',coverageComplete:false});
@@ -140,6 +140,9 @@ export class LaunchFeed{
     if(wire.length>16384)throw Error('oversized');
     event=JSON.parse(wire);
    }catch{this.counters.errors++;return}
+   if(event?.type==='connectionStatus'){
+    this.upstreamConnected=event.connected===true;return;
+   }
    if(event?.type==='auth'){
     if(this.authPending)this.activate();
     return;
@@ -189,7 +192,8 @@ export class LaunchFeed{
     if(!this.canTrade())this.pauseTrade('TRADE_MESSAGE_BUDGET_REACHED');
     return;
    }
-   const launch=parseLaunch(event,this.now());if(!launch)return;
+   const launch=parseLaunch(event,this.now());
+   if(!launch){if(event?.txType==='create')this.counters.launchDecodeRejected=(this.counters.launchDecodeRejected||0)+1;return;}
    if(this.seen.has(launch.signature)){this.counters.duplicates++;return}
    this.seen.add(launch.signature);
    if(this.seen.size>4000)this.seen.delete(this.seen.values().next().value);
@@ -230,6 +234,7 @@ export class LaunchFeed{
  status(){
   return {state:this.state,enabled:this.enabled,
    counters:{...this.counters},lastEventAt:this.lastEventAt,
+   upstreamConnected:this.upstreamConnected??null,launchMessageLimit:this.maxMessages||null,
    source:this.tradeEnabled?'PUMPDEV_LAUNCH_AND_BOUNDED_WATCHED_TRADES':
     'PUMPDEV_FREE_NEW_TOKEN_ONLY',
    tradeStreamEnabled:this.tradeEnabled,tradePaused:this.tradePaused,
