@@ -8,6 +8,7 @@ import {MarketJournal,safeDay} from './journal.mjs';
 import {HeliusCollector} from './helius-collector.mjs';
 import {DailyUsageBudget} from './daily-budget.mjs';
 import {TokenIntelligence} from './token-intelligence.mjs';
+import {LaunchFeed} from './launch-feed.mjs';
 
 export function readLocalEnv(path='.env',prior=process.env){
  const result={...prior};
@@ -48,6 +49,7 @@ const tokenRegistry=new TokenIntelligence({
 const collector=new HeliusCollector({
  apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',
  journal,budget:usage,
+ programStreamEnabled:env.MI_HELIUS_PROGRAM_STREAM==='1',
  onTransaction:(tx,ctx)=>tokenRegistry.receiveTransaction(tx,ctx),
  config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??512,
@@ -56,6 +58,15 @@ const collector=new HeliusCollector({
   rpcDailyCap:env.MI_RPC_DAILY_CAP??400,
   rpcQueueCap:env.MI_RPC_QUEUE_CAP??30,
   wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
+ }
+});
+const launchFeed=new LaunchFeed({
+ journal,enabled:env.MI_OFFLINE!=='1'&&env.MI_LAUNCH_FEED_ENABLED!=='0',
+ onLaunch:launch=>{
+  tokenRegistry.receiveAnnouncement(launch);
+  // Verify reported launch signatures within the existing Helius RPC budget.
+  collector.requestVerification({signature:launch.signature,
+   program:'pumpfun',at:launch.at});
  }
 });
 const startTime=Date.now();
@@ -91,9 +102,31 @@ async function archiveIndex(){
 const server=createServer(async(req,res)=>{
  try{
   const u=new URL(req.url||'/', 'http://localhost');
-  if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_GET_ONLY'});
+  if(req.method==='POST'&&u.pathname==='/api/mi/watch'){
+   // Loopback-only. Reject browser cross-origin posts; no trading action exists.
+   const origin=req.headers.origin;
+   if(origin&&origin!==('http://127.0.0.1:'+server.address().port))
+    return json(res,403,{error:'CROSS_ORIGIN_BLOCKED'});
+   if(!String(req.headers['content-type']||'').startsWith('application/json'))
+    return json(res,415,{error:'JSON_REQUIRED'});
+   let body='',tooLarge=false;
+   for await(const piece of req){
+    body+=piece.toString();if(body.length>1024){tooLarge=true;break}
+   }
+   if(tooLarge)return json(res,413,{error:'REQUEST_TOO_LARGE'});
+   let data;
+   try{data=JSON.parse(body)}catch{return json(res,400,{error:'INVALID_JSON'})}
+   if(typeof data?.mint!=='string'||typeof data?.watching!=='boolean')
+    return json(res,400,{error:'BAD_WATCH_REQUEST'});
+   if(!tokenRegistry.setWatching(data.mint,data.watching))
+    return json(res,404,{error:'TOKEN_NOT_FOUND'});
+   return json(res,200,{ok:true,mint:data.mint,watching:data.watching,
+    mode:'BATCHED_MARKET_SNAPSHOT_MONITORING',tradeSubscription:false});
+  }
+  if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_EXCEPT_LOCAL_WATCH_PREFERENCES'});
   if(u.pathname==='/api/mi/status')
-   return json(res,200,{...collector.status(),tokens:tokenRegistry.view({limit:1}).counters,
+   return json(res,200,{...collector.status(),launchFeed:launchFeed.status(),
+    tokens:tokenRegistry.view({limit:1}).counters,
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
   if(u.pathname==='/api/mi/tokens'){
    return json(res,200,tokenRegistry.view({
@@ -145,6 +178,7 @@ server.listen(port,'127.0.0.1',()=>{
   'Helius credentials loaded locally (never displayed).':
   'HELIUS_API_KEY missing: console is offline; set it in the local .env.');
  collector.start();
+ launchFeed.start();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
    void tokenRegistry.fetchMarket();
@@ -157,6 +191,7 @@ let stopping=false;
 async function shutdown(){
  if(stopping)return;stopping=true;
  clearInterval(marketTimer);
+ launchFeed.stop();
  tokenRegistry.close();
  journal.append({type:'mi2_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
