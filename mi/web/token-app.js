@@ -185,7 +185,11 @@ function render(){
  if(!latest||paused)return;
  const grid=$('tokenGrid'),query=$('search').value,
   sort=$('sort').value;
- const tokens=latest.tokens.filter(t=>t.activity?.eligible&&matches(t,query));
+ const now=Date.now(),settings=latest.activeSettings||{};
+ const tokens=latest.tokens.filter(t=>t.activity?.eligible&&
+  now-t.market?.at<=(settings.maxMarketAgeMs||30000)&&
+  now-t.buyerSnapshot?.at<=(settings.maxBuyerAgeMs||120000)&&
+  now-t.movement?.at<=(settings.maxMovementAgeMs||90000)&&matches(t,query));
  tokens.sort((a,b)=>sort==='marketcap'?
   (b.market?.marketCapUsd??-1)-(a.market?.marketCapUsd??-1):
   sort==='volume'?(b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
@@ -241,6 +245,7 @@ async function refresh(){
   lastError=false;render();
  }catch{
   if(!lastError){text($('captureState'),'○ LOCAL FEED OFFLINE');lastError=true}
+  render();
  }finally{fetchBusy=false}
 }
 for(const button of document.querySelectorAll('[data-source]')){
