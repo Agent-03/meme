@@ -30,9 +30,22 @@ test('demo server starts and its three-list UI retains cumulative trade counts',
   assert.ok(output>0,'Ephemeral bound port must be valid');
   const root='http://127.0.0.1:'+output;
   const page=await (await fetch(root+'/',{signal:AbortSignal.timeout(3000)})).text();
-  for(const id of ['launchList','subscriptionList','entryList','launchTabCount','entryTabCount']){
-   assert.ok(page.includes('id="'+id+'"'),'Missing UI element '+id);
+  // Live pipeline remains available, but now shows DIP research only.
+  for(const id of ['pipelineLaunches','pipelineSubscriptions','pipelineEntries',
+   'candidateRows','modelRows','feedStatus','journalStatus']){
+   assert.ok(page.includes('id="'+id+'"'),'Missing focused UI element '+id);
   }
+  assert.ok(!page.includes('/app.js'),
+   'Retired dashboard JavaScript must not be loaded');
+  const focused=await (await fetch(root+'/api/focus',
+   {signal:AbortSignal.timeout(3000)})).json();
+  assert.equal(focused.view,'DIP_RECLAIM_ONLY');
+  assert.equal(focused.legacyNewEntriesEnabled,false);
+  assert.equal(focused.realOrdersEnabled,false);
+  assert.ok(Array.isArray(focused.pipeline.launches));
+  assert.ok(Array.isArray(focused.pipeline.subscriptions));
+  assert.ok(Array.isArray(focused.pipeline.entries));
+  assert.ok(focused.pipeline.totalLaunches>=3);
   const before=await (await fetch(root+'/api/state',{signal:AbortSignal.timeout(3000)})).json();
   assert.ok(before.tokens.length>=3,'Demo launches not populated');
   assert.equal(typeof before.capacity.slots,'number');
