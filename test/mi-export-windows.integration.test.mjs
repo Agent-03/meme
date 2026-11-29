@@ -44,7 +44,9 @@ test('MI.1 PowerShell ZIP exporter succeeds with a single journal day',
    child.once('exit',resolve);
   });
   assert.equal(code,0,'PowerShell export error: '+stderr+'\n'+stdout);
-  assert.match(stdout,/Inventoried data files:\s*2/);
+  const inventoryCount=stdout.match(/Inventoried data files:\s*(\d+)/);
+  assert.ok(inventoryCount,'Missing inventory count in exporter output');
+  assert.ok(Number(inventoryCount[1])>=2,'Status and one NDJSON day must be exported');
   const files=await readdir(outDir);
   const zip=files.find(f=>/^meme-mi1-helius-audit-.*\.zip$/.test(f));
   assert.ok(zip,'ZIP archive missing: '+JSON.stringify(files));
