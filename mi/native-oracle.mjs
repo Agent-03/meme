@@ -15,7 +15,7 @@ export function configureQuoteOracles(raw='[]'){
  const entries=JSON.parse(raw);if(!Array.isArray(entries)||entries.length>12)throw Error('INVALID_NATIVE_QUOTE_CONFIG');
  const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
  for(const e of entries){
-  if(!key(e.mint)||!key(e.account)||!/^([0-9a-f]{64})$/i.test(e.feed)||!Number.isInteger(e.decimals)||e.decimals<0||e.decimals>12||Object.hasOwn(QUOTE_ORACLES,e.mint))throw Error('INVALID_NATIVE_QUOTE_CONFIG');
+  if(!key(e.mint)||['11111111111111111111111111111111','So11111111111111111111111111111111111111112','EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'].includes(e.mint)||!key(e.account)||!/^([0-9a-f]{64})$/i.test(e.feed)||!Number.isInteger(e.decimals)||e.decimals<0||e.decimals>12||Object.hasOwn(QUOTE_ORACLES,e.mint))throw Error('INVALID_NATIVE_QUOTE_CONFIG');
   QUOTE_ORACLES[e.mint]={account:e.account,feed:e.feed.toLowerCase(),decimals:e.decimals,requiresMintVerification:true};
  }
  return Object.fromEntries(Object.entries(QUOTE_ORACLES).map(([symbol,o])=>[symbol,o.account]));
