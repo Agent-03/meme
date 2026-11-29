@@ -37,7 +37,8 @@ function imageAlternates(uri){
 }
 function imageFor(box,token){
  const f=box._refs;
- const first=token.imageUrl||null,alternative=token.market?.imageUrl;
+ const first=token.imageUrl||null,
+  alternative=token.marketImageUrl||token.market?.imageUrl;
  const sources=[...new Set([
   ...imageAlternates(first),...imageAlternates(alternative)
  ])];
@@ -78,8 +79,9 @@ function makeCard(t){
  const verified=el('span','venue','REPORTED');
  header.append(avatar,identity,verified);
  const primary=el('div','compact-main'),
+  capKey=el('span','metric-key','MARKET CAP'),
   cap=el('strong','big-cap','—'),change=el('span','change','—');
- primary.append(el('span','metric-key','MARKET CAP'),cap,change);
+ primary.append(capKey,cap,change);
  const meta=el('div','compact-data'),
   liq=el('strong','','—'),vol=el('strong','','—'),
   fdv=el('strong','','—');
@@ -121,7 +123,7 @@ function makeCard(t){
  footer.append(seen,watch,link);
  const provider=el('p','source-note','MARKET DATA UNKNOWN');
  card.append(header,primary,meta,activity,footer,provider);
- card._refs={...f,symbol,name,mint,verified,cap,change,liq,vol,fdv,
+ card._refs={...f,symbol,name,mint,verified,capKey,cap,change,liq,vol,fdv,
   buys,sells,buyBar,sellBar,seen,watch,link,provider};
  return card;
 }
@@ -140,7 +142,12 @@ function patchCard(card,t){
   t.identification==='VERIFIED_PUMP_CREATE_INSTRUCTION';
  text(f.verified,isVerified?'✓ VERIFIED':'REPORTED');
  f.verified.classList.toggle('new',isVerified);
- text(f.cap,fmtUsd(m.marketCapUsd));
+ const nativeCap=Number.isFinite(t.launchMarketCapSol)?
+  t.launchMarketCapSol:null;
+ text(f.capKey,Number.isFinite(m.marketCapUsd)?'MARKET CAP (USD)':
+  nativeCap!==null?'LAUNCH CAP (SOL)':'MARKET CAP');
+ text(f.cap,Number.isFinite(m.marketCapUsd)?fmtUsd(m.marketCapUsd):
+  nativeCap!==null?nativeCap.toFixed(nativeCap<10?2:1)+' SOL':'—');
  text(f.change,pct(m.change5mPct));
  f.change.className='change'+(Number.isFinite(m.change5mPct)?
   m.change5mPct>0?' up':m.change5mPct<0?' down':'':'');
