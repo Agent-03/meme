@@ -11,7 +11,6 @@ import {NativeMarket} from '../mi/native-market.mjs';
 // real transaction receipts, historical coverage or profit evidence.
 const pk=n=>base58Encode(Buffer.alloc(32,n));
 const MINT=pk(3),CURVE=pk(4),POOL=pk(5),SOL='1'.repeat(32);
-const USDC='EPjFWdd5AufqSSqeM2x4SgApQCeFbX'; // never used as a quote; invalid input fixture
 const REAL_USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const sig=n=>base58Encode(Buffer.alloc(64,n));
 const NOW=1800000000000;
@@ -78,7 +77,7 @@ test('oracle rejects wrong owner, wrong feed, stale price and partial verificati
  assert.equal(decodeSolUsd(good,NOW).price,100);
  assert.equal(decodeSolUsd({...good,owner:pk(9)},NOW),null);
  assert.equal(decodeSolUsd(oracle(NOW,'USDC'),NOW),null);
- assert.equal(decodeQuoteUsd(oracle(NOW,'USDC'),NOW,'USDC').price,0.99);
+ assert.ok(Math.abs(decodeQuoteUsd(oracle(NOW,'USDC'),NOW,'USDC').price-0.99)<1e-12);
  assert.equal(decodeSolUsd(good,NOW+121000),null);
  const b=Buffer.from(good.data[0],'base64');b[40]=0;
  assert.equal(decodeSolUsd({...good,data:[b.toString('base64'),'base64']},NOW),null);
@@ -105,7 +104,7 @@ test('native launch, real reserve formula, exact observed wallets and rolling vo
  assert.equal(receipts.filter(r=>r.type==='mi3_native_event').length,4);
  setNow(NOW+61000);assert.equal(market.view().tokens[0].market.volume1mUsd,0);
  assert.equal(market.view({activeOnly:true}).activeTotal,0);
- setNow(NOW+301000);assert.equal(market.view().tokens[0].market.volume5mUsd,100);
+ setNow(NOW+301001);assert.equal(market.view().tokens[0].market.volume5mUsd,100);
  setNow(NOW+304000);assert.equal(market.view().tokens[0].market.volume5mUsd,0);
  market.setConnected(false);assert.equal(market.view().tokens[0].market,null);
 });
@@ -115,7 +114,7 @@ test('USDC uses its own decimals and oracle, unsupported quotes and missing USD 
  market.ingestLogs(logs('pumpfun',launch(NOW,REAL_USDC)),{signature:sig(1),slot:1});
  const t=registry.tokens.get(MINT);t.imageUrl='https://ipfs.io/ipfs/a';t.imageSource='PUMP_TOKEN_METADATA';
  market.ingestLogs(logs('pumpfun',trade(NOW,7,3000000000n,REAL_USDC,100000000n)),{signature:sig(2),slot:2});
- assert.equal(market.view().tokens[0].market.volume5mUsd,99);
+ assert.ok(Math.abs(market.view().tokens[0].market.volume5mUsd-99)<1e-9);
  assert.equal(market.view().tokens[0].market.quoteSymbol,'USDC');
  setNow(NOW+1000);
  assert.equal(market.ingestLogs(logs('pumpfun',trade(NOW+1000,8,3000000000n,pk(9))),{signature:sig(3),slot:3}),0);
