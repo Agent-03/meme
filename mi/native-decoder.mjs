@@ -49,26 +49,41 @@ export function decodeNativeEvent(program,bytes){
  return null;
 }
 export function decodeLogEvents(logs){
- const stack=[],events=[],unknown=[];let rejected=0,truncated=false;
+ const stack=[],events=[],unknown=[];let rejected=0,truncated=false,failedInvocation=false;
  for(const line of Array.isArray(logs)?logs:[]){
   if(typeof line!=='string')continue;
   if(/log truncated/i.test(line)){truncated=true;continue}
   let m=line.match(/^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/);
-  if(m){const depth=Number(m[2]);if(depth<1||depth>64||depth!==stack.length+1){stack.length=0;truncated=true;continue}stack.push(m[1]);continue}
-  m=line.match(/^Program ([1-9A-HJ-NP-Za-km-z]+) (?:success|failed:.*)$/);
-  if(m){if(stack.at(-1)!==m[1]){stack.length=0;truncated=true}else stack.pop();continue}
-  const program=programOf(stack.at(-1));
+  if(m){
+   const depth=Number(m[2]);
+   if(depth<1||depth>64||depth!==stack.length+1){stack.length=0;truncated=true;continue}
+   stack.push({id:m[1],events:[]});continue;
+  }
+  m=line.match(/^Program ([1-9A-HJ-NP-Za-km-z]+) (success|failed(?::.*)?)$/);
+  if(m){
+   if(stack.at(-1)?.id!==m[1]){stack.length=0;truncated=true;continue}
+   const frame=stack.pop();
+   if(m[2]==='success'){
+    if(stack.length)stack.at(-1).events.push(...frame.events);
+    else events.push(...frame.events);
+   }else failedInvocation=true;
+   continue;
+  }
+  const program=programOf(stack.at(-1)?.id);
   m=line.match(/^Program data: ([A-Za-z0-9+/]+={0,2})$/);
   if(!program||!m||m[1].length>22000)continue;
   const bytes=Buffer.from(m[1],'base64'),event=decodeNativeEvent(program,bytes);
-  if(event)events.push({...event,payload:bytes.toString('hex')});
+  if(event)stack.at(-1).events.push({...event,payload:bytes.toString('hex')});
   else {rejected++;if(unknown.length<16)unknown.push({program,payload:bytes.toString('hex')})}
  }
- return {events,rejected,unknown,truncated:truncated||stack.length!==0};
+ return {events,rejected,unknown,failedInvocation,truncated:truncated||stack.length!==0};
 }
 export function decodeTransactionEvents(tx){
  if(tx?.meta?.err!==null)return {events:[],rejected:0,truncated:false};
  const log=decodeLogEvents(tx.meta.logMessages),inner=[];
+ // A successful outer transaction may catch an inner invocation failure.
+ // In that case only fully successful scoped log frames are admitted.
+ if(log.failedInvocation)return log;
  const groups=tx.meta.innerInstructions||[];
  for(const group of groups)for(const ix of group.instructions||[]){
   const program=programOf(ix.programId);
