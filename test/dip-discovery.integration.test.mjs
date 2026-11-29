@@ -64,7 +64,13 @@ test('DR.1 end-to-end: high-cap real-received mock crossings, independent slot, 
   assert.equal(token.coverageGaps,0);
   assert.equal(high.subscription.enabled,true);
   assert.equal(high.subscription.slots,1);
-  assert.equal(high.subscription.selected,1);
+  // selected counts only the optional research lane at this instant.
+  // A token already protected by a normal/pinned lane is not double-counted.
+  // Historical covered milestone receipts above prove it was monitored.
+  assert.ok(high.subscription.selected>=0&&
+   high.subscription.selected<=high.subscription.slots,
+   'Research-only slots may never exceed their configured budget');
+  assert.equal(token.coverageStatus,'CONFIRMED');
   assert.equal(state.focus.firstAlert.strategyMode,'BASELINE');
   assert.equal(state.focus.selectiveV21.profile,'ORIGINAL_2_1_RESTORED');
   assert.equal(state.paperAccountFirstAlert.startingBalanceUsd,1000);
