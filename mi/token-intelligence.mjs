@@ -198,12 +198,14 @@ export class TokenIntelligence{
    if(!existing.name&&launch.name)existing.name=launch.name;
    if(!existing.symbol&&launch.symbol)existing.symbol=launch.symbol;
    if(!existing.metadataUri)existing.metadataUri=safeHttps(launch.uri,{metadata:true});
+   if(existing.launchMarketCapSol==null)existing.launchMarketCapSol=launch.launchMarketCapSol??null;
    return false;
   }
   const token={mint:launch.mint,seenAt:launch.at,lastSeenAt:launch.at,
    firstSignature:launch.signature,lastSignature:launch.signature,
    firstBlockTime:null,name:launch.name||null,symbol:launch.symbol||null,
    imageUrl:null,metadataSource:'PUMPDEV_REPORTED',
+   launchMarketCapSol:launch.launchMarketCapSol??null,
    market:null,marketUpdatedAt:null,programs:['pumpfun'],
    observedRpcTransactions:0,launchObserved:false,launchAnnounced:true,
    verifiedOnchain:false,creationMethod:null,
@@ -316,7 +318,10 @@ export class TokenIntelligence{
     entry.market=market;entry.marketUpdatedAt=this.now();
     if(!entry.name&&market.name)entry.name=market.name;
     if(!entry.symbol&&market.symbol)entry.symbol=market.symbol;
-    if(market.imageUrl)entry.imageUrl=market.imageUrl;
+    if(market.imageUrl){
+     entry.marketImageUrl=market.imageUrl;
+     if(!entry.imageUrl)entry.imageUrl=market.imageUrl;
+    }
     if(!entry.metadataSource)entry.metadataSource='DEXSCREENER_TOKEN_BASE';
     this.journal.append({type:'mi2_market_snapshot',at:this.now(),
      source:'DEXSCREENER',mint,market});
@@ -334,7 +339,7 @@ export class TokenIntelligence{
   // transaction confirms them. Never mistake metadata for verification.
   const now=this.now();
   const candidates=[...this.tokens.values()].filter(x=>
-   x.metadataUri&&!x.imageUrl&&
+   x.metadataUri&&(!x.imageUrl||x.imageSource!=='PUMP_TOKEN_METADATA')&&
    (x.metadataTryCount||0)<4&&
    (x.metadataNextTryAt||0)<=now&&
    !this.metadataInFlight?.has(x.mint))
@@ -343,6 +348,8 @@ export class TokenIntelligence{
    .slice(0,4);
   if(!candidates.length)return;
   this.metadataInFlight??=new Set();
+  if(this.metadataBusy)return;
+  this.metadataBusy=true;
   await Promise.all(candidates.map(async token=>{
    this.metadataInFlight.add(token.mint);
    this.counters.metadataRequests++;
@@ -396,6 +403,7 @@ export class TokenIntelligence{
    }
    this.metadataInFlight.delete(token.mint);
   }));
+  this.metadataBusy=false;
   this.persist();
  }
  view({query='',limit=100,sort='recent'}={}){
