@@ -3081,7 +3081,9 @@ function focusedDipView(now=Date.now()){
    const u=new URL(t.image);
    if(u.protocol!=='https:'||!u.hostname||u.username||u.password)return null;
    const host=u.hostname.toLowerCase();
-   if(host==='localhost'||host==='127.0.0.1'||host==='::1'||host.endsWith('.local'))
+   if(host==='localhost'||host==='127.0.0.1'||host==='::1'||
+      host.endsWith('.local')||host.startsWith('[')||
+      /^(?:10|127|0|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))\./.test(host))
     return null;
    return u.href;
   }catch{return null}
@@ -3144,6 +3146,7 @@ function focusedDipView(now=Date.now()){
    mint:g.mint,name:items.get(g.mint)?.name??null,
    symbol:items.get(g.mint)?.symbol??null,
    imageUrl:publicImage(items.get(g.mint)),
+   pricePath:safeSeries(dipDiscovery.records.get(g.mint)?.samples||[]),
    fiveSecond:items.has(g.mint)?rollup(items.get(g.mint).trades||[],5000,now):null,
    at:g.lastAt??g.at??null,
    observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
@@ -3230,6 +3233,7 @@ function focusedDipView(now=Date.now()){
    openedAt:p.entryAt,stakeUsd:p.stakeUsd,
    modeledNetUsd:p.status==='CLOSED'?p.modeledNetUsd:null
   })),
+  researchControls:{minModeledCloses:safety.controls?.minCompleted??null},
   evidence:{
    quoteBackedRoundTrips:0,realProfitVerified:false,
    modeledOnly:true,forwardLockedAt:validation.lockedAt,
