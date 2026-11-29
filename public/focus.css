@@ -437,3 +437,14 @@ footer{padding-top:20px}
  .ops-reason{max-width:48%}
  .ops-badge{font-size:8px}
 }
+
+.audit-helper{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;
+ padding:12px 14px;margin-top:14px;border:1px solid #3b4747;border-radius:8px;
+ background:linear-gradient(90deg,#1b2422,#1a1e20)}
+.audit-helper strong{display:block;color:#e4f2e9;font-size:11px}
+.audit-helper small{display:block;color:#98ada3;font-size:10px;margin-top:3px}
+.audit-helper code{font-family:Consolas,ui-monospace,monospace;font-size:11px;
+ color:#b9e8ca;padding:8px 10px;border:1px solid #465b50;border-radius:6px;
+ background:#111c18;user-select:all;white-space:nowrap}
+@media(max-width:660px){.audit-helper{align-items:stretch}
+ .audit-helper code{white-space:normal;overflow-wrap:anywhere}}
