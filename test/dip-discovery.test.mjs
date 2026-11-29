@@ -81,9 +81,12 @@ test('stale SOL/USD reference or unconfirmed feed cannot manufacture a crossing'
  assert.equal(d.totalCrossings[15000],0);
  const bad=tick(d,T+400,30000,4,{feedHealthy:false});
  assert.equal(bad.accepted,false);
- assert.equal(d.records.get(mint).coverageStatus,'GAP');
- d.coverage({mint,at:T+450,kind:'CONFIRMED'});
- tick(d,T+500,31000,5);
+ assert.equal(d.records.get(mint).coverageStatus,'CONFIRMED',
+  'Unhealthy feed must not fake a provider unsubscribe');
+ // Health can recover under the SAME subscription; the first later trade
+ // creates a fresh baseline and cannot bridge the unknown interval.
+ const resumed=tick(d,T+500,31000,5);
+ assert.equal(resumed.accepted,true);
  assert.equal(d.totalCrossings[30000],0);
 });
 test('trade observation gap resets price continuity even when provider ACK remains',()=>{
