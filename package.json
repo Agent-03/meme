@@ -15,7 +15,7 @@
     "sentiment:replay": "node scripts/sentiment-replay.mjs",
     "audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788",
     "mi:start": "node mi/server.mjs",
-    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs",
+    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs test/mi2b-launch-watch.test.mjs",
     "legacy:start": "node server.mjs",
     "legacy:audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-audit.ps1 -Port 8788",
     "mi:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788"
