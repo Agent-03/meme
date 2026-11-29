@@ -340,9 +340,9 @@ export class DipPaperEngine{
    !Array.isArray(raw.pending)||!Array.isArray(raw.events))
    throw Error('Invalid DR5 paper checkpoint');
   const e=new DipPaperEngine(rules);
-  // Account rules must not silently change on restart.
-  if(raw.rulesAtCapture?.startingCashUsd!==e.rules.startingCashUsd||
-   raw.rulesAtCapture?.stakeUsd!==e.rules.stakeUsd)
+  // Entire pre-registered exit logic must remain unchanged. A stop,
+  // target or time-window update cannot silently rewrite open outcomes.
+  if(JSON.stringify(raw.rulesAtCapture)!==JSON.stringify(e.rules))
    throw Error('DR5_ACCOUNT_RULE_DRIFT');
   for(const m of DIP_ENTRY_MODELS){
    const a=raw.accounts?.[m];
