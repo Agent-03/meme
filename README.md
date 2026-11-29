@@ -1,3 +1,16 @@
+## R.10A — Execution evidence repair (MODEL_ONLY, never a verified fill)
+
+The November 29 audit found contradictory `quoteContextResolved` semantics between the receive journal and model. R.10A fixes that mismatch and adds a source-only native-SOL PumpSwap corroboration path for **hypothetical reserve scenarios**. Missing flags remain `null`, explicit `false` remains blocked, and any inconsistent canonical pool, mint, quote currency, decimals, amount or reserves still blocks a model. No executable buy/sell route or actual fill is claimed.
+
+Read `EXECUTION-EVIDENCE-R10A.md` for field evidence policy and caveats.
+
+- `GET /api/execution-evidence`: current-process counters, provider-vs-corroborated quote status, all failed independent gates and a bounded recent-receipt trace.
+- `GET /api/focus.executionEvidence`: same results shown on the charcoal console's **Execution Evidence** panel.
+- `npm.cmd run audit:export`: captures the report and future received journal provenance in the full research ZIP.
+- Run `node --test test/quote-context-repair.test.mjs test/execution-evidence.integration.test.mjs`, then `npm.cmd test`; do not promote experiments based on MODEL_ONLY results.
+
+---
+
 ## One-ZIP audit export (all retained research evidence)
 
 For a complete review of the **actual retained** Meme Radar dataset, keep the server running locally on port 8788 and run this in a second PowerShell terminal:
