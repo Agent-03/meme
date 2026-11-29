@@ -2,6 +2,7 @@ import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
 import {SubscriptionHygiene,hasLegacyOpenExposure} from './subscription-hygiene.mjs';
+import {OrganicVolumeExpansion} from './organic-volume-expansion.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,rollup,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
@@ -386,6 +387,39 @@ function journalDipEntryResearchEvents(events){
  if(!events?.length)return;
  for(const receipt of events)record(receipt);
  saveDipEntryResearch();
+}
+// Independent research-only OVE observation ledger (never a paper order).
+const organicFile='.data/organic-volume-expansion.json';
+let organic=new OrganicVolumeExpansion({
+ enabled:process.env.ORGANIC_VOLUME_RESEARCH_ENABLED!=='0'
+});
+let organicWarning=null,organicSaveTimer=null;
+if(!demo)try{
+ organic=OrganicVolumeExpansion.restore(
+  JSON.parse(readFileSync(organicFile,'utf8')),
+  {enabled:organic.rules.enabled});
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  organicWarning='OVE ledger recovery failed: '+String(error?.message||error).slice(0,110);
+  organic.rules.enabled=false;
+ }
+}
+function saveOrganic(){
+ if(demo||organicWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const tmp=organicFile+'.tmp';
+  writeFileSync(tmp,JSON.stringify(organic.serialize()));
+  renameSync(tmp,organicFile);
+ }catch(error){
+  organicWarning='OVE ledger write failed: '+String(error?.message||error).slice(0,110);
+  organic.rules.enabled=false;
+ }
+}
+function queueOrganicSave(){
+ if(demo||organicWarning||organicSaveTimer)return;
+ organicSaveTimer=setTimeout(()=>{organicSaveTimer=null;saveOrganic()},400);
+ organicSaveTimer.unref?.();
 }
 // DR.5–DR.8 independent, read-only outcomes research. DR.5 balances are
 // hypothetical and completely isolated from all existing paper strategies.
@@ -1413,7 +1447,7 @@ async function shutdown(){
   saveDipStructure();
   saveDipEntryResearch();
   saveDipPaper();
-  saveDipForward();
+  saveDipForward();saveOrganic();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2129,6 +2163,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
 function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
+ if(organic.interrupt(t.mint,at,reason))queueOrganicSave();
  marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
  if(dipStructure.rules.enabled){
   journalDipStructureEvents(dipStructure.interrupt(t.mint,at,reason));
@@ -2481,6 +2516,25 @@ function handleMessage(raw){
       journalDipPaperEvents(dipPaper.interrupt(t.mint,now,failedReason));
       queueDipPaperSave();
      }
+    }
+    // OVE watches only independently accepted and ordered DR.1 price receipts.
+    // Risk verification must be fresh; never turn an unknown risk into approval.
+    if(organic.rules.enabled&&highCap?.accepted){
+     const source=dipDiscovery.records.get(t.mint);
+     const riskAtReceipt=rugRisk.assess(t.mint,{now,discovery:source});
+     const observation=organic.observe({
+      mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+      sourceSegment:source?.segment,sequence:t.paperSeq,
+      side:trade.side,sol:trade.sol,wallet:trade.wallet,
+      risk:riskAtReceipt,feedHealthy:healthyTrade,
+      coverageConfirmed:source?.coverageStatus==='CONFIRMED'
+     });
+     for(const evt of observation.events)record(evt);
+     if(observation.changed||observation.events.length)queueOrganicSave();
+    }else if(organic.rules.enabled&&highCap&&!highCap.accepted&&
+     highCap.reason!=='OUT_OF_ORDER_OR_DUPLICATE'){
+     if(organic.interrupt(t.mint,now,'UNVERIFIED_PRICE_RECEIPT'))
+      queueOrganicSave();
     }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
@@ -3195,6 +3249,7 @@ function focusedDipView(now=Date.now()){
   realOrdersEnabled:false,verifiedRealFills:0,
   legacyNewEntriesEnabled,
   subscriptionHygiene:subscriptionHygiene.snapshot(now,15),
+  organicVolumeExpansion:organic.summary(10),
   pipeline:{
    totalLaunches:launches,
    activeSubscriptions:confirmed.size,
