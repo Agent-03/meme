@@ -2196,6 +2196,16 @@ function handleMessage(raw){
      });
      if(accepted)queueRugRiskSave();
     }
+    // A source trade rejected due to missing/stale price, subscription,
+    // or health evidence invalidates DR3 continuity immediately. DR1
+    // can reset a segment internally without incrementing its segment ID,
+    // so a later fresh quote MUST NOT bridge the rejected observation.
+    if(dipStructure.rules.enabled&&highCap&&!highCap.accepted&&
+     highCap.reason!=='OUT_OF_ORDER_OR_DUPLICATE'){
+     journalDipStructureEvents(dipStructure.interrupt(t.mint,now,
+      'DR1_UNVERIFIED_OBSERVATION_'+(highCap.reason||'UNKNOWN')));
+     queueDipStructureSave();
+    }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
     // account ledgers. Risk context is frozen at the exact transition.
