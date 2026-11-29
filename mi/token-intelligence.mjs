@@ -106,6 +106,11 @@ export function extractTokenIdentities(transaction,{signature,program,at=Date.no
 }
 export function safeHttps(input,{metadata=false}={}){
  if(typeof input!=='string'||input.length>650)return null;
+ if(input.startsWith('ipfs://')){
+  const key=input.slice(7);
+  if(!/^[A-Za-z0-9]{40,110}$/.test(key))return null;
+  input='https://ipfs.io/ipfs/'+key;
+ }
  try{
   const u=new URL(input);if(u.protocol!=='https:'||u.username||u.password||
    u.port||u.hash||!u.hostname.includes('.')||/^\d+\.\d+\.\d+\.\d+$/.test(u.hostname)||
@@ -129,8 +134,7 @@ export function parseDexPair(raw,mint,at=Date.now()){
  list.sort((a,b)=>(nonneg(b.liquidity?.usd)||0)-(nonneg(a.liquidity?.usd)||0));
  const p=list[0],tx=p.txns?.m5||{};
  const price=Number(p.priceUsd);
- const pct=nonneg(p.priceChange?.m5)===null&&finite(p.priceChange?.m5)?
-  p.priceChange.m5:finite(p.priceChange?.m5)?p.priceChange.m5:null;
+ const pct=finite(p.priceChange?.m5)?p.priceChange.m5:null;
  return {
   source:'DEXSCREENER_PRIMARY_PAIR_SNAPSHOT',at,pair:p.pairAddress,
   dexId:tiny(p.dexId),name:tiny(p.baseToken?.name)||null,
@@ -224,7 +228,7 @@ export class TokenIntelligence{
    if(!existing)this.counters.uniqueTokens++;
    if(this.tokens.size>this.maxTokens){
     const oldest=[...this.tokens.values()].sort((a,b)=>a.lastSeenAt-b.lastSeenAt)[0];
-    if(oldest)this.tokens.delete(oldest.mint);
+    if(oldest){this.tokens.delete(oldest.mint);this.pending.delete(oldest.mint)}
    }
   }
   if(!this.persistTimer){
