@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#08090b">
+<title>MEME RADAR — DIP RECLAIM</title>
+<link rel="stylesheet" href="/focus.css">
+<script src="/focus.js" defer></script>
+</head>
+<body>
+<div class="shell">
+ <header class="header">
+  <div class="brand">
+   <span class="brand-mark">M//</span>
+   <div><strong>MEME RADAR</strong><small>DIP RECLAIM · ONE RESEARCH SYSTEM</small></div>
+  </div>
+  <div class="status">
+   <span class="mode" id="mode">RESEARCH ONLY</span>
+   <span class="live" id="connection"><i></i> CONNECTING</span>
+  </div>
+ </header>
+ <main>
+  <section class="heading" aria-label="Research overview">
+   <div>
+    <h1>DIP RECLAIM</h1>
+    <p>Find high-cap impulses, observe the pullback, test the reclaim. No live orders.</p>
+   </div>
+   <span class="big-status" id="qualification">NOT VALIDATED</span>
+  </section>
+  <section class="stats" aria-label="DIP RECLAIM metrics">
+   <article><span>15K+ OBSERVED</span><strong id="countObserved">—</strong><small>Covered candidates only</small></article>
+   <article><span>ELIGIBLE NOW</span><strong id="countEligible">—</strong><small>Still within monitoring window</small></article>
+   <article><span>ACTIVE SETUPS</span><strong id="countSetups">—</strong><small>Observed hypotheses</small></article>
+   <article><span>MODELED ENTRIES</span><strong id="countEntries">—</strong><small>Not filled orders</small></article>
+  </section>
+  <div class="columns">
+   <section class="panel market" aria-labelledby="marketTitle">
+    <div class="panel-head">
+     <div><h2 id="marketTitle">High-cap watch</h2><p>Only tokens the feed actually observed</p></div>
+     <div class="filters" role="group" aria-label="Filter candidates">
+      <button type="button" data-filter="all" aria-pressed="true" class="active">All</button>
+      <button type="button" data-filter="eligible" aria-pressed="false">Eligible</button>
+      <button type="button" data-filter="setups" aria-pressed="false">Setups</button>
+     </div>
+    </div>
+    <div class="market-head" aria-hidden="true"><span>TOKEN</span><span>OBSERVED FDV</span><span>STRUCTURE / RISK</span></div>
+    <div id="candidateRows" class="candidate-rows" aria-live="polite">
+     <p class="empty">Connecting to research feed…</p>
+    </div>
+    <div id="candidateDetail" class="candidate-detail" hidden></div>
+    <div class="foot-note">No token is classified as safe to buy. Observed FDV ≠ executable buy/sell quote.</div>
+   </section>
+   <section class="panel models" aria-labelledby="modelsTitle">
+    <div class="panel-head">
+     <div><h2 id="modelsTitle">Entry-model evidence</h2><p>Three tests inside one DIP RECLAIM strategy</p></div>
+    </div>
+    <div id="modelRows" class="model-rows" aria-live="polite">
+     <p class="empty">No strategy evidence yet.</p>
+    </div>
+    <div class="evidence-footer">
+     <span>UNRESOLVED MODEL POSITIONS</span>
+     <strong id="countUnresolved">—</strong>
+    </div>
+    <div class="evidence-footer">
+     <span>VERIFIED EXECUTABLE ROUND TRIPS</span>
+     <strong id="verifiedTrades">0</strong>
+    </div>
+    <div class="foot-note">All P/L figures are hypothetical reserve-based scenarios. No profitability claim.</div>
+   </section>
+  </div>
+  <section class="integrity" aria-label="Research integrity">
+   <div class="integrity-title"><h2>System integrity</h2><span id="lastRefresh">—</span></div>
+   <div class="integrity-grid">
+    <div><span>DATA FEED</span><strong id="feedStatus">—</strong></div>
+    <div><span>TRACKING</span><strong id="feedSlots">—</strong></div>
+    <div><span>SOL / USD</span><strong id="fxStatus">—</strong></div>
+    <div><span>JOURNAL</span><strong id="journalStatus">—</strong></div>
+   </div>
+   <p id="systemWarning" class="system-warning">Loading coverage and data integrity…</p>
+   <div class="exports">
+    <span>Research exports</span>
+    <a href="/api/dip-paper?format=csv" download>Paper ledger</a>
+    <a href="/api/profitability-survival?format=csv" download>Profitability audit</a>
+    <a href="/api/dip-forward-validation?format=csv" download>Forward validation</a>
+   </div>
+  </section>
+ </main>
+ <footer><span>MEME RADAR · SINGLE-STRATEGY RESEARCH</span><span>HISTORICAL LEGACY STRATEGIES ARCHIVED · NO REAL ORDERS</span></footer>
+</div>
+</body>
+</html>
