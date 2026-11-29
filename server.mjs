@@ -596,11 +596,15 @@ function journalState(){return journal?journal.status():{
  writeFailures:0,healthy:false,fullyFlushed:false,hasKnownGaps:false,
  lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
 }};
+// Focused console is now the default. Old strategy histories remain readable,
+ // and pre-existing positions still follow saved exit rules; new legacy
+ // research entries are paused unless explicitly opted back in.
+const legacyNewEntriesEnabled=process.env.LEGACY_NEW_ENTRIES_ENABLED==='1';
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
 const dipResearchSlots=Math.max(0,Math.min(3,
- Math.floor(Number(process.env.DIP_DISCOVERY_SLOTS??1))));
+ Math.floor(Number(process.env.DIP_DISCOVERY_SLOTS??3))));
 if(!Number.isFinite(dipResearchSlots))
  throw Error('Invalid DR.1 slot budget');
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
@@ -1704,6 +1708,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
  if(!prior&&feedHealth(now).newEntriesPaused)return false;
+ if(!prior&&!legacyNewEntriesEnabled)return false;
  if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
  // Require a cap from the SAME observed trade for a paper fill.
@@ -1784,6 +1789,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
 function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
+ if(!prior&&!legacyNewEntriesEnabled)return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1817,7 +1823,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 }
 function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
- if(!firstAlertStudy.rules.enabled)return false;
+ if(!firstAlertStudy.rules.enabled||!legacyNewEntriesEnabled)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?
   cap*solUsd:null;
@@ -1859,6 +1865,7 @@ function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!selectiveRules.enabled)return false;
  const prior=selectivePositions.get(t.mint)||null;
+ if(!prior&&!legacyNewEntriesEnabled)return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1887,6 +1894,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,tradeSol=null){
  if(!v21Rules.enabled)return false;
  const prior=v21Positions.get(t.mint)||null;
+ if(!prior&&!legacyNewEntriesEnabled)return false;
  if(!prior&&!newAlert&&!isNewTrade)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1947,6 +1955,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  if(!runnerHoldRules.enabled)return false;
  const firstAlert=firstAlertPositions.get(t.mint)||null;
  const prior=runnerHoldPositions.get(t.mint)||null;
+ if(!prior&&!legacyNewEntriesEnabled)return false;
  if(!prior&&!(isNewTrade&&firstAlert?.status==='OPEN'&&
   firstAlert.entrySequence===(t.paperSeq??0)&&firstAlert.openedAt===now))return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
@@ -1977,6 +1986,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 function updateFirstRunner(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!firstRunnerRules.enabled)return false;
  const previous=firstRunnerPositions.get(t.mint)||null;
+ if(!previous&&!legacyNewEntriesEnabled)return false;
  const signal=t.pendingFirstRunnerSignal??null;
  if(!previous&&!signal)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
@@ -2049,7 +2059,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
   !firstRunnerPositions.has(t.mint))updateSignal(t,now);
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
- if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
+ if(legacyNewEntriesEnabled&&!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
   t.entryPinnedAt=now;
   t.firstSignal={
    at:now,setupType:result.setupType,capUsd:result.capUsd,capSol:t.capSol,
