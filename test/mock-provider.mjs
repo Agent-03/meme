@@ -32,7 +32,13 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=process.env.TEST_MOCK_DIP_PULLBACK==='1'?
+  const caps=process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'?
+   // Distinct observed receipts: impulse, 29% dip, DR3 reclaim,
+   // later retest touch, two subsequent independent buys and
+   // 5%-12% continuation, then a price return to the prior high.
+   [100,120,135,150,180,200,185,170,155,145,142,
+    143,147,151,155,158,160,165,166,170,205]:
+   process.env.TEST_MOCK_DIP_PULLBACK==='1'?
    // Forward-received 10K to 20K impulse, ~29% dip, subsequent buy
    // recovery and return to prior high, no fabricated earlier labels.
    [100,120,135,150,180,200,185,170,155,145,142,143,147,151,
@@ -53,7 +59,9 @@ class MockProviderSocket{
    'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB','WalletA','WalletC'];
   caps.forEach((cap,i)=>{
    setTimeout(()=>{
-    const e={mint:MINT,txType:process.env.TEST_MOCK_DIP_PULLBACK==='1'&&
+    const e={mint:MINT,txType:
+     (process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'||
+      process.env.TEST_MOCK_DIP_PULLBACK==='1')&&
      i>=7&&i<=10?'sell':
       process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',
       traderPublicKey:wallets[i],
