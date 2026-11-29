@@ -1,3 +1,35 @@
+# MEME RADAR 2.0 — MI.2 VERIFIED TOKEN INTELLIGENCE (ACTIVE)
+
+**New main screen: decoded token cards ONLY.** Every visible mint must be
+identified from a successful targeted Helius RPC transaction. Images, provider
+market cap, FDV, liquidity, volume and 5-minute buy/sell counts appear when a
+matching DEX Screener token-pair snapshot or safe metadata URI supports them.
+Unknown statistics remain blank. Buy/sell numbers are TRANSACTION COUNTS,
+not independently verified distinct buyer and seller wallets.
+
+MI.1R also separates program mentions from successful invocations, fixes
+Solana v1 RPC, prioritizes creation decoding, shrinks uninteresting log
+storage and persists the UTC-day Helius byte/RPC budget over app restarts.
+The backend remains read-only; historical strategy engines are not started.
+
+Run the MI.2 branch with your existing local Helius key:
+
+    git fetch origin
+    git switch feature/mi2-token-intelligence-cost-repair
+    git pull --ff-only origin feature/mi2-token-intelligence-cost-repair
+    notepad .env
+    npm.cmd run mi:test
+    npm.cmd test
+    npm.cmd start
+
+Open http://127.0.0.1:8788/
+The feed starts empty until genuinely decoded tokens are present.
+Run npm.cmd run audit:export to capture raw journals and token snapshots.
+Read MI2-VERIFIED-TOKEN-INTELLIGENCE.md for updated .env values, truthful
+metrics limitations, budget warnings, provenance and acceptance criteria.
+
+---
+
 # MEME RADAR 2.0 — HELIUS MARKET INTELLIGENCE (NEW DEFAULT)
 
 **MI.1 is the active application in this branch.** It is a clean, local,
