@@ -107,7 +107,7 @@ export function extractTokenIdentities(transaction,{signature,program,at=Date.no
 const IPFS_HOSTS=new Set(['ipfs.io','gateway.pinata.cloud','pump.mypinata.cloud',
  'nftstorage.link','cf-ipfs.com','ipfs.filebase.io','dweb.link','w3s.link']);
 const METADATA_HOSTS=new Set([...IPFS_HOSTS,'arweave.net','gateway.irys.xyz']);
-export function safeHttps(input,{metadata=false}={}){
+export function safeHttps(input,{metadata=false,preserveGateway=false}={}){
  if(typeof input!=='string'||input.length>650)return null;
  input=input.trim();
  if(input.startsWith('ipfs://')){
@@ -126,7 +126,7 @@ export function safeHttps(input,{metadata=false}={}){
    /(^|\.)localhost$/i.test(u.hostname))return null;
   // Convert content-addressed gateway subdomains to an allowlisted path.
   const sub=u.hostname.match(/^([a-z0-9]{40,110})\.ipfs\.(dweb\.link|w3s\.link|nftstorage\.link|ipfs\.io)$/);
-  if(sub)return 'https://ipfs.io/ipfs/'+sub[1]+u.pathname+u.search;
+  if(sub)return preserveGateway?u.href:'https://ipfs.io/ipfs/'+sub[1]+u.pathname+u.search;
   if(metadata&&!METADATA_HOSTS.has(u.hostname.toLowerCase()))return null;
   return u.href;
  }catch{return null}
@@ -148,7 +148,7 @@ async function fetchMetadataResponse(fetchFn,url){
   if(![301,302,303,307,308].includes(response.status))return response;
   const location=response.headers?.get?.('location');
   if(!location)throw Error('METADATA_REDIRECT_MISSING');
-  url=safeHttps(new URL(location,url).href,{metadata:true});
+  url=safeHttps(new URL(location,url).href,{metadata:true,preserveGateway:true});
   if(!url)throw Error('METADATA_REDIRECT_BLOCKED');
  }
  throw Error('METADATA_REDIRECT_LIMIT');
@@ -453,7 +453,7 @@ export class TokenIntelligence{
       metadataUri:url});
      resolved=true;break;
     }catch{
-     // Try at most one alternative safe IPFS gateway. Failed fetches
+     // Try bounded alternate safe IPFS gateways. Failed fetches
      // remain observable; no fake image or silent success.
     }
    }
@@ -501,7 +501,10 @@ export class TokenIntelligence{
   return {at:now,source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
    total:this.tokens.size,shown:Math.min(Math.max(1,limit),selected.length),
    tokens:tokenViews,
-   counters:{...this.counters},readOnly:true,
+   counters:{...this.counters,imageCoverage:{total:this.tokens.size,
+    withImageUrl:[...this.tokens.values()].filter(x=>!!(x.imageUrl||x.marketImageUrl)).length,
+    withMetadataUri:[...this.tokens.values()].filter(x=>!!x.metadataUri).length,
+    pendingMetadata:this.metadataInFlight?.size||0}},readOnly:true,
    caveat:'PumpDev launch announcements are not independently on-chain verified. Helius confirms a sampled subset; DEX market data is third-party and buy/sell counts are not distinct wallets.'};
  }
  close(){clearTimeout(this.persistTimer);this.persist()}
