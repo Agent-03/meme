@@ -66,12 +66,22 @@ test('stalled launch-only provider warns and pauses discovery, then resumes on a
   assert.equal(health.feed.status,'HEALTHY');
   assert.equal(health.feed.source,'received_trades');
  }finally{
+  // On Windows SIGTERM can terminate a child before its journal close handler
+  // flushes buffered observations. Verify durability while it is still alive.
+  const directory=join(cwd,'.data/journal');
+  for(let attempt=0;attempt<30;attempt++){
+   const names=await readdir(directory).catch(()=>[]);
+   const lines=(await Promise.all(names.filter(n=>n.endsWith('.ndjson'))
+    .map(n=>readFile(join(directory,n),'utf8').catch(()=>'')))).join('');
+   if(lines.includes('"type":"feed_health_transition"')&&
+      lines.includes('"to":"STALE"')&&lines.includes('"to":"HEALTHY"'))break;
+   await wait(100);
+  }
   if(child.exitCode===null){
    child.kill('SIGTERM');
    await Promise.race([new Promise(resolve=>child.once('exit',resolve)),wait(2500)]);
    if(child.exitCode===null)child.kill('SIGKILL');
   }
-  const directory=join(cwd,'.data/journal');
   const names=await readdir(directory).catch(()=>[]);
   const textData=(await Promise.all(names.filter(n=>n.endsWith('.ndjson'))
    .map(n=>readFile(join(directory,n),'utf8')))).join('');
