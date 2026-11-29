@@ -222,7 +222,8 @@ export class RugRiskEngine{
   if(authority?.freezeAuthority)base.riskFlags.push('FREEZE_AUTHORITY_ACTIVE');
   for(const flag of authority?.flags||[]){
    if(flag.startsWith('TOKEN_2022_')&&!flag.includes('UNPARSED')&&
-    !flag.includes('PARTIAL'))base.riskFlags.push(flag);
+    !flag.includes('UNREVIEWED')&&!flag.includes('PARTIAL'))
+    base.riskFlags.push(flag);
   }
   if(base.flow.creatorSellSol!==null&&
    base.flow.creatorSellSol>=this.rules.creatorCautionSellSol){
