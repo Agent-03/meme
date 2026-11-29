@@ -36,6 +36,48 @@ function statusText(s){
  if(s==='AUDIT_FAILED')return 'AUDIT FAILED';
  return 'NOT VALIDATED';
 }
+function renderPipeline(data){
+ const pipeline=data.pipeline||{};
+ set('pipelineTotal',fmt(pipeline.totalLaunches)+' total launches');
+ set('pipelineLaunchCount',fmt(pipeline.totalLaunches));
+ set('pipelineSubscriptionCount',fmt(pipeline.activeSubscriptions));
+ set('pipelineEntryCount',fmt(pipeline.researchEntriesTotal));
+ const rows=[
+  {element:'pipelineLaunches',items:pipeline.launches||[],
+   empty:'Waiting for detected launches.',type:'launch'},
+  {element:'pipelineSubscriptions',items:pipeline.subscriptions||[],
+   empty:'No active trade subscriptions.',type:'subscription'},
+  {element:'pipelineEntries',items:pipeline.entries||[],
+   empty:'No DIP reclaim hypotheses observed yet.',type:'entry'}
+ ];
+ for(const {element,items,empty,type} of rows){
+  const dest=$(element),fragment=document.createDocumentFragment();
+  for(const t of items){
+   const row=el('div','pipeline-token');
+   const left=el('div','pipeline-identity');
+   const symbol=type==='entry'?
+    (data.candidates||[]).find(x=>x.mint===t.mint)?.symbol:
+    t.symbol;
+   left.append(el('strong',null,symbol||t.mint.slice(0,9)),
+    el('small',null,type==='entry'?'DIP '+upper(t.status):
+     t.name||t.mint.slice(0,12)));
+   const right=el('div','pipeline-info');
+   right.append(el('strong',null,fdv(t.observedFdvUsd)));
+   const text=type==='entry'?
+    (t.modelEvidence?.length?
+     t.modelEvidence.map(x=>models[x]||upper(x)).join(' / '):
+     'RECLAIM OBSERVED · MODEL PENDING'):
+    type==='subscription'?t.confirmed?'TRACKING':
+     t.requested?'REQUESTED':'OBSERVING':
+    stageText(t.stage);
+   right.append(el('small',null,text));
+   row.append(left,right);
+   fragment.append(row);
+  }
+  if(!items.length)fragment.append(el('p','empty',empty));
+  dest.replaceChildren(fragment);
+ }
+}
 function renderCandidates(data){
  const all=Array.isArray(data.candidates)?data.candidates:[];
  const shown=all.filter(x=>filter==='eligible'?x.eligible:
@@ -154,7 +196,7 @@ function render(data){
  const problem=issues.length?issues.join(' · '):
   'Feed and local accounting checks appear healthy; execution and profitability remain unverified.';
  set('systemWarning',problem.slice(0,620));
- renderCandidates(data);renderModels(data);
+ renderPipeline(data);renderCandidates(data);renderModels(data);
 }
 async function refresh(){
  if(inflight){rerun=true;return}
