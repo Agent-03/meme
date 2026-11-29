@@ -76,3 +76,40 @@ class MockProviderSocket{
  close(){if(this.readyState===3)return;this.readyState=3;this.emit('close')}
 }
 globalThis.WebSocket=MockProviderSocket;
+
+
+// TEST-ONLY read-only Solana JSON-RPC fixture. Production never imports this.
+if(process.env.TEST_MOCK_RUG_RPC==='1'){
+ const originalFetch=globalThis.fetch;
+ let calls=0;
+ globalThis.fetch=async(url,options)=>{
+  if(!String(url).startsWith('https://mock-rug-rpc.invalid/'))
+   return originalFetch(url,options);
+  const {method,params}=JSON.parse(options.body);
+  if(!['getAccountInfo','getTokenSupply','getTokenLargestAccounts'].includes(method))
+   throw Error('Mock RPC refuses non-read-only methods');
+  if(params[0]!==MINT)throw Error('Mock RPC mint mismatch');
+  calls++;
+  let result;
+  if(method==='getAccountInfo')result={
+   context:{slot:91000},value:{
+    owner:'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
+    data:{parsed:{type:'mint',info:{
+     decimals:6,
+     mintAuthority:'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+     freezeAuthority:null
+    }}}
+   }
+  };
+  if(method==='getTokenSupply')result={
+   context:{slot:91001},value:{amount:'1000000000'}};
+  if(method==='getTokenLargestAccounts')result={
+   context:{slot:91001},value:[
+    {address:'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC',amount:'200000000'},
+    {address:'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD',amount:'90000000'}
+   ]
+  };
+  return {ok:true,status:200,
+   text:async()=>JSON.stringify({jsonrpc:'2.0',id:1,result})};
+ };
+}
