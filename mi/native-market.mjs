@@ -6,7 +6,7 @@ import {decodeQuoteUsd,oracleFresh,QUOTE_ORACLES} from './native-oracle.mjs';
 import {safeHttps,validMint,ACTIVE_DEFAULTS} from './token-intelligence.mjs';
 const SOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
 const USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
-const quoteOf=m=>m===SOL||m===ZERO?'SOL':m===USDC?'USDC':null;
+const quoteOf=m=>m===SOL||m===ZERO?'SOL':m===USDC?'USDC':Object.hasOwn(QUOTE_ORACLES,m)?m:null;
 const num=x=>{const n=Number(x);return Number.isFinite(n)?n:null};
 const positive=x=>num(x)>0;
 const WINDOW=300000,MAX_ROWS=10000;
@@ -16,7 +16,7 @@ export class NativeMarket{
   this.registry=registry;this.journal=journal;this.now=now;this.settings={...ACTIVE_DEFAULTS,...settings};
   this.transport=transport;this.oracles=new Map();this.oracleHistory=new Map();this.states=new Map();this.pools=new Map();this.seen=new Map();
   this.startedAt=now();this.windowSince=this.startedAt;this.connected=false;
-  this.pendingRecovery=new Map();this.recoveredPools=new Map();this.quoteCounts=new Map();this.recovery=null;
+  this.verifiedQuoteMints=new Set();this.pendingRecovery=new Map();this.recoveredPools=new Map();this.quoteCounts=new Map();this.recovery=null;
   this.counters={launches:0,trades:0,unsupportedQuote:0,unknownMint:0,unknownPool:0,
    decodeRejected:0,emptyTransactions:0,truncatedLogs:0,duplicates:0,latePrice:0,unpricedTrades:0,overflow:0,gaps:0};
   // Recover only factual identities, not prior-session rolling windows.
@@ -92,6 +92,11 @@ export class NativeMarket{
   for(const pool of this.recoveredPools.values())if(pool.mint===mint)this.recoverPool(pool,pool.accountReadSlot);
   return true;
  }
+ verifyQuote(mint,decimals){
+  const q=QUOTE_ORACLES[mint];if(!q?.requiresMintVerification||q.decimals!==decimals)return false;
+  this.verifiedQuoteMints.add(mint);return true;
+ }
+ quoteReady(symbol){return !!symbol&&(!QUOTE_ORACLES[symbol]?.requiresMintVerification||this.verifiedQuoteMints.has(symbol))}
  acceptOracle(account,symbol='SOL'){
   const next=decodeQuoteUsd(account,this.now(),symbol);
   if(!next)return false;
@@ -175,7 +180,7 @@ export class NativeMarket{
    if(!t?.nativeIdentity){this.counters.unknownMint++;this.deferRecovery('mint',mint,event,ctx);return false}
    if(ctx.slot<t.nativeIdentity.slot)return false
    quoteSymbol=quoteOf(f.quote_mint);
-   if(!quoteSymbol||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;
+   if(!this.quoteReady(quoteSymbol)||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;
     const q=f.quote_mint||'UNKNOWN';if(this.quoteCounts.size<500||this.quoteCounts.has(q))this.quoteCounts.set(q,(this.quoteCounts.get(q)||0)+1);return false}
    if(t.nativeLifecycle?.complete)return false;
    pair=t.nativeIdentity.curve;side=f.is_buy?'buy':'sell';user=f.user;
@@ -191,7 +196,7 @@ export class NativeMarket{
    const t=this.registry.tokens.get(mint);
    quoteSymbol=quoteOf(t?.nativeIdentity?.quoteMint);
    if(!t?.nativeIdentity||t.nativeLifecycle?.pool!==pair||ctx.slot<t.nativeLifecycle.slot)return false;
-   if(!quoteSymbol){this.counters.unsupportedQuote++;const q=t.nativeIdentity.quoteMint||'UNKNOWN';if(this.quoteCounts.size<500||this.quoteCounts.has(q))this.quoteCounts.set(q,(this.quoteCounts.get(q)||0)+1);return false}
+   if(!this.quoteReady(quoteSymbol)){this.counters.unsupportedQuote++;const q=t.nativeIdentity.quoteMint||'UNKNOWN';if(this.quoteCounts.size<500||this.quoteCounts.has(q))this.quoteCounts.set(q,(this.quoteCounts.get(q)||0)+1);return false}
    side=event.name==='BuyEvent'?'buy':'sell';user=f.user;
    quoteRaw=side==='buy'?f.quote_amount_in:f.quote_amount_out;
    baseRaw=side==='buy'?f.base_amount_out:f.base_amount_in;
@@ -290,7 +295,7 @@ export class NativeMarket{
    activeSettings:this.settings,filteredCounts:reasons,readOnly:true,counters:{...this.counters},
    pipeline:{withMarket:all.filter(t=>!!t.market).length,withBuyerEvidence:all.filter(t=>t.buyerSnapshot?.buyers5m>0).length},
    imageCoverage:{withImageUrl:all.filter(t=>!!t.imageUrl).length},
-   recovery:this.recovery?.status()??null,unsupportedQuotes:[...this.quoteCounts].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([mint,events])=>({mint,events})),
+   recovery:this.recovery?.status()??null,verifiedCustomQuotes:[...this.verifiedQuoteMints],unsupportedQuotes:[...this.quoteCounts].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([mint,events])=>({mint,events})),
    coverage:{complete:false,transport:this.transport,connected:this.connected,windowSince:this.windowSince,
     oracles:Object.fromEntries([...this.oracles].filter(([,o])=>oracleFresh(o,now))),note:'Observed confirmed events only; no gap backfill; USD cap is launch-supply FDV.'}};
  }
