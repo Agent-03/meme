@@ -469,6 +469,96 @@ function renderSampleFlow(data){
  bar.style.width=finite(share)?share.toFixed(1)+'%':'0%';
  bar.parentElement.classList.toggle('is-unavailable',!finite(share));
 }
+// Evidence-based subscription rotation, with explicit distinction between
+// excluded candidates and subscriptions the provider actually released.
+function renderSubscriptionHygiene(data){
+ const report=data.subscriptionHygiene||{};
+ const counts=report.counts||{};
+ set('hygieneExcluded',fmt(report.currentlyExcluded),true);
+ set('hygieneRisk',fmt(counts.highRisk),true);
+ set('hygieneNoTrades',fmt(counts.noTrades),true);
+ set('hygieneWeak',fmt((counts.lowVolume||0)+(counts.thinTrades||0)),true);
+ set('hygieneStatus',report.enabled?
+  fmt(counts.actuallyUnsubscribed)+' LIVE UNSUBSCRIBES':'DISABLED');
+ const translations={
+  CONFIRMED_HIGH_RISK:'VERIFIED RISK FLAG',
+  NO_RECENT_TRADES:'NO RECENT TRADES',
+  LOW_BUY_VOLUME:'WEAK BUY VOLUME',
+  THIN_TRADE_ACTIVITY:'THIN TRADE COUNT',
+  MAX_MONITOR_AGE:'MAX MONITOR AGE'
+ };
+ const rows=(report.lastExcluded||[]).slice(0,8);
+ const known=[...(data.pipeline?.launches||[]),
+  ...(data.pipeline?.subscriptions||[]),...(data.candidates||[])];
+ reconcile($('hygieneRows'),rows,x=>x.mint,(x,row,first)=>{
+  const token=known.find(t=>t.mint===x.mint)||{mint:x.mint};
+  if(first){
+   row=el('div','ops-row row-new');
+   const identity=el('div','ops-identity');
+   identity.append(el('span','avatar-mount'),el('span','ops-name'));
+   const reason=el('div','ops-reason');
+   reason.append(el('strong','ops-badge'),el('small','ops-timer'));
+   row.append(identity,reason);
+  }
+  setCoinAvatar(row.querySelector('.avatar-mount'),token);
+  const name=row.querySelector('.ops-name');
+  if(!name.firstChild)name.append(el('strong'),el('small'));
+  name.children[0].textContent=token.symbol||token.name||
+   String(x.mint).slice(0,9);
+  name.children[1].textContent=String(x.mint).slice(0,8)+'…';
+  const reason=translations[x.reason]||upper(x.reason);
+  const badge=row.querySelector('.ops-badge');
+  badge.textContent=reason;
+  badge.className='ops-badge '+(x.reason==='CONFIRMED_HIGH_RISK'?
+   'negative':'warning');
+  row.querySelector('.ops-timer').textContent=
+   x.reason==='CONFIRMED_HIGH_RISK'?'SESSION BLOCK':
+   finite(x.until)?'Retry review in '+age(x.until-data.at):'Review unknown';
+  return row;
+ },'No token exclusions yet. The scanner is still sampling.');
+}
+function renderOrganicResearch(data){
+ const report=data.organicVolumeExpansion||{};
+ const counts=report.counts||{},outcomes=report.outcomes||{};
+ set('organicSignals',fmt(counts.signals),true);
+ set('organicRisk',fmt(counts.riskBlocked),true);
+ set('organic30s',fmt(outcomes['30000']?.n),true);
+ set('organic90s',fmt(outcomes['90000']?.n),true);
+ const list=(report.signals||[]).slice(0,7);
+ const known=[...(data.pipeline?.launches||[]),
+  ...(data.pipeline?.subscriptions||[]),...(data.candidates||[])];
+ reconcile($('organicRows'),list,x=>x.id,(x,row,first)=>{
+  const token=known.find(t=>t.mint===x.mint)||{mint:x.mint};
+  if(first){
+   row=el('div','ops-row research-row row-new');
+   const identity=el('div','ops-identity');
+   identity.append(el('span','avatar-mount'),el('span','ops-name'));
+   const stats=el('div','ops-reason');
+   stats.append(el('strong','ops-badge'),el('small','ops-timer'));
+   row.append(identity,stats);
+  }
+  setCoinAvatar(row.querySelector('.avatar-mount'),token);
+  const name=row.querySelector('.ops-name');
+  if(!name.firstChild)name.append(el('strong'),el('small'));
+  name.children[0].textContent=token.symbol||token.name||
+   String(x.mint).slice(0,9);
+  const wallets=fmt(x.evidence?.uniqueObservedBuyerWallets);
+  name.children[1].textContent=fdv(x.fdvUsd)+' FDV · '+wallets+
+   ' observed buyer addresses';
+  const badge=row.querySelector('.ops-badge');
+  badge.textContent=x.status==='MONITORING'?'TRACKING OUTCOME':
+   x.status==='COMPLETE'?'OUTCOMES RECORDED':upper(x.status);
+  badge.className='ops-badge '+(x.status.startsWith('UNRESOLVED')?
+   'warning':x.status==='COMPLETE'?'positive':'');
+  const last=x.outcomes?.['30000'];
+  row.querySelector('.ops-timer').textContent=
+   last?.status==='OBSERVED_FDV_CHANGE'?
+   '30s observed FDV '+signed(last.changePct):
+   x.status==='MONITORING'?'Waiting for later covered trades':
+   'Follow-up unverified';
+  return row;
+ },'No risk-verified breakout yet. This is a separate prospective study.');
+}
 function render(data){
  current=data;
  const connected=!down&&data.feed?.status==='HEALTHY';
@@ -504,7 +594,8 @@ function render(data){
  for(const x of data.evidence?.storageWarnings||[])issues.push(x);
  set('systemWarning',issues.length?issues.join(' · ').slice(0,620):
   'Local research feed and journal checks appear healthy. Actual execution remains unverified.');
- renderSampleFlow(data);renderPipeline(data);renderCandidates(data);renderModels(data);
+ renderSampleFlow(data);renderPipeline(data);renderCandidates(data);
+ renderModels(data);renderSubscriptionHygiene(data);renderOrganicResearch(data);
  lastRefresh=Date.now();
 }
 async function refresh(){
