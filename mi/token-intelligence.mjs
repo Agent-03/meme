@@ -3,8 +3,10 @@
 // mint enter the visible registry. Provider aggregates never become on-chain
 // wallet identities, executable quotes, or claimed trade profit.
 import {createHash} from 'node:crypto';
-import {readFileSync,mkdirSync,writeFileSync,renameSync} from 'node:fs';
-import {dirname} from 'node:path';
+import {readFileSync,mkdirSync,writeFileSync,renameSync,createReadStream} from 'node:fs';
+import {readdir,stat} from 'node:fs/promises';
+import {createInterface} from 'node:readline';
+import {dirname,join} from 'node:path';
 import {PROGRAMS} from './helius-collector.mjs';
 const SOL='So11111111111111111111111111111111111111112';
 const USDC='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
@@ -125,8 +127,8 @@ export function safeHttps(input,{metadata=false,preserveGateway=false}={}){
    u.port||u.hash||!u.hostname.includes('.')||/^\d+\.\d+\.\d+\.\d+$/.test(u.hostname)||
    /(^|\.)localhost$/i.test(u.hostname))return null;
   // Convert content-addressed gateway subdomains to an allowlisted path.
-  const sub=u.hostname.match(/^([a-z0-9]{40,110})\.ipfs\.(dweb\.link|w3s\.link|nftstorage\.link|ipfs\.io)$/);
-  if(sub)return preserveGateway?u.href:'https://ipfs.io/ipfs/'+sub[1]+u.pathname+u.search;
+  const sub=u.hostname.match(/^([a-z0-9]{40,110})\.ipfs\.(dweb\.link|w3s\.link|nftstorage\.link|ipfs\.io|inbrowser\.link)$/);
+  if(sub)return preserveGateway?u.href:'https://ipfs.io/ipfs/'+sub[1]+(u.pathname==='/'?'':u.pathname)+u.search;
   if(metadata&&!METADATA_HOSTS.has(u.hostname.toLowerCase()))return null;
   return u.href;
  }catch{return null}
@@ -213,10 +215,12 @@ export class TokenIntelligence{
        'SUCCESSFUL_TARGET_PROGRAM_AND_TOKEN_BALANCE_CHANGE']
        .includes(token.identification);
     // One-time retry migration for records exhausted by the old resolver.
-    if(token.imageResolverVersion!==3){
+    if(token.imageResolverVersion!==4){
      token.metadataTryCount=0;token.metadataNextTryAt=0;
-     token.imageResolverVersion=3;
+     token.imageResolverVersion=4;
     }
+    if(!token.metadataUri&&token.reportedMetadataUri)
+     token.metadataUri=safeHttps(token.reportedMetadataUri,{metadata:true});
     this.tokens.set(token.mint,token);
    }
    this.counters.uniqueTokens=this.tokens.size;
@@ -239,6 +243,9 @@ export class TokenIntelligence{
   if(existing){
    if(!existing.name&&launch.name)existing.name=launch.name;
    if(!existing.symbol&&launch.symbol)existing.symbol=launch.symbol;
+   if(typeof launch.uri==='string'&&!existing.reportedMetadataUri){
+    existing.reportedMetadataUri=launch.uri.slice(0,650);this.persistSoon();
+   }
    if(!existing.metadataUri){
     existing.metadataUri=safeHttps(launch.uri,{metadata:true});
     if(existing.metadataUri){existing.metadataTryCount=0;existing.metadataNextTryAt=0;this.persistSoon()}
@@ -254,6 +261,7 @@ export class TokenIntelligence{
    market:null,marketUpdatedAt:null,programs:['pumpfun'],
    observedRpcTransactions:0,launchObserved:false,launchAnnounced:true,
    verifiedOnchain:false,creationMethod:null,
+   reportedMetadataUri:typeof launch.uri==='string'?launch.uri.slice(0,650):null,
    metadataUri:safeHttps(launch.uri,{metadata:true}),
    identification:'PUMPDEV_NEW_TOKEN_UNVERIFIED',watching:false};
   this.tokens.set(token.mint,token);this.pending.add(token.mint);
@@ -407,6 +415,45 @@ export class TokenIntelligence{
    if(String(e.message||'').includes('429'))this.lastDex=this.now()+120000;
   }finally{this.enriching=false}
  }
+ // Recover launch URIs that older versions discarded from retained local
+ // receipts. No external API calls, no token recreation, no full-history claim.
+ async recoverMetadataUris(directory){
+  if(!this.metadataEnabled)return 0;
+  const missing=new Set([...this.tokens.values()].filter(t=>!t.metadataUri&&!t.imageUrl).map(t=>t.mint));
+  if(!missing.size)return 0;
+  let recovered=0;
+  try{
+   const files=(await readdir(directory)).filter(x=>/^\d{4}-\d{2}-\d{2}\.ndjson$/.test(x))
+    .sort().reverse().slice(0,7);
+   for(const file of files){
+    if(!missing.size)break;
+    const path=join(directory,file);
+    const size=(await stat(path)).size;
+    if(!size)continue;
+    // Bound reads to the last 32 MiB per retained day.
+    const start=Math.max(0,size-32*1024*1024);
+    const stream=createReadStream(path,{encoding:'utf8',start,end:size-1});
+    const lines=createInterface({input:stream,crlfDelay:Infinity});
+    try{
+     for await(const line of lines){
+      if(!line.includes('"mi2b_launch_announcement"')||line.length>20000)continue;
+      let event;try{event=JSON.parse(line)}catch{continue}
+      if(event.type!=='mi2b_launch_announcement'||event.source!=='PUMPDEV_NEW_TOKEN_FEED'||!missing.has(event.mint))continue;
+      const token=this.tokens.get(event.mint);
+      const uri=safeHttps(event.uri,{metadata:true});
+      if(!token||token.metadataUri||!uri)continue;
+      token.reportedMetadataUri=event.uri;
+      token.metadataUri=uri;token.metadataTryCount=0;token.metadataNextTryAt=0;
+      missing.delete(event.mint);recovered++;
+      if(!missing.size)break;
+     }
+    }finally{lines.close();stream.destroy()}
+   }
+  }catch{this.counters.metadataRecoveryErrors=(this.counters.metadataRecoveryErrors||0)+1}
+  this.counters.recoveredMetadataUris=(this.counters.recoveredMetadataUris||0)+recovered;
+  if(recovered)this.persist();
+  return recovered;
+ }
  async fetchMetadata(){
   if(!this.metadataEnabled)return;
   // PumpDev launches are metadata-eligible *before* a Helius sampled
@@ -427,7 +474,7 @@ export class TokenIntelligence{
    this.metadataInFlight.add(token.mint);
    this.counters.metadataRequests++;
    const attempt=(token.metadataTryCount||0)+1;
-   token.metadataTryCount=attempt;token.imageResolverVersion=3;
+   token.metadataTryCount=attempt;token.imageResolverVersion=4;
    let resolved=false;
    const uri=token.metadataUri;
    const urls=metadataAlternates(uri);
