@@ -2191,7 +2191,32 @@ function desiredPlan(now=Date.now()){
   t.dipResearchLastCoveredAt=entry?.lastCoveredAt??null;
  }
  // A timed-out pinned subscription is not immediately hammered again.
- const eligible=[...items.values()].filter(t=>!t.retryAfter||t.retryAfter<=now);
+ const eligible=[...items.values()]
+  .filter(t=>!t.retryAfter||t.retryAfter<=now)
+  .map(t=>{
+   if(legacyNewEntriesEnabled)return t;
+   // The live pipeline should not reserve provider capacity for old
+   // WATCHING/PENDING_ENTRY experiments that are no longer allowed to fill.
+   // Preserve genuinely OPEN positions for observed exits, and never mutate
+   // the underlying token or historical paper ledger in this scheduler view.
+   const onlyOpen=x=>x==='OPEN'?'OPEN':null;
+   const activeLegacy=[
+    t.paperStatus,t.shadowStatus,t.firstAlertStatus,
+    t.selectiveFirstAlertStatus,t.selectiveV21Status,
+    t.runnerHoldStatus,t.firstRunnerStatus,t.earlyCapStatus
+   ].some(x=>x==='OPEN');
+   return {...t,
+    entryPinnedAt:activeLegacy?t.entryPinnedAt:null,
+    paperStatus:onlyOpen(t.paperStatus),
+    shadowStatus:onlyOpen(t.shadowStatus),
+    firstAlertStatus:onlyOpen(t.firstAlertStatus),
+    selectiveFirstAlertStatus:onlyOpen(t.selectiveFirstAlertStatus),
+    selectiveV21Status:onlyOpen(t.selectiveV21Status),
+    runnerHoldStatus:onlyOpen(t.runnerHoldStatus),
+    firstRunnerStatus:onlyOpen(t.firstRunnerStatus),
+    earlyCapStatus:onlyOpen(t.earlyCapStatus)
+   };
+  });
  return chooseSubscriptionPlan(eligible,maxSubscriptions,solUsd,rules,now,discoveryReserve);
 }
 function sync(){
