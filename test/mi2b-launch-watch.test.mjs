@@ -79,6 +79,29 @@ test('source announcement appears immediately while remaining NOT verified',asyn
  }finally{await rm(dir,{recursive:true,force:true})}
 });
 
+test('same launch signature can upgrade unverified announcement to verified Helius token',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi2b-verify-'));
+ const db=new TokenIntelligence({journal:journal(),
+  stateFile:join(dir,'tokens.json'),dexEnabled:false,metadataEnabled:false});
+ try{
+  const launch=parseLaunch(creation());
+  db.receiveAnnouncement(launch);
+  assert.equal(db.view().tokens[0].verifiedOnchain,false);
+  const tx={slot:222,blockTime:1795900000,
+   meta:{err:null,logMessages:[
+    'Program 6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P invoke [1]'],
+    preTokenBalances:[{accountIndex:2,mint:MINT,uiTokenAmount:{amount:'0'}}],
+    postTokenBalances:[{accountIndex:2,mint:MINT,uiTokenAmount:{amount:'1'}}],
+    innerInstructions:[]},
+   transaction:{message:{instructions:[]}}};
+  db.receiveTransaction(tx,{signature:SIGN,program:'pumpfun',at:Date.now()});
+  const token=db.view().tokens[0];
+  assert.equal(token.verifiedOnchain,true);
+  assert.equal(token.observedRpcTransactions,1);
+  assert.equal(db.view().total,1,'Same mint must not be duplicated');
+ }finally{db.close();await rm(dir,{recursive:true,force:true})}
+});
+
 test('free discovery and explicit trade monitoring use same connection with ack and cap',async()=>{
  const j=journal(),ws=new FakeSocket(),launches=[],trades=[];
  const budget={tradeDailyCap:2,tradeMessages:0,
