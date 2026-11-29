@@ -117,3 +117,46 @@ Capture research receipts including tokens and source budget:
 
 Docs: https://pumpdev.io/data-api
       https://docs.dexscreener.com/api/reference
+
+## MI.2C — Active token radar (current update)
+
+The dashboard requests /api/mi/tokens?active=1&limit=150. The unfiltered
+API and existing append-only journals remain available for research.
+Cards are hidden until an actual image loads; failed artwork retries
+without replacing the existing card grid.
+
+Admission defaults (all required):
+- USD market cap >= 1000, five-minute USD volume >= 250.
+- At least 3 five-minute buy transactions from DEX Screener.
+- Observed price (or USD market cap) change >= 0.2% between consecutive
+  same-pool observations; last qualifying movement within 90 seconds.
+- DEX snapshot no older than 30 seconds.
+- Same Solana pool and base mint from GeckoTerminal, >= 3 distinct
+  provider-reported buyers in 5 minutes, receipt age <= 120 seconds.
+- Actual image URL, plus successful browser image load.
+
+Distinct reported buyers are not independently verified human buyers;
+bots, wash trades and coordinated wallets remain possible. A missing
+provider response is not substituted with a transaction count.
+
+The market collector targets a two-second batch cadence (30 addresses
+maximum per request, active and emerging tokens prioritized with reserved
+discovery slots). Browser polls every two seconds. GeckoTerminal queries
+up to 10 eligible pools per request, at most once per eight seconds,
+with rate-limit backoff. These are snapshot cadences, not guaranteed
+exchange tick delivery. Tokens lacking provider coverage stay hidden.
+
+Optional local .env overrides:
+
+    MI_DEX_REFRESH_MS=2000
+    MI_BUYER_ENABLED=1
+    MI_ACTIVE_MIN_CAP_USD=1000
+    MI_ACTIVE_MIN_VOL_USD=250
+    MI_ACTIVE_MIN_BUYS=3
+    MI_ACTIVE_MIN_BUYERS=3
+
+No paid PumpDev trade subscriptions are needed by this update. Disabling
+buyer enrichment does not bypass the buyer admission requirement.
+
+Inspect activeTotal, activeSettings, filteredCounts, imageCoverage and
+counters from /api/mi/tokens?active=1. No destructive data reset required.
