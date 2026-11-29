@@ -2131,7 +2131,10 @@ function handleMessage(raw){
       mint:t.mint,at:now,side:trade.side,wallet:trade.wallet,
       sol:trade.sol,creator:t.creator,
       confirmed:confirmed.has(t.mint)&&t.tracking,
-      feedHealthy:healthyTrade,executionEvidence
+      feedHealthy:healthyTrade,
+      // DR.2 does not convert stale SOL/USD to a fresh liquidity estimate.
+      executionEvidence:Number.isFinite(solUsdTime)&&solUsdTime<=now&&
+       now-solUsdTime<=90000?executionEvidence:null
      });
      if(accepted)queueRugRiskSave();
     }
