@@ -15,6 +15,11 @@
    <span class="brand-mark">M//</span>
    <div><strong>MEME RADAR</strong><small>DIP RECLAIM · ONE RESEARCH SYSTEM</small></div>
   </div>
+  <nav class="top-nav" aria-label="Console sections">
+   <a href="#pipeline">Live pipeline</a>
+   <a href="#marketTitle">High-cap watch</a>
+   <a href="#modelsTitle">Model lab</a>
+  </nav>
   <div class="status">
    <span class="mode" id="mode">RESEARCH ONLY</span>
    <span class="live" id="connection"><i></i> CONNECTING</span>
@@ -22,22 +27,56 @@
  </header>
  <main>
   <section class="heading" aria-label="Research overview">
-   <div>
-    <h1>DIP RECLAIM</h1>
-    <p>Find high-cap impulses, observe the pullback, test the reclaim. No live orders.</p>
+   <div class="hero-copy">
+    <div class="section-kicker"><span class="kicker-dot"></span> MARKET INTELLIGENCE / LIVE OBSERVATIONS</div>
+    <h1>DIP <span>RECLAIM</span><small>STRATEGY LAB</small></h1>
+    <p>Discover liquidity. Track pullbacks. Measure the reclaim.
+     One focused research system — no live orders.</p>
    </div>
-   <span class="big-status" id="qualification">NOT VALIDATED</span>
+   <div class="hero-state">
+    <span class="big-status" id="qualification">NOT VALIDATED</span>
+    <span class="hero-live" id="heroLiveState">Checking data stream…</span>
+   </div>
   </section>
   <section class="stats" aria-label="DIP RECLAIM metrics">
-   <article><span>15K+ OBSERVED</span><strong id="countObserved">—</strong><small>Covered candidates only</small></article>
-   <article><span>ELIGIBLE NOW</span><strong id="countEligible">—</strong><small>Still within monitoring window</small></article>
-   <article><span>ACTIVE SETUPS</span><strong id="countSetups">—</strong><small>Observed hypotheses</small></article>
-   <article><span>MODELED ENTRIES</span><strong id="countEntries">—</strong><small>Not filled orders</small></article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">◈</span><span>15K+ OBSERVED</span>
+    <strong id="countObserved">—</strong><small>Covered high-cap candidates</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">◎</span><span>ELIGIBLE NOW</span>
+    <strong id="countEligible">—</strong><small>Fresh qualifying observations</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">⌁</span><span>ACTIVE SETUPS</span>
+    <strong id="countSetups">—</strong><small>DIP reclaim hypotheses</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">▤</span><span>MODELED ENTRIES</span>
+    <strong id="countEntries">—</strong><small>Hypothetical fills only</small>
+   </article>
   </section>
-  <section class="pipeline panel" aria-labelledby="pipelineTitle">
+  <section class="flow-summary" aria-label="Observed 5 second trade activity">
+   <div class="flow-head"><span class="flow-led"></span>
+    <strong>TRACKED FLOW</strong><small>LAST 5 SECONDS · MONITORED TOKENS ONLY</small>
+   </div>
+   <div class="flow-metrics">
+    <span>BUYS <b id="flowBuyCount">—</b></span>
+    <span>SELLS <b id="flowSellCount">—</b></span>
+    <span>BUY VOLUME <b id="flowBuySol">—</b></span>
+    <span>SELL VOLUME <b id="flowSellSol">—</b></span>
+    <span>BUY SHARE <b id="flowBuyShare">—</b></span>
+   </div>
+   <div class="flow-bar" aria-label="Share of observed buys">
+    <span id="flowBarBuy"></span>
+   </div>
+  </section>
+  <section class="pipeline panel" id="pipeline" aria-labelledby="pipelineTitle">
    <div class="panel-head">
-    <div><h2 id="pipelineTitle">Live pipeline</h2>
-     <p>Launches → Subscriptions → DIP entries · provider observations, no trading</p>
+    <div>
+     <div class="section-kicker">REAL-TIME SCANNER <span class="inline-live"><i></i> LIVE</span></div>
+     <h2 id="pipelineTitle">Live pipeline</h2>
+     <p>New launches → live subscriptions → observed DIP setups</p>
     </div>
     <div class="pipeline-tools">
      <label class="sr-only" for="pipelineSearch">Search live tokens</label>
@@ -49,7 +88,7 @@
    <div class="pipeline-grid">
     <section class="pipeline-lane" aria-label="Live new launches">
      <div class="pipeline-lane-head">
-      <span>01 / LAUNCHES</span><strong id="pipelineLaunchCount">—</strong>
+      <span><i class="lane-indicator"></i> 01 / LAUNCHES</span><strong id="pipelineLaunchCount">—</strong>
      </div>
      <div id="pipelineLaunches" class="pipeline-list">
       <p class="empty">Waiting for launch events…</p>
@@ -57,7 +96,7 @@
     </section>
     <section class="pipeline-lane" aria-label="Live token subscriptions">
      <div class="pipeline-lane-head">
-      <span>02 / SUBSCRIPTIONS</span><strong id="pipelineSubscriptionCount">—</strong>
+      <span><i class="lane-indicator"></i> 02 / SUBSCRIPTIONS</span><strong id="pipelineSubscriptionCount">—</strong>
      </div>
      <div id="pipelineSubscriptions" class="pipeline-list">
       <p class="empty">Waiting for tracked tokens…</p>
@@ -65,7 +104,7 @@
     </section>
     <section class="pipeline-lane" aria-label="DIP RECLAIM research entries">
      <div class="pipeline-lane-head">
-      <span>03 / DIP ENTRIES</span><strong id="pipelineEntryCount">—</strong>
+      <span><i class="lane-indicator"></i> 03 / DIP ENTRIES</span><strong id="pipelineEntryCount">—</strong>
      </div>
      <div id="pipelineEntries" class="pipeline-list">
       <p class="empty">No observed DIP entry hypotheses yet.</p>
@@ -77,14 +116,18 @@
   <div class="columns">
    <section class="panel market" aria-labelledby="marketTitle">
     <div class="panel-head">
-     <div><h2 id="marketTitle">High-cap watch</h2><p>Only tokens the feed actually observed</p></div>
+     <div><div class="section-kicker">RESEARCH WATCHLIST</div>
+     <h2 id="marketTitle">High-cap watch</h2>
+     <p>Verified source coverage · live valuation · flow and risk flags</p></div>
      <div class="filters" role="group" aria-label="Filter candidates">
       <button type="button" data-filter="all" aria-pressed="true" class="active">All</button>
       <button type="button" data-filter="eligible" aria-pressed="false">Eligible</button>
       <button type="button" data-filter="setups" aria-pressed="false">Setups</button>
      </div>
     </div>
-    <div class="market-head" aria-hidden="true"><span>TOKEN</span><span>OBSERVED FDV</span><span>STRUCTURE / RISK</span></div>
+    <div class="market-head" aria-hidden="true">
+     <span>TOKEN</span><span>OBSERVED FDV</span><span>5S BUY / SELL</span><span>STRUCTURE / RISK</span>
+    </div>
     <div id="candidateRows" class="candidate-rows" aria-live="polite">
      <p class="empty">Connecting to research feed…</p>
     </div>
@@ -93,7 +136,8 @@
    </section>
    <section class="panel models" aria-labelledby="modelsTitle">
     <div class="panel-head">
-     <div><h2 id="modelsTitle">Entry-model evidence</h2><p>Three tests inside one DIP RECLAIM strategy</p></div>
+     <div><div class="section-kicker">PROFITABILITY RESEARCH</div>
+     <h2 id="modelsTitle">Entry-model evidence</h2><p>Three hypotheses · one DIP RECLAIM strategy</p></div>
     </div>
     <div id="modelRows" class="model-rows" aria-live="polite">
      <p class="empty">No strategy evidence yet.</p>
@@ -110,7 +154,9 @@
    </section>
   </div>
   <section class="integrity" aria-label="Research integrity">
-   <div class="integrity-title"><h2>System integrity</h2><span id="lastRefresh">—</span></div>
+   <div class="integrity-title"><div><div class="section-kicker">DATA QUALITY</div>
+    <h2 id="integrityTitle">System integrity</h2></div>
+    <span id="lastRefresh">—</span></div>
    <div class="integrity-grid">
     <div><span>DATA FEED</span><strong id="feedStatus">—</strong></div>
     <div><span>TRACKING</span><strong id="feedSlots">—</strong></div>
