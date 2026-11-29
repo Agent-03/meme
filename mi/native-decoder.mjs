@@ -1,6 +1,6 @@
 // MI.3A: decode Anchor event bytes, scoped to the actual executing program.
 import {PROGRAMS} from './helius-collector.mjs';
-import {NATIVE_SCHEMAS,IDL_BLOBS} from './native-schema.mjs';
+import {NATIVE_SCHEMAS,NATIVE_VARIANTS,IDL_BLOBS} from './native-schema.mjs';
 export {IDL_BLOBS};
 const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const CPI=Buffer.from('e445a52e51cb9a1d','hex');
@@ -37,19 +37,19 @@ function readFields(program,fields,bytes,state){
 }
 export function decodeNativeEvent(program,bytes){
  if(!Buffer.isBuffer(bytes)||bytes.length<8||bytes.length>16384||!NATIVE_SCHEMAS[program])return null;
- for(const [name,schema] of Object.entries(NATIVE_SCHEMAS[program])){
+ const versions=[{blob:IDL_BLOBS[program],schemas:NATIVE_SCHEMAS[program]},...NATIVE_VARIANTS[program]];
+ for(const version of versions)for(const [name,schema] of Object.entries(version.schemas)){
   if(!schema.discriminator||!bytes.subarray(0,8).equals(Buffer.from(schema.discriminator)))continue;
   try{
    const state={i:8},fields=readFields(program,schema.fields,bytes,state);
-   // No guessing where an appended quote mint or reserve field lies.
-   if(state.i!==bytes.length)return null;
-   return {program,name,fields};
-  }catch{return null}
+   if(state.i!==bytes.length)continue;
+   return {program,name,fields,schemaBlob:version.blob};
+  }catch{}
  }
  return null;
 }
 export function decodeLogEvents(logs){
- const stack=[],events=[];let rejected=0,truncated=false;
+ const stack=[],events=[],unknown=[];let rejected=0,truncated=false;
  for(const line of Array.isArray(logs)?logs:[]){
   if(typeof line!=='string')continue;
   if(/log truncated/i.test(line)){truncated=true;continue}
@@ -62,9 +62,9 @@ export function decodeLogEvents(logs){
   if(!program||!m||m[1].length>22000)continue;
   const bytes=Buffer.from(m[1],'base64'),event=decodeNativeEvent(program,bytes);
   if(event)events.push({...event,payload:bytes.toString('hex')});
-  else rejected++;
+  else {rejected++;if(unknown.length<16)unknown.push({program,payload:bytes.toString('hex')})}
  }
- return {events,rejected,truncated:truncated||stack.length!==0};
+ return {events,rejected,unknown,truncated:truncated||stack.length!==0};
 }
 export function decodeTransactionEvents(tx){
  if(tx?.meta?.err!==null)return {events:[],rejected:0,truncated:false};
@@ -76,7 +76,7 @@ export function decodeTransactionEvents(tx){
   const bytes=base58Decode(ix.data);
   if(!bytes||!bytes.subarray(0,8).equals(CPI))continue;
   const payload=bytes.subarray(8),event=decodeNativeEvent(program,payload);
-  if(event)inner.push({...event,payload:payload.toString('hex')});else log.rejected++;
+  if(event)inner.push({...event,payload:payload.toString('hex')});else {log.rejected++;if(log.unknown.length<16)log.unknown.push({program,payload:payload.toString('hex')})}
  }
  // Full CPI evidence takes precedence. Match log duplicates by occurrence,
  // not by a single payload set (identical trades can occur more than once).
