@@ -76,7 +76,7 @@ export class OrganicVolumeExpansion {
  observe({mint,at,fdvUsd,sourceSegment,sequence,side,sol,wallet,
   risk,feedHealthy=true,coverageConfirmed=true}={}){
   if(!this.rules.enabled||!validMint(mint)||!finite(at)||
-   !finite(fdvUsd)||!finite(sourceSegment)||!Number.isSafeInteger(sequence)||
+   !finite(fdvUsd)||fdvUsd<=0||!finite(sourceSegment)||!Number.isSafeInteger(sequence)||
    !['buy','sell'].includes(side))return {accepted:false,events:[]};
   let list=this.samples.get(mint)||[];
   if(list.length&&(list.at(-1).segment!==sourceSegment||
@@ -97,6 +97,12 @@ export class OrganicVolumeExpansion {
     signal.status='UNRESOLVED_GAP';signal.unresolvedReason='SEGMENT_CHANGED';
     this.stats.unresolved++;changed=true;continue;
    }
+   if(risk?.riskStatus==='HIGH_RISK'&&(risk.riskFlags||[]).length){
+    signal.status='UNRESOLVED_RISK_ALERT';
+    signal.unresolvedReason='NEW_HIGH_RISK_EVIDENCE';
+    signal.riskFlags=(risk.riskFlags||[]).slice(0,5);
+    this.stats.unresolved++;changed=true;continue;
+   }
    for(const horizon of this.rules.horizonsMs){
     if(signal.outcomes[String(horizon)])continue;
     if(at>=signal.at+horizon){
@@ -108,6 +114,10 @@ export class OrganicVolumeExpansion {
        changePct:(fdvUsd/signal.fdvUsd-1)*100};
      if(horizon===30000)this.stats.outcomes30s++;
      if(horizon===90000)this.stats.outcomes90s++;
+     events.push({type:'organic_volume_observed_horizon',mint,at,
+      signalId:signal.id,horizonMs:horizon,
+      outcome:copy(signal.outcomes[String(horizon)]),
+      researchOnly:true,realOrdersEnabled:false});
      changed=true;
     }
    }
@@ -141,6 +151,18 @@ export class OrganicVolumeExpansion {
   if(this.signals.length>this.rules.maxSignals)
    this.signals.splice(0,this.signals.length-this.rules.maxSignals);
   return {accepted:true,changed,events};
+ }
+ expire(now=Date.now()){
+  let changed=false;
+  const last=Math.max(...this.rules.horizonsMs);
+  for(const signal of this.signals)if(signal.status==='MONITORING'&&
+   now>=signal.at+last+this.rules.outcomeDelayMs){
+   signal.status='UNRESOLVED_NO_FUTURE_RECEIPT';
+   signal.unresolvedAt=now;
+   signal.unresolvedReason='NO_TIMELY_OBSERVED_TERMINAL_RECEIPT';
+   this.stats.unresolved++;changed=true;
+  }
+  return changed;
  }
  interrupt(mint,at=Date.now(),reason='UNOBSERVED_FEED_GAP'){
   this.samples.delete(mint);
