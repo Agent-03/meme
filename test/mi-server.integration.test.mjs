@@ -50,6 +50,27 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal(tokens.total,0);
   assert.deepEqual(tokens.tokens,[]);
   assert.equal(tokens.readOnly,true);
+  assert.equal(status.liveDelivery.intervalMs,100);
+  // Verify the local stream returns a genuine initial snapshot without waiting
+  // for external providers. Cancel the persistent response before shutdown.
+  const abort=new AbortController();
+  try{
+   const live=await fetch(base+'/api/mi/live',{signal:abort.signal});
+   assert.equal(live.status,200);
+   assert.match(live.headers.get('content-type'),/text\/event-stream/);
+   const reader=live.body.getReader();const decoder=new TextDecoder();
+   let wire='';
+   while(!wire.includes('data: ')||!wire.slice(wire.indexOf('data: ')).includes('\n\n')){
+    const result=await reader.read();assert.equal(result.done,false);
+    wire+=decoder.decode(result.value,{stream:true});
+   }
+   const frame=JSON.parse(wire.split('\n').find(line=>line.startsWith('data: ')).slice(6));
+   assert.equal(frame.tokens.activeOnly,true);
+   assert.deepEqual(frame.tokens.tokens,[]);
+   assert.equal(frame.status.connectionState,'MISSING_HELIUS_API_KEY');
+   await reader.cancel();
+  }finally{abort.abort()}
+
   assert.equal((await fetch(base+'/api/mi/watch',{
    method:'POST',headers:{'Content-Type':'application/json'},
    body:JSON.stringify({mint:'5'.repeat(44),watching:true})
