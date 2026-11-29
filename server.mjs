@@ -2409,7 +2409,10 @@ function handleMessage(raw){
   sync();emit();return;
  }
  if(e.type==='unsubscribed'&&e.method==='unsubscribeTokenTrade'){
-  for(const mint of e.keys||[])confirmed.delete(mint);
+  for(const mint of e.keys||[]){
+   subscriptionHygiene.confirmRelease(mint);
+   confirmed.delete(mint);
+  }
   emit();return;
  }
  if(e.type==='auth'){
