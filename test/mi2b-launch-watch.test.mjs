@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {LaunchFeed,parseLaunch,parseWatchedTrade} from '../mi/launch-feed.mjs';
-import {TokenIntelligence} from '../mi/token-intelligence.mjs';
+import {TokenIntelligence,safeHttps} from '../mi/token-intelligence.mjs';
 import {DailyUsageBudget} from '../mi/daily-budget.mjs';
 
 const MINT='5'.repeat(44),SIGN='3'.repeat(88);
@@ -156,5 +156,33 @@ test('daily watched-trade cap persists after restart and does not reset',async()
   const third=new DailyUsageBudget(opts);
   assert.equal(third.tradeMessages,2);
   assert.equal(third.recordTradeMessage(),false);
+ }finally{await rm(dir,{recursive:true,force:true})}
+});
+
+test('metadata supports IPFS paths, trusted redirects and retries exhausted saved records',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi2b-image-'));
+ const file=join(dir,'tokens.json'),j=journal();
+ const cid='b'.repeat(59),url='https://ipfs.io/ipfs/'+cid+'/metadata.json';
+ assert.equal(safeHttps('ipfs://ipfs/'+cid+'/metadata.json',{metadata:true}),url);
+ assert.equal(safeHttps('https://'+cid+'.ipfs.dweb.link/metadata.json',{metadata:true}),url);
+ assert.equal(safeHttps('https://evil.example/metadata',{metadata:true}),null);
+ let now=1800000000000,calls=[];
+ const fetchFn=async target=>{
+  calls.push(target);
+  if(target===url)return {status:302,headers:{get:()=> 'https://'+cid+'.ipfs.dweb.link/metadata.json'}};
+  return {ok:true,status:200,headers:{get:()=> 'application/json'},
+   text:async()=>JSON.stringify({image:'ipfs://'+cid+'/cat.png'})};
+ };
+ try{
+  const first=new TokenIntelligence({journal:j,stateFile:file,now:()=>now,dexEnabled:false});
+  first.receiveAnnouncement({...parseLaunch(creation(),now),uri:'ipfs://'+cid+'/metadata.json'});
+  const saved=first.tokens.get(MINT);saved.metadataTryCount=4;saved.metadataNextTryAt=now+999999;
+  first.close();
+  const restored=new TokenIntelligence({journal:j,stateFile:file,now:()=>now,dexEnabled:false,fetchFn});
+  await restored.fetchMetadata();
+  assert.equal(calls.length,2);
+  assert.equal(restored.view().tokens[0].imageUrl,'https://ipfs.io/ipfs/'+cid+'/cat.png');
+  assert.equal(restored.view().imageCoverage.withImageUrl,1);
+  restored.close();
  }finally{await rm(dir,{recursive:true,force:true})}
 });
