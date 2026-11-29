@@ -32,7 +32,6 @@ test('Helius audit ZIP captures status and all retained NDJSON, no arbitrary sec
  assert.equal((script.match(/MEME RADAR MI\.1 · HELIUS AUDIT/g)||[]).length,1);
  assert.equal((script.match(/Compress-Archive -Path/g)||[]).length,1);
  assert.equal((script.match(/\}finally\{/g)||[]).length,1);
- assert.match(script,/Where-Object \{ \$_\.Name -match '\^\\d\{4\}-\\d\{2\}-\\d\{2\}\\\.ndjson\
- \} \|/);
+ assert.ok(script.includes(String.raw`Where-Object { $_.Name -match '^\d{4}-\d{2}-\d{2}\.ndjson$' } |`));
  assert.match(script.trimEnd(),/\n\}$/);
 });
