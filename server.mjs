@@ -1915,6 +1915,10 @@ function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
  marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
+ if(dipStructure.rules.enabled){
+  journalDipStructureEvents(dipStructure.interrupt(t.mint,at,reason));
+  queueDipStructureSave();
+ }
  if(dipDiscovery.rules.enabled){
   dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
  }
@@ -2156,8 +2160,9 @@ function handleMessage(raw){
      wallet:trade.wallet,confirmed:confirmed.has(t.mint)&&t.tracking,
      feedHealthy:healthyTrade
     }));
+    let highCap=null;
     if(dipDiscovery.rules.enabled){
-     const highCap=dipDiscovery.trade({
+     highCap=dipDiscovery.trade({
       mint:t.mint,at:now,capSol:trade.capSol,solUsd,
       solUsdAt:solUsdTime,confirmed:confirmed.has(t.mint)&&t.tracking,
       feedHealthy:healthyTrade,sequence:(t.paperSeq??0)+1,
@@ -2190,6 +2195,24 @@ function handleMessage(raw){
        now-solUsdTime<=90000?executionEvidence:null
      });
      if(accepted)queueRugRiskSave();
+    }
+    // DR.3 only consumes accepted DR.1 price receipts. No historical
+    // backfill, inferred candles, entries, or interaction with existing
+    // account ledgers. Risk context is frozen at the exact transition.
+    if(dipStructure.rules.enabled&&highCap?.accepted){
+     const source=dipDiscovery.records.get(t.mint);
+     const result=dipStructure.observe({
+      mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+      sourceSegment:source?.segment,sequence:t.paperSeq,
+      sourceAccepted:highCap.accepted,
+      coverageStatus:source?.coverageStatus,
+      feedHealthy:healthyTrade,
+      side:trade.side,sol:trade.sol,wallet:trade.wallet,
+      name:t.name,symbol:t.symbol,creator:t.creator,
+      risk:rugRisk.assess(t.mint,{now,discovery:source})
+     });
+     if(result.accepted)queueDipStructureSave();
+     journalDipStructureEvents(result.events);
     }
     const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
@@ -2772,6 +2795,51 @@ createServer(async(req,res)=>{
   if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
    return reply(res,400,{error:'Unsupported format'});
   return reply(res,200,{...report,storageWarning:rugRiskWarning});
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-structure'){
+  const now=Date.now(),mint=u.searchParams.get('mint');
+  if(mint!==null){
+   if(!isValidMint(mint))return reply(res,400,{error:'Valid mint required'});
+   const r=dipStructure.records.get(mint);
+   if(!r)return reply(res,404,{error:'No DR3 covered structure evidence for this mint'});
+   const report=dipStructure.summary({now,limit:dipStructure.rules.maxRecords});
+   const record=report.tokens.find(x=>x.mint===mint);
+   return reply(res,200,{researchOnly:true,controlsTrading:false,
+    mint,record:record??null,
+    episodes:r.episodes,
+    recentEvents:dipStructure.events.filter(e=>e.mint===mint).slice(-50),
+    note:'Receipt-order observed structure. No buy/sell signals or real fills.'});
+  }
+  const report=dipStructure.summary({now,limit:100});
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['event_id','at','mint','type','source_segment',
+    'episode_id','depth_threshold_pct','depth_pct','impulse_pct',
+    'peak_fdv_usd','low_fdv_usd','rebound_pct',
+    'observed_flow','rug_status_asof','risk_flags','risk_unknowns',
+    'research_only','action'];
+   const safe=x=>{
+    const v=x==null?'':String(x);
+    const protectedCell=/^\s*[=+@\-]/.test(v)&&
+     !/^\s*-?\d+(?:\.\d+)?$/.test(v)?"'"+v:v;
+    return '"'+protectedCell.replaceAll('"','""')+'"';
+   };
+   const rows=dipStructure.events.map(x=>[
+    x.id,x.at,x.mint,x.type,x.sourceSegment,
+    x.episodeId,x.thresholdPct,x.depthPct,
+    x.advancePct,x.peakFdvUsd??x.highFdvUsd,
+    x.lowFdvUsd,x.reboundPct,
+    x.flowEvidence?.classification??x.sellFlowWeakeningProxy,
+    x.riskAsOf?.status,x.riskAsOf?.flags?.join('|'),
+    x.riskAsOf?.unknowns?.join('|'),x.researchOnly,x.action
+   ].map(safe).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="dip-pullback-events-dr3.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(safe).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,{...report,storageWarning:dipStructureWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-discovery'){
   const result={...dipDiscovery.summary({now:Date.now(),limit:100}),
