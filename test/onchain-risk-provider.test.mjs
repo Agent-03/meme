@@ -30,6 +30,8 @@ test('reads parsed SPL mint and exposes active mint/freeze authority, never gues
  const invalid=inspectMintAccount(mintInfo({decimals:null}),mint,1000);
  assert.equal(invalid.status,'UNKNOWN');
  assert.equal(invalid.reason,'MINT_PARSER_UNVERIFIED');
+ assert.equal(inspectMintAccount(mintInfo({mintAuthority:123}),mint,1000).status,'UNKNOWN');
+ assert.equal(inspectMintAccount(mintInfo({freezeAuthority:false}),mint,1000).status,'UNKNOWN');
  assert.equal(inspectMintAccount({...mintInfo(),owner:'SYSTEM_PROGRAM'},mint,1000).status,'UNKNOWN');
  assert.equal(inspectMintAccount(null,mint,1000).status,'UNKNOWN');
 });
