@@ -118,8 +118,8 @@ export class DipPaperEngine{
     this.unresolved++;this.accounts[p.model].unresolved++;
     result.push(this.event('dip_paper_position_unresolved',at,{
      positionId:p.id,mint,model:p.model,reason:p.terminalReason,
-     pnlUsd:null,heldCapitalUsd:round(p.stakeUsd-
-      p.exits.reduce((sum,x)=>sum+x.proceedsUsd,0))
+     pnlUsd:null,unresolvedOriginalCostBasisUsd:
+      round(p.stakeUsd*p.remainingFraction)
     }));
    }
   return result;
