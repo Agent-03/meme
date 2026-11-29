@@ -4,7 +4,7 @@ import {mkdtemp,rm,readdir,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
@@ -12,7 +12,7 @@ const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 test('stalled launch-only provider warns and pauses discovery, then resumes on an actual trade',
  {timeout:22000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-feed-health-'));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',DISCOVERY_SLOT_RESERVE:'3',
    JOURNAL_DIR:join(cwd,'.data/journal'),TRADE_FEED_STALE_MS:'1000',
