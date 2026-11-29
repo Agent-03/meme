@@ -879,6 +879,7 @@ function render(){
  window.MemeRugRisk?.render(state.rugRisk);
  window.MemeDipStructure?.render(state.dipStructure);
  window.MemeDipEntryResearch?.render(state.dipEntryResearch);
+ window.MemeDipStrategyLab?.render(state);
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);

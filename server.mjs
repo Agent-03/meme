@@ -27,6 +27,9 @@ import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
 import {DipStructureEngine} from './dip-structure.mjs';
 import {DipEntryResearchEngine} from './dip-entry-research.mjs';
+import {DipPaperEngine} from './dip-paper.mjs';
+import {analyzeDipStrategyResearch} from './dip-research-analysis.mjs';
+import {DipForwardValidator} from './dip-forward-validation.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
@@ -49,7 +52,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|DIP_PAPER_|DIP_FORWARD_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -381,6 +384,124 @@ function journalDipEntryResearchEvents(events){
  if(!events?.length)return;
  for(const receipt of events)record(receipt);
  saveDipEntryResearch();
+}
+// DR.5–DR.8 independent, read-only outcomes research. DR.5 balances are
+// hypothetical and completely isolated from all existing paper strategies.
+const dipPaperFile='.data/dip-paper-models.json';
+const dipPaperRules={
+ enabled:process.env.DIP_PAPER_ENABLED!=='0',
+ startingCashUsd:Number(process.env.DIP_PAPER_STARTING_USD??1000),
+ stakeUsd:Number(process.env.DIP_PAPER_STAKE_USD??50),
+ maxOpenPerModel:Number(process.env.DIP_PAPER_MAX_OPEN_PER_MODEL??3),
+ stopLossPct:Number(process.env.DIP_PAPER_STOP_LOSS_PCT??12),
+ firstTargetPct:Number(process.env.DIP_PAPER_TARGET_PCT??25),
+ trailingPct:Number(process.env.DIP_PAPER_TRAILING_PCT??15),
+ maxHoldMs:Number(process.env.DIP_PAPER_MAX_HOLD_MS??180000)
+};
+let dipPaper=new DipPaperEngine(dipPaperRules);
+let dipPaperWarning=null,dipPaperTimer=null;
+if(!demo)try{
+ dipPaper=DipPaperEngine.restore(
+  JSON.parse(readFileSync(dipPaperFile,'utf8')),dipPaperRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipPaperWarning='DR5 paper ledger unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipPaper.rules.enabled=false;
+ }
+}
+const dipForwardFile='.data/dip-forward-validation.json';
+const dipForwardRules={
+ enabled:process.env.DIP_FORWARD_ENABLED!=='0',
+ minClosedPerModel:Number(process.env.DIP_FORWARD_MIN_CLOSED??50),
+ minDistinctDays:Number(process.env.DIP_FORWARD_MIN_DAYS??12)
+};
+let dipForward=new DipForwardValidator(dipForwardRules);
+let dipForwardWarning=null,dipForwardTimer=null;
+if(!demo)try{
+ dipForward=DipForwardValidator.restore(
+  JSON.parse(readFileSync(dipForwardFile,'utf8')),dipForwardRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipForwardWarning='DR8 forward registration unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipForward.rules.enabled=false;
+  dipForward.quarantinedReason='CHECKPOINT_UNAVAILABLE';
+ }
+}
+// Hash the rule choices recorded BEFORE forward data is accepted.
+// A restart with changed rules quarantines the cohort, never rewrites it.
+const dipForwardRegistration={
+ paperRules:dipPaper.rules,
+ entryRules:dipEntryResearch.rules,
+ structureRules:dipStructure.rules,
+ forwardRules:dipForward.rules,
+ sourceContract:'DR1_DR3_DR4_COVERED_RECEIPTS',
+ paperExecution:'HYPOTHETICAL_CONSTANT_PRODUCT_MODEL_ONLY',
+ applicationVersion:'DR8.1'
+};
+let dipResearchCacheVersion=null,dipResearchCache=null;
+let dipForwardCacheVersion=null,dipForwardCache=null;
+function dipResearchReport(){
+ const v=dipPaper.lastEventId;
+ if(v!==dipResearchCacheVersion||!dipResearchCache){
+  dipResearchCache=analyzeDipStrategyResearch(dipPaper.summary({limit:30}));
+  dipResearchCacheVersion=v;
+ }
+ return dipResearchCache;
+}
+function dipForwardReport(){
+ const v=dipForward.lastConsumedEventId+'|'+dipForward.quarantinedReason;
+ if(v!==dipForwardCacheVersion||!dipForwardCache){
+  dipForwardCache=dipForward.summary();
+  dipForwardCacheVersion=v;
+ }
+ return dipForwardCache;
+}
+function saveDipPaper(){
+ if(demo||dipPaperWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipPaperFile+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipPaper.serialize({savedAt:Date.now()})));
+  renameSync(temporary,dipPaperFile);
+ }catch(error){
+  dipPaperWarning='DR5 paper ledger could not be persisted: '+
+   String(error?.message||error).slice(0,130);
+  dipPaper.rules.enabled=false;
+ }
+}
+function saveDipForward(){
+ if(demo||dipForwardWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipForwardFile+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipForward.serialize({savedAt:Date.now()})));
+  renameSync(temporary,dipForwardFile);
+ }catch(error){
+  dipForwardWarning='DR8 forward registration save failed: '+
+   String(error?.message||error).slice(0,130);
+  dipForward.rules.enabled=false;
+  dipForward.quarantinedReason='CHECKPOINT_WRITE_FAILED';
+ }
+}
+function queueDipPaperSave(){
+ if(demo||dipPaperWarning||dipPaperTimer)return;
+ dipPaperTimer=setTimeout(()=>{dipPaperTimer=null;saveDipPaper()},600);
+ dipPaperTimer.unref?.();
+}
+function queueDipForwardSave(){
+ if(demo||dipForwardWarning||dipForwardTimer)return;
+ dipForwardTimer=setTimeout(()=>{dipForwardTimer=null;saveDipForward()},600);
+ dipForwardTimer.unref?.();
+}
+function journalDipPaperEvents(events){
+ if(!events?.length)return;
+ for(const e of events)record(e);
+ const used=dipForward.consume(events);
+ saveDipPaper();
+ if(used||dipForward.quarantinedReason)saveDipForward();
+ dipResearchCacheVersion=null;dipForwardCacheVersion=null;
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
@@ -1259,6 +1380,8 @@ async function shutdown(){
   saveRugRisk();
   saveDipStructure();
   saveDipEntryResearch();
+  saveDipPaper();
+  saveDipForward();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -1976,6 +2099,11 @@ function coverageGap(t,at,reason){
    dipEntryResearch.invalidateMint(t.mint,at,'DR1_COVERAGE_GAP_'+reason));
   queueDipEntryResearchSave();
  }
+ if(dipPaper.rules.enabled){
+  journalDipPaperEvents(dipPaper.interrupt(t.mint,at,
+   'DR1_COVERAGE_GAP_'+reason));
+  queueDipPaperSave();
+ }
  if(dipDiscovery.rules.enabled){
   dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
  }
@@ -2267,6 +2395,10 @@ function handleMessage(raw){
        dipEntryResearch.invalidateMint(t.mint,now,failedReason));
       queueDipEntryResearchSave();
      }
+     if(dipPaper.rules.enabled){
+      journalDipPaperEvents(dipPaper.interrupt(t.mint,now,failedReason));
+      queueDipPaperSave();
+     }
     }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
@@ -2297,6 +2429,9 @@ function handleMessage(raw){
        journalDipEntryResearchEvents(
         dipEntryResearch.invalidateMint(receipt.mint,now,
          'DR3_OTHER_MINT_RESEARCH_EVICTED'));
+       if(dipPaper.rules.enabled)
+        journalDipPaperEvents(dipPaper.interrupt(receipt.mint,now,
+         'DR3_OTHER_MINT_RESEARCH_EVICTED'));
       }
       if(result.accepted){
        const confirmation=dipEntryResearch.observe({
@@ -2310,11 +2445,34 @@ function handleMessage(raw){
        });
        if(confirmation.accepted)queueDipEntryResearchSave();
        journalDipEntryResearchEvents(confirmation.events);
+       if(dipPaper.rules.enabled){
+        // Settle EXISTING positions on the current received trade BEFORE
+        // queuing DR4 confirmations from that very same trade. No
+        // same-tick execution and NO synthetic reserve evidence.
+        const reserveFresh=Number.isFinite(solUsdTime)&&
+         solUsdTime<=now&&now-solUsdTime<=90000;
+        journalDipPaperEvents(dipPaper.observe({
+         mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+         sourceSegment:source?.segment,sequence:t.paperSeq,
+         sourceAccepted:confirmation.accepted,
+         feedHealthy:healthyTrade,
+         executionEvidence:reserveFresh?executionEvidence:null,
+         risk:riskAtReceipt
+        }));
+        journalDipPaperEvents(
+         dipPaper.receiveModelEvents(confirmation.events));
+        queueDipPaperSave();
+       }
       }else{
        journalDipEntryResearchEvents(
         dipEntryResearch.invalidateMint(t.mint,now,
          'DR3_REJECTED_CAUSAL_PRICE_RECEIPT'));
        queueDipEntryResearchSave();
+       if(dipPaper.rules.enabled){
+        journalDipPaperEvents(dipPaper.interrupt(t.mint,now,
+         'DR3_REJECTED_CAUSAL_PRICE_RECEIPT'));
+        queueDipPaperSave();
+       }
       }
      }
     }
@@ -2370,6 +2528,30 @@ dipDiscovery.markRestart(Date.now());
 rugRisk.markRestart(Date.now());
 dipStructure.markRestart(Date.now());
 journalDipEntryResearchEvents(dipEntryResearch.markRestart(Date.now()));
+const dipPaperRestartReceipts=dipPaper.markRestart(Date.now());
+// A first registration starts AFTER any pre-existing DR5 paper history.
+// Existing registrations retain their last event cursor, including
+// unresolved restart outcomes for positions they actually enrolled.
+if(dipPaperWarning){
+ dipForward.quarantinedReason='DR5_PAPER_LEDGER_CHECKPOINT_UNAVAILABLE';
+ dipForward.rules.enabled=false;
+}
+if(dipForward.registeredAt!==null&&
+ dipForward.lastConsumedEventId>dipPaper.lastEventId){
+ dipForward.quarantinedReason='DR5_CHECKPOINT_BEHIND_FORWARD_CURSOR';
+ dipForward.rules.enabled=false;
+}
+if(dipForward.rules.enabled){
+ dipForward.register({config:dipForwardRegistration,now:Date.now(),
+  paperEventCursor:dipPaper.lastEventId});
+ dipForward.markRestart();
+ const unconsumed=dipPaper.events.filter(e=>
+  e.id>dipForward.lastConsumedEventId);
+ if(unconsumed.length)dipForward.consume(unconsumed);
+}
+journalDipPaperEvents(dipPaperRestartReceipts);
+if(dipForward.rules.enabled)saveDipForward();
+if(dipPaper.rules.enabled)saveDipPaper();
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
 if(rugRisk.rules.enabled)saveRugRisk();
 if(dipStructure.rules.enabled)saveDipStructure();
@@ -2725,6 +2907,10 @@ function state(){
    storageWarning:dipStructureWarning},
   dipEntryResearch:{...dipEntryResearch.summary({now,limit:20}),
    storageWarning:dipEntryResearchWarning},
+  dipPaper:{...dipPaper.summary({now,limit:18,includeClosedHistory:false}),
+   storageWarning:dipPaperWarning},
+  dipResearch:dipResearchReport(),
+  dipForward:{...dipForwardReport(),storageWarning:dipForwardWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2826,7 +3012,21 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
  ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css'],
  ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css'],
- ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css']]);
+ ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css'],
+ ['/dip-strategy-lab.js','dip-strategy-lab.js'],['/dip-strategy-lab.css','dip-strategy-lab.css']]);
+function dipCsvCell(v){
+ const raw=v==null?'':Array.isArray(v)?v.join('|'):String(v);
+ const safe=/^\s*[=+@\-]/.test(raw)&&
+  !/^\s*-?\d+(?:\.\d+)?$/.test(raw)?"'"+raw:raw;
+ return '"'+safe.replaceAll('"','""')+'"';
+}
+function dipCsvReply(res,name,columns,rows){
+ res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+  'Content-Disposition':'attachment; filename="'+name+'"',
+  'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+ return res.end([columns.map(dipCsvCell).join(','),
+  ...rows.map(x=>x.map(dipCsvCell).join(','))].join('\n'));
+}
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -2904,6 +3104,74 @@ createServer(async(req,res)=>{
   if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
    return reply(res,400,{error:'Unsupported format'});
   return reply(res,200,{...report,storageWarning:rugRiskWarning});
+ }
+ // Independent DR.5–DR.8 read-only data; no action or order endpoints.
+ if(req.method==='GET'&&u.pathname==='/api/dip-paper'){
+  const format=u.searchParams.get('format')||'json',now=Date.now();
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const report=dipPaper.summary({now,limit:100,includeClosedHistory:false});
+  if(format==='csv'){
+   const rows=[...dipPaper.positions.values()].map(p=>[
+    p.id,p.mint,p.groupId,p.model,p.status,
+    p.confirmationAt,p.entryAt,p.entryFdvUsd,p.stakeUsd,
+    p.exits?.length||0,p.terminalAt,p.terminalReason,
+    p.modeledNetUsd,p.stressNetUsd,
+    p.entryExecution?.status,p.exitEvidenceUnavailable||false,
+    false,false]);
+   return dipCsvReply(res,'dip-paper-dr5.csv',
+    ['position_id','mint','episode_id','model','status',
+     'confirmation_at','entry_at','entry_fdv_usd','stake_usd',
+     'modeled_exit_count','terminal_at','exit_reason',
+     'model_only_net_usd','stress_model_net_usd',
+     'entry_evidence_status','exit_evidence_unavailable',
+     'real_order','verified_fill'],rows);
+  }
+  return reply(res,200,{...report,storageWarning:dipPaperWarning});
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-research-analysis'){
+  const format=u.searchParams.get('format')||'json';
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const result=dipResearchReport();
+  if(format==='csv')
+   return dipCsvReply(res,'dip-model-comparison-dr7.csv',
+    ['model','closed_modeled','blocked','unresolved',
+     'net_model_usd','stress_net_usd','mean_model_usd','mean_stress_usd',
+     'bootstrap_low_95_usd','stress_bootstrap_low_95_usd',
+     'win_rate_pct','drawdown_pct','net_without_largest_win_usd',
+     'verified_fills','qualified_profitable_edge'],
+    result.models.map(x=>[
+     x.model,x.closed,x.blocked,x.unresolved,x.totalModelNetUsd,
+     x.totalStressNetUsd,x.meanNetUsd,x.meanStressNetUsd,
+     x.bootstrapMean.lower95Usd,x.bootstrapStressMean.lower95Usd,
+     x.winRatePct,x.maxModeledDrawdownPct,
+     x.netWithoutLargestWinUsd,0,false]));
+  return reply(res,200,result);
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-forward-validation'){
+  const format=u.searchParams.get('format')||'json';
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const result=dipForwardReport();
+  if(format==='csv'){
+   const rows=Object.values(result.models).map(m=>[
+    m.model,m.status,result.lockedAt,result.configHash,
+    m.acceptedClosed,m.entryCount,m.blockedCount,m.unresolvedCount,
+    m.distinctUtcDays,m.modeledEntryCoveragePct,m.unresolvedPct,
+    m.descriptiveStats.meanStressNetUsd,
+    m.descriptiveStats.bootstrapStressMean.lower95Usd,
+    m.descriptiveStats.maxModeledDrawdownPct,
+    ...Object.values(m.gates),false]);
+   return dipCsvReply(res,'dip-forward-validation-dr8.csv',
+    ['model','status','registered_at','config_hash',
+     'closed_model_only','entries','blocked','unresolved','days',
+     'modeled_entry_coverage_pct','unresolved_pct','stress_mean_usd',
+     'stress_bootstrap_low_95_usd','model_drawdown_pct',
+     ...Object.keys(Object.values(result.models)[0]?.gates||{}),
+     'live_trade_approved'],rows);
+  }
+  return reply(res,200,{...result,storageWarning:dipForwardWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-entry-research'){
   const now=Date.now(),mint=u.searchParams.get('mint');

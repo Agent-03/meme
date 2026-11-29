@@ -32,7 +32,13 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'?
+  const caps=process.env.TEST_MOCK_DIP_FULL==='1'?
+   // DR5-DR8 model-only execution fixture. A causally observed reclaim
+   // and next-trade entries, +25% flow target, then a trailing exit and
+   // protective stops on the other model legs, each on a later trade.
+   [100,120,135,150,180,200,185,170,155,145,142,
+    143,147,151,155,158,160,165,166,170,205,195,180,160,140]:
+   process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'?
    // Distinct observed receipts: impulse, 29% dip, DR3 reclaim,
    // later retest touch, two subsequent independent buys and
    // 5%-12% continuation, then a price return to the prior high.
@@ -60,7 +66,8 @@ class MockProviderSocket{
   caps.forEach((cap,i)=>{
    setTimeout(()=>{
     const e={mint:MINT,txType:
-     (process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'||
+     (process.env.TEST_MOCK_DIP_FULL==='1'||
+      process.env.TEST_MOCK_DIP_ENTRY_RESEARCH==='1'||
       process.env.TEST_MOCK_DIP_PULLBACK==='1')&&
      i>=7&&i<=10?'sell':
       process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',
