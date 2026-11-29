@@ -70,7 +70,8 @@ let dashboardActivitySequence=0;
 const DASHBOARD_ACTIVITY_TYPES=new Set([
  'launch','trade','entry_signal','research_signal',
  'first_alert_trade','first_alert_study_trade','selective_first_alert_trade','selective_v21_trade',
- 'coverage_gap','feed_health_transition','market_sentiment_transition'
+ 'coverage_gap','feed_health_transition','market_sentiment_transition',
+ 'rug_risk_snapshot'
 ]);
 function record(event){
  if(!shuttingDown&&event&&DASHBOARD_ACTIVITY_TYPES.has(event.type)){
@@ -2122,6 +2123,18 @@ function handleMessage(raw){
      updateObservedCrossing(t,now,trade.capSol*solUsd);
     t.paperSeq=(t.paperSeq??0)+1;
     const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
+    // DR.2 observes the same already-deduplicated received trade; it never
+    // alters the First Alert / Selective signal or cash/account paths.
+    if(rugRisk.rules.enabled&&
+     Number.isFinite(dipDiscovery.records.get(t.mint)?.firstAbove15kAt)){
+     const accepted=rugRisk.observeTrade({
+      mint:t.mint,at:now,side:trade.side,wallet:trade.wallet,
+      sol:trade.sol,creator:t.creator,
+      confirmed:confirmed.has(t.mint)&&t.tracking,
+      feedHealthy:healthyTrade,executionEvidence
+     });
+     if(accepted)queueRugRiskSave();
+    }
     const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
@@ -2332,6 +2345,11 @@ setInterval(()=>{
  recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
 },1000).unref?.();
 setInterval(()=>updateMarketSentiment(Date.now()),2500).unref?.();
+// DR.2 background reads ONLY; throttle each candidate and honor provider health.
+setInterval(()=>{void refreshRugRisk().catch(error=>{
+  rugRiskWarning=rugRiskWarning||
+   'DR2 risk refresh interrupted: '+String(error?.message||error).slice(0,90);
+})},12000).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -2651,6 +2669,48 @@ createServer(async(req,res)=>{
   if(format!==null&&format!=='json')
    return reply(res,400,{error:'format must be json or csv'});
   return reply(res,200,buildSentimentStrategyReport(maps));
+ }
+ if(req.method==='GET'&&u.pathname==='/api/rug-risk'){
+  const now=Date.now(),mint=u.searchParams.get('mint');
+  const report=rugRisk.summary({now,discovery:dipDiscovery,
+   limit:rugRisk.rules.maxRecords,
+   rpcConfigured:rugRpc.configured,rpcInvalidUrl:rugRpc.invalidConfiguredUrl});
+  if(mint!==null){
+   if(!isValidMint(mint))return reply(res,400,{error:'Valid mint required'});
+   const result=rugRisk.records.has(mint)?
+    rugRisk.assess(mint,{now,discovery:dipDiscovery.records.get(mint)}):null;
+   if(!result)return reply(res,404,{error:'No DR2 risk evidence for this mint'});
+   return reply(res,200,result);
+  }
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['mint','risk_status','risk_flags','cautions','unknowns',
+    'rpc_at','token_program','mint_authority_active','freeze_authority_active',
+    'token_extensions','top1_account_pct','top10_account_pct',
+    'creator_sells_60s_sol','creator_sell_share',
+    'provider_reserve_usd','modelled_50_usd_sell_impact_pct',
+    'entry_approved','exit_verified'];
+   const cell=v=>{
+    const raw=v==null?'':String(v);
+    const safe=/^\s*[=+@\-]/.test(raw)&&!/^-[0-9.]+$/.test(raw)?
+     "'"+raw:raw;
+    return '"'+safe.replaceAll('"','""')+'"';
+   };
+   const rows=report.records.map(t=>[
+    t.mint,t.riskStatus,t.riskFlags.join('|'),t.cautions.join('|'),
+    t.unknowns.join('|'),t.latestChainScanAt,t.authority?.tokenProgram,
+    !!t.authority?.mintAuthority,!!t.authority?.freezeAuthority,
+    (t.authority?.extensions||[]).join('|'),t.holders?.top1Pct,
+    t.holders?.top10Pct,t.flow?.creatorSellSol,t.flow?.creatorSellShare,
+    t.liquidity?.reserveQuoteUsd,t.liquidity?.modeledSellImpactPct,
+    t.entryApproved,t.exitVerified].map(cell).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="rug-risk-dr2.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(cell).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,{...report,storageWarning:rugRiskWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-discovery'){
   const result={...dipDiscovery.summary({now:Date.now(),limit:100}),
