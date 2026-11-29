@@ -185,14 +185,57 @@ export function parseDexPair(raw,mint,at=Date.now()){
   caveat:'Buys/sells are primary-pair transaction counts, NOT distinct buyer/seller wallets. Market cap and FDV are provider reports, not on-chain independent verifications.'
  };
 }
+export const ACTIVE_DEFAULTS=Object.freeze({minMarketCapUsd:1000,minVolume5mUsd:250,
+ minBuys5m:3,minBuyers5m:3,minMovePct:0.2,maxMarketAgeMs:30000,
+ maxMovementAgeMs:90000,maxBuyerAgeMs:120000});
+export function parseBuyerPool(raw,mint,pair,at=Date.now()){
+ if(!Array.isArray(raw?.data)||!validMint(mint)||!validMint(pair))return null;
+ const matches=raw.data.filter(p=>p?.id==='solana_'+pair&&
+  p.attributes?.address===pair&&p.relationships?.base_token?.data?.id==='solana_'+mint);
+ if(matches.length!==1)return null;
+ const tx=matches[0].attributes?.transactions?.m5;
+ if(!tx||!Number.isSafeInteger(tx.buyers)||tx.buyers<0||
+  !Number.isSafeInteger(tx.sellers)||tx.sellers<0||
+  !Number.isSafeInteger(tx.buys)||tx.buys<tx.buyers||
+  !Number.isSafeInteger(tx.sells)||tx.sells<tx.sellers)return null;
+ return {source:'GECKOTERMINAL_POOL_PARTICIPANTS',pair,at,buyers5m:tx.buyers,
+  sellers5m:tx.sellers,buys5m:tx.buys,sells5m:tx.sells,
+  caveat:'Provider-reported distinct participants; not proof of independent humans or absence of wash trading.'};
+}
+export function movementEvidence(previous,current,existing,settings=ACTIVE_DEFAULTS){
+ if(!previous||previous.pair!==current.pair||current.at<=previous.at||
+  current.at-previous.at>settings.maxMarketAgeMs)return null;
+ const old=previous.priceUsd??previous.marketCapUsd;
+ const value=previous.priceUsd!=null?current.priceUsd:current.marketCapUsd;
+ if(!finite(old)||old<=0||!finite(value)||value<=0)return existing?.pair===current.pair?existing:null;
+ const change=(value-old)/old*100;
+ if(Math.abs(change)>=settings.minMovePct)return {at:current.at,pair:current.pair,changePct:change};
+ return existing?.pair===current.pair?existing:null;
+}
+export function activeAssessment(t,now,settings=ACTIVE_DEFAULTS,{requireBuyers=true}={}){
+ const m=t.market,b=t.buyerSnapshot,move=t.movement;
+ const fresh=(at,age)=>finite(at)&&at<=now&&now-at<=age;
+ const reasons=[];
+ if(!m||!fresh(m.at,settings.maxMarketAgeMs))reasons.push('STALE_MARKET');
+ if(!finite(m?.marketCapUsd)||m.marketCapUsd<settings.minMarketCapUsd)reasons.push('USD_CAP');
+ if(!finite(m?.volume5mUsd)||m.volume5mUsd<settings.minVolume5mUsd)reasons.push('LOW_VOLUME');
+ if(!Number.isSafeInteger(m?.buys5m)||m.buys5m<settings.minBuys5m)reasons.push('LOW_BUYS');
+ if(!move||move.pair!==m?.pair||!fresh(move.at,settings.maxMovementAgeMs))reasons.push('NO_RECENT_MOVEMENT');
+ if(!t.imageUrl&&!t.marketImageUrl&&!m?.imageUrl)reasons.push('NO_IMAGE_URL');
+ if(requireBuyers&&(!b||b.pair!==m?.pair||!fresh(b.at,settings.maxBuyerAgeMs)||
+  b.buyers5m<settings.minBuyers5m))reasons.push('INSUFFICIENT_BUYER_EVIDENCE');
+ return {eligible:reasons.length===0,reasons,lastMovementAt:move?.at??null};
+}
 export class TokenIntelligence{
  constructor({journal,fetchFn=fetch,now=()=>Date.now(),
   stateFile='.data/mi2/tokens.json',dexEnabled=true,dexEveryMs=12000,
-  maxTokens=1500,metadataEnabled=true}={}){
+  maxTokens=1500,metadataEnabled=true,activeSettings={},buyerEnabled=true}={}){
   if(!journal?.append)throw Error('journal required');
   this.journal=journal;this.fetchFn=fetchFn;this.now=now;
   this.stateFile=stateFile;this.dexEnabled=dexEnabled;
   this.metadataEnabled=metadataEnabled;
+  this.activeSettings={...ACTIVE_DEFAULTS,...activeSettings};this.buyerEnabled=buyerEnabled;
+  this.lastBuyerQuery=0;this.buyerBusy=false;this.marketBatch=0;
   this.maxTokens=maxTokens;this.dexEveryMs=dexEveryMs;
   this.tokens=new Map();this.pending=new Set();this.enriching=false;
   this.lastDex=0;this.lastPersist=0;this.persistTimer=null;
@@ -366,18 +409,16 @@ export class TokenIntelligence{
  async fetchMarket(){
   if(!this.dexEnabled||this.enriching)return;
   if(this.now()-this.lastDex<this.dexEveryMs)return;
-  // A watched token receives repeated snapshot updates independent of its
-  // original launch age. Other token identities are refreshed less often.
-  const watched=[...this.tokens.values()].filter(t=>t.watching)
-   .sort((a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0))
-   .filter(t=>this.now()-(t.lastDexQueryAt||0)>=12000)
-   .map(t=>t.mint);
-  const freshPending=[...this.pending].filter(m=>this.tokens.has(m));
-  const periodic=[...this.tokens.values()]
-   .filter(x=>!x.watching&&this.now()-(x.lastDexQueryAt||0)>90000)
-   .sort((a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0))
-   .map(x=>x.mint);
-  const mints=[...new Set([...watched,...freshPending,...periodic])].slice(0,30);
+  // Reserve discovery capacity while revisiting active and emerging tokens.
+  const now=this.now(),all=[...this.tokens.values()];
+  const byQuery=(a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0);
+  const hot=all.filter(t=>(t.watching||activeAssessment(t,now,this.activeSettings,{requireBuyers:false}).eligible||
+   (finite(t.market?.volume5mUsd)&&t.market.volume5mUsd>=this.activeSettings.minVolume5mUsd&&
+    now-(t.market?.at||0)<120000))&&now-(t.lastDexQueryAt||0)>=4000).sort(byQuery);
+  const cold=all.filter(t=>!hot.includes(t)&&(
+   this.pending.has(t.mint)||now-(t.lastDexQueryAt||0)>=(now-(t.seenAt||0)<600000?12000:90000)
+  )).sort((a,b)=>Number(this.pending.has(b.mint))-Number(this.pending.has(a.mint))||byQuery(a,b));
+  const mints=[...new Set([...hot.slice(0,20),...cold.slice(0,10),...hot,...cold].map(t=>t.mint))].slice(0,30);
   if(!mints.length)return;
   this.enriching=true;this.lastDex=this.now();
   for(const mint of mints){
@@ -393,10 +434,13 @@ export class TokenIntelligence{
    const body=await response.text();
    if(Buffer.byteLength(body)>1800000)throw Error('DEX_RESPONSE_TOO_LARGE');
    const all=JSON.parse(body);
+   if(!Array.isArray(all))throw Error('DEX_RESPONSE_SCHEMA');
    for(const mint of mints){
     const entry=this.tokens.get(mint);if(!entry)continue;
     const market=parseDexPair(all,mint,this.now());
     if(!market){this.counters.dexMissing++;continue}
+    entry.movement=movementEvidence(entry.market,market,entry.movement,this.activeSettings);
+    if(entry.market?.pair!==market.pair)entry.buyerSnapshot=null;
     entry.market=market;entry.marketUpdatedAt=this.now();
     if(!entry.name&&market.name)entry.name=market.name;
     if(!entry.symbol&&market.symbol)entry.symbol=market.symbol;
@@ -414,6 +458,39 @@ export class TokenIntelligence{
    for(const mint of mints)this.pending.add(mint);
    if(String(e.message||'').includes('429'))this.lastDex=this.now()+120000;
   }finally{this.enriching=false}
+ }
+ async fetchBuyerActivity(){
+  if(!this.buyerEnabled||this.buyerBusy||this.now()-this.lastBuyerQuery<8000)return;
+  const now=this.now();
+  const candidates=[...this.tokens.values()].filter(t=>
+   activeAssessment(t,now,this.activeSettings,{requireBuyers:false}).eligible&&
+   now-(t.lastBuyerQueryAt||0)>=20000)
+   .sort((a,b)=>(a.lastBuyerQueryAt||0)-(b.lastBuyerQueryAt||0)).slice(0,10);
+  if(!candidates.length)return;
+  this.buyerBusy=true;this.lastBuyerQuery=now;
+  const requested=candidates.map(t=>({mint:t.mint,pair:t.market.pair}));
+  for(const t of candidates)t.lastBuyerQueryAt=now;
+  this.counters.buyerRequests=(this.counters.buyerRequests||0)+1;
+  try{
+   const url='https://api.geckoterminal.com/api/v2/networks/solana/pools/multi/'+
+    [...new Set(requested.map(t=>t.pair))].join(',');
+   const response=await this.fetchFn(url,{signal:AbortSignal.timeout(7000),headers:{Accept:'application/json'}});
+   if(!response.ok)throw Error('BUYER_HTTP_'+response.status);
+   const body=await response.text();if(Buffer.byteLength(body)>1800000)throw Error('BUYER_RESPONSE_TOO_LARGE');
+   const raw=JSON.parse(body);if(!Array.isArray(raw?.data))throw Error('BUYER_RESPONSE_SCHEMA');
+   for(const item of requested){
+    const token=this.tokens.get(item.mint);
+    if(!token||token.market?.pair!==item.pair)continue;
+    const buyers=parseBuyerPool(raw,item.mint,item.pair,this.now());
+    if(!buyers){this.counters.buyerMissing=(this.counters.buyerMissing||0)+1;continue}
+    token.buyerSnapshot=buyers;
+    this.journal.append({type:'mi2c_buyer_snapshot',at:buyers.at,mint:item.mint,...buyers});
+   }
+   this.persistSoon();
+  }catch(e){
+   this.counters.buyerFailures=(this.counters.buyerFailures||0)+1;
+   if(String(e.message).includes('429'))this.lastBuyerQuery=this.now()+60000;
+  }finally{this.buyerBusy=false}
  }
  // Recover launch URIs that older versions discarded from retained local
  // receipts. No external API calls, no token recreation, no full-history claim.
@@ -516,17 +593,18 @@ export class TokenIntelligence{
   }));
   this.persist();
  }
- view({query='',limit=100,sort='recent'}={}){
+ view({query='',limit=100,sort='recent',activeOnly=false}={}){
   const q=String(query).toLowerCase().trim().slice(0,70);
+  const now=this.now();
+  const assessments=new Map([...this.tokens.values()].map(t=>[t.mint,activeAssessment(t,now,this.activeSettings)]));
   const selected=[...this.tokens.values()].filter(x=>
-   !q||[x.name,x.symbol,x.mint].some(y=>String(y||'').toLowerCase().includes(q)));
+   (!activeOnly||assessments.get(x.mint).eligible)&&(!q||[x.name,x.symbol,x.mint].some(y=>String(y||'').toLowerCase().includes(q))));
   selected.sort((a,b)=>sort==='marketcap'?
    (b.market?.marketCapUsd??-1)-(a.market?.marketCapUsd??-1):
    sort==='volume'?
    (b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
    (b.lastSeenAt||0)-(a.lastSeenAt||0));
   const output=selected.slice(0,Math.min(150,Math.max(1,limit)));
-  const now=this.now();
   const tokenViews=output.map(token=>{
    const rows=Array.isArray(token.observedWatchTrades)?
     token.observedWatchTrades.filter(x=>x.at>=now-300000):[];
@@ -543,15 +621,16 @@ export class TokenIntelligence{
     coverage:'ONLY_ACKNOWLEDGED_WATCH_INTERVALS; NOT FULL MARKET'
    }:null;
    const {observedWatchTrades,lastObservedTradeSignature,...publicToken}=token;
-   return {...publicToken,watchFlow5m:flow};
+   return {...publicToken,watchFlow5m:flow,activity:assessments.get(token.mint)};
   });
   return {at:now,source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
-   total:this.tokens.size,shown:Math.min(Math.max(1,limit),selected.length),
+   total:this.tokens.size,shown:output.length,activeTotal:[...assessments.values()].filter(x=>x.eligible).length,
+   activeOnly,activeSettings:this.activeSettings,
    tokens:tokenViews,
-   counters:{...this.counters,imageCoverage:{total:this.tokens.size,
+   imageCoverage:{total:this.tokens.size,
     withImageUrl:[...this.tokens.values()].filter(x=>!!(x.imageUrl||x.marketImageUrl)).length,
     withMetadataUri:[...this.tokens.values()].filter(x=>!!x.metadataUri).length,
-    pendingMetadata:this.metadataInFlight?.size||0}},readOnly:true,
+    pendingMetadata:this.metadataInFlight?.size||0},counters:{...this.counters},readOnly:true,
    caveat:'PumpDev launch announcements are not independently on-chain verified. Helius confirms a sampled subset; DEX market data is third-party and buy/sell counts are not distinct wallets.'};
  }
  close(){clearTimeout(this.persistTimer);this.persist()}
