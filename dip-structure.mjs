@@ -171,7 +171,6 @@ export class DipStructureEngine{
    }));
   }
   r.sourceSegment=segment;
-  r.stage:'OBSERVING';
   r.stage='OBSERVING';
   r.segmentFirstAt=null;r.lastAt=null;r.lastSequence=null;
   r.lastFdvUsd=null;r.coveredSampleCount=0;
@@ -392,8 +391,9 @@ export class DipStructureEngine{
    .sort((a,b)=>(b.lastAt??0)-(a.lastAt??0)||
     a.mint.localeCompare(b.mint));
   const stageCounts=Object.fromEntries(DIP_STAGES.map(s=>[s,0]));
-  for(const r of this.records.values())stageCounts[r.stage]??=0;
-  for(const r of this.records.values())stageCounts[r.stage]++;
+  for(const r of this.records.values()){
+   stageCounts[r.stage]??=0;stageCounts[r.stage]++;
+  }
   return {
    version:DIP_STRUCTURE_VERSION,phase:'DR3_ADVANCED_PULLBACK_RECOGNITION',
    enabled:this.rules.enabled,researchOnly:true,controlsTrading:false,
