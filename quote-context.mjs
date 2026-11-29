@@ -35,7 +35,10 @@ export function classifyQuoteContext(raw,trade=null){
   sameReceiptQuoteAmount:sameAmount(raw.quoteAmount,trade?.sol),
   sameReceiptMarketCap:matchCap(raw.marketCapSol,trade?.capSol),
   positiveReserves:positive(raw.poolQuoteReservesUi)&&
-   positive(raw.poolBaseReservesUi)
+   positive(raw.poolBaseReservesUi),
+  virtualReservesResolvable:
+   !finite(raw.virtualQuoteReserves)||raw.virtualQuoteReserves===0||
+   positive(raw.poolEffectiveQuoteReservesUi)
  };
  const failures=Object.keys(checks).filter(k=>!checks[k]);
  // For a missing flag we allow *only* source-corroborated, native-SOL,
@@ -43,8 +46,9 @@ export function classifyQuoteContext(raw,trade=null){
  // Both true and false remain exactly as reported. Malformed declarations
  // never get normalized to a provider approval.
  const corroborated=declaration==='NOT_REPORTED'&&failures.length===0;
- const modelContextEligible=declaration==='EXPLICIT_TRUE'&&
-  checks.quoteLookupEnabled||corroborated;
+ const modelContextEligible=
+  (declaration==='EXPLICIT_TRUE'&&checks.quoteLookupEnabled)||
+  corroborated;
  const status=declaration==='EXPLICIT_TRUE'?
    (checks.quoteLookupEnabled?'EXPLICIT_PROVIDER_TRUE':'CONTRADICTORY_PROVIDER_CONTEXT'):
   declaration==='EXPLICIT_FALSE'?'EXPLICIT_PROVIDER_FALSE':
