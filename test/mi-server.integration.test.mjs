@@ -39,6 +39,7 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal(status.connectionState,'MISSING_HELIUS_API_KEY');
   assert.equal(status.noTrading,true);
   assert.equal(status.transactionsDecoded,false);
+  assert.equal(status.native.connected,false);
   assert.equal(status.subscriptions.length,0);
   assert.equal(status.quota.actualCreditsRemaining,null);
   const page=await(await fetch(base+'/')).text();
@@ -50,6 +51,8 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal(tokens.total,0);
   assert.deepEqual(tokens.tokens,[]);
   assert.equal(tokens.readOnly,true);
+  assert.equal(tokens.source,'NATIVE_CONFIRMED_PROGRAM_EVENTS');
+  assert.equal(tokens.coverage.complete,false);
   assert.equal(status.liveDelivery.intervalMs,100);
   // Verify the local stream returns a genuine initial snapshot without waiting
   // for external providers. Cancel the persistent response before shutdown.
