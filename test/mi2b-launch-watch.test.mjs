@@ -240,3 +240,36 @@ test('active radar requires fresh movement, USD cap, volume, real image URL and 
  assert.equal(movementEvidence(market,{...market,at:now+4000},null),null);
  assert.equal(movementEvidence(prev,{...market,pair:'B'.repeat(44)},null),null);
 });
+
+test('active radar prioritizes repeated market updates, qualifies with separate buyer evidence, and retires stale tokens',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi2c-active-'));
+ const pair='A'.repeat(44);let now=1800000000000,price=0.00001,queries=0;
+ const db=new TokenIntelligence({journal:journal(),stateFile:join(dir,'tokens.json'),now:()=>now,
+  dexEveryMs:2000,metadataEnabled:false,fetchFn:async url=>{
+   if(url.startsWith('https://api.dexscreener.com/')){
+    queries++;
+    return {ok:true,text:async()=>JSON.stringify([{chainId:'solana',pairAddress:pair,
+     baseToken:{address:MINT},priceUsd:String(price),marketCap:price*1000000000,
+     liquidity:{usd:3000},volume:{m5:500},txns:{m5:{buys:12,sells:6}},
+     info:{imageUrl:'https://cdn.dexscreener.com/cat.png'}}])};
+   }
+   assert.ok(url.startsWith('https://api.geckoterminal.com/'));
+   return {ok:true,text:async()=>JSON.stringify({data:[{id:'solana_'+pair,
+    attributes:{address:pair,transactions:{m5:{buys:12,sells:6,buyers:5,sellers:4}}},
+    relationships:{base_token:{data:{id:'solana_'+MINT}}}}]})};
+  }});
+ try{
+  db.receiveAnnouncement(parseLaunch(creation(),now));
+  await db.fetchMarket();
+  assert.equal(db.view({activeOnly:true}).activeTotal,0);
+  now+=4000;price*=1.1;
+  await db.fetchMarket();
+  assert.equal(queries,2);
+  assert.equal(db.view({activeOnly:true}).activeTotal,0,'buyers cannot be inferred from buy count');
+  await db.fetchBuyerActivity();
+  assert.equal(db.view({activeOnly:true}).tokens[0].buyerSnapshot.buyers5m,5);
+  now+=31000;
+  assert.equal(db.view({activeOnly:true}).tokens.length,0);
+  assert.equal(db.view().total,1,'filtering does not delete retained data');
+ }finally{db.close();await rm(dir,{recursive:true,force:true})}
+});
