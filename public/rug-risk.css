@@ -1,0 +1,53 @@
+/* DR.2 hazard-first interface. Never use a green SAFE ribbon. */
+.rug-risk-research{padding:0 1px 2px;border-top:1px solid #2e4555;margin-top:3px}
+.dip-risk-head{display:flex;align-items:center;justify-content:space-between;
+ gap:8px;flex-wrap:wrap;margin:9px 0}
+.dip-risk-head div{display:flex;flex-direction:column;gap:2px}
+.dip-risk-head span{font-size:9px;color:#d6a5e9;letter-spacing:.6px}
+.dip-risk-head h3{font-size:13px;font-weight:900;color:#eaf2ff;margin:0}
+.dip-risk-head a{font-size:9px;text-decoration:none;color:#68e9e1;
+ border:1px solid #2c7f87;padding:6px 8px;border-radius:4px}
+.dip-risk-head a:hover{color:#eeffff}
+.rug-risk-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));
+ gap:6px;margin:9px 0}
+.rug-risk-metrics>div{background:#101923;border:1px solid #263c49;
+ border-radius:5px;padding:8px 9px;display:flex;flex-direction:column;gap:2px}
+.rug-risk-metrics span{font-size:9px;color:#9db3c2}
+.rug-risk-metrics strong{font-size:18px;color:#eaf5ff;font-variant-numeric:tabular-nums}
+#rugRiskHigh{color:#ff849d}
+#rugRiskCaution{color:#f6c481}
+.rug-risk-source{margin:5px 0 8px;font-size:10px;line-height:1.5;color:#90acc0}
+.rug-risk-list{max-height:370px;overflow-y:auto;scrollbar-width:thin;
+ border:1px solid #284555;border-radius:6px}
+.rug-risk-row{display:grid;grid-template-columns:minmax(80px,.6fr)
+ minmax(130px,.7fr) minmax(180px,1.7fr);gap:8px;align-items:center;
+ padding:9px;border-bottom:1px solid #223c4d;background:#0a161e}
+.rug-risk-row:last-child{border-bottom:0}
+.rug-risk-name{display:flex;flex-direction:column;gap:3px;min-width:0}
+.rug-risk-name a{color:#eef9ff;font-size:11px;font-weight:800;text-decoration:none}
+.rug-risk-name a:hover{color:#5fe4da}
+.rug-risk-name small{font-size:9px;color:#8ca9b8}
+.rug-risk-label strong{display:inline-block;font-size:9px;color:#c8c5df;
+ padding:5px 7px;border:1px solid #594766;background:#201b2d;
+ border-radius:4px;white-space:normal}
+.rug-risk-row[data-risk="HIGH_RISK"] .rug-risk-label strong{
+ color:#ff8fa3;border-color:#a24c65;background:#361a29}
+.rug-risk-row[data-risk="CAUTION"] .rug-risk-label strong{
+ color:#f4cc8f;border-color:#815f36;background:#302719}
+.rug-risk-row[data-risk="NO_CRITICAL_FLAGS_OBSERVED"] .rug-risk-label strong{
+ color:#cad6e4;border-color:#536572;background:#1c2932}
+.rug-risk-details{display:flex;flex-wrap:wrap;gap:3px 10px;min-width:0}
+.rug-risk-details span{font-size:9px;color:#a8beca;line-height:1.35}
+.rug-risk-reasons{grid-column:1/-1;min-width:0}
+.rug-risk-reasons small{font-size:9px;color:#b9a5bf}
+.rug-risk-caveat{margin:9px 0 4px;color:#8c9fae;font-size:9px;line-height:1.55}
+.rug-risk-empty{padding:9px;color:#95b0c0;font-size:10px}
+@media(max-width:920px){.rug-risk-row{
+ grid-template-columns:minmax(95px,1fr) minmax(100px,1fr)}
+ .rug-risk-details{grid-column:1/-1}
+}
+@media(max-width:560px){.rug-risk-metrics{
+ grid-template-columns:repeat(2,minmax(0,1fr))}
+ .rug-risk-row{grid-template-columns:minmax(80px,1fr) minmax(120px,1fr)}
+ .rug-risk-reasons{grid-column:1/-1}
+}
