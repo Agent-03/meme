@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {mkdtemp,rm,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {LaunchFeed,parseLaunch,parseWatchedTrade} from '../mi/launch-feed.mjs';
@@ -185,4 +185,36 @@ test('metadata supports IPFS paths, trusted redirects and retries exhausted save
   assert.equal(restored.view().imageCoverage.withImageUrl,1);
   restored.close();
  }finally{await rm(dir,{recursive:true,force:true})}
+});
+
+test('actual lego inu metadata URI resolves its JSON image and recovers previously discarded URI',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi2b-inbrowser-'));
+ const cid='bafkreifb7spjwloeiymaenz7dpmf3vz4twf24d7ksskorqtqego37wrnhu';
+ const uri='https://'+cid+'.ipfs.inbrowser.link/';
+ const normalized='https://ipfs.io/ipfs/'+cid;
+ const image='https://ipfs.io/ipfs/bafkreidp5tdj5iuhqhslocbbwueafzv5twgcwlii5znrkj4gv7nnjhpp2u';
+ assert.equal(safeHttps(uri,{metadata:true}),normalized);
+ assert.equal(safeHttps('https://'+cid+'.ipfs.inbrowser.link.evil.example/',{metadata:true}),null);
+ const j=journal(),calls=[];
+ const db=new TokenIntelligence({journal:j,stateFile:join(dir,'tokens.json'),dexEnabled:false,
+  fetchFn:async url=>{
+   calls.push(url);assert.equal(url,normalized);
+   return {ok:true,status:200,headers:{get:()=> 'application/json'},
+    text:async()=>JSON.stringify({name:'lego inu',symbol:'linu',image})};
+  }});
+ try{
+  db.receiveAnnouncement({...parseLaunch(creation()),uri,name:'lego inu',symbol:'linu'});
+  assert.equal(db.view().tokens[0].metadataUri,normalized);
+  // Reproduce state left by the old gateway allowlist.
+  const token=db.tokens.get(MINT);token.metadataUri=null;delete token.reportedMetadataUri;
+  await writeFile(join(dir,'2026-11-29.ndjson'),JSON.stringify({
+   type:'mi2b_launch_announcement',source:'PUMPDEV_NEW_TOKEN_FEED',mint:MINT,uri
+  })+'\n');
+  assert.equal(await db.recoverMetadataUris(dir),1);
+  await db.fetchMetadata();
+  assert.deepEqual(calls,[normalized]);
+  assert.equal(db.view().tokens[0].imageUrl,image);
+  assert.equal(db.view().tokens[0].imageSource,'PUMP_TOKEN_METADATA');
+  assert.equal(db.view().tokens[0].verifiedOnchain,false);
+ }finally{db.close();await rm(dir,{recursive:true,force:true})}
 });
