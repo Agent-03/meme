@@ -195,6 +195,7 @@ export class TokenIntelligence{
   this.counters.decodedTransactions++;
   for(const evidence of decoded){
    const existing=this.tokens.get(evidence.mint);
+   if(existing?.lastSignature===evidence.signature)continue;
    const record=existing||{
     mint:evidence.mint,seenAt:evidence.at,firstSignature:evidence.signature,
     firstBlockTime:evidence.blockTime,
@@ -240,11 +241,20 @@ export class TokenIntelligence{
   return decoded;
  }
  async fetchMarket(){
-  if(!this.dexEnabled||this.enriching||!this.pending.size)return;
+  if(!this.dexEnabled||this.enriching)return;
   if(this.now()-this.lastDex<this.dexEveryMs)return;
+  const freshPending=[...this.pending].filter(m=>this.tokens.has(m));
+  const periodic=[...this.tokens.values()]
+   .filter(x=>this.now()-(x.lastDexQueryAt||0)>60000)
+   .sort((a,b)=>(b.lastSeenAt||0)-(a.lastSeenAt||0))
+   .map(x=>x.mint);
+  const mints=[...new Set([...freshPending,...periodic])].slice(0,20);
+  if(!mints.length)return;
   this.enriching=true;this.lastDex=this.now();
-  const mints=[...this.pending].slice(0,20);
-  for(const mint of mints)this.pending.delete(mint);
+  for(const mint of mints){
+   this.pending.delete(mint);
+   const t=this.tokens.get(mint);if(t)t.lastDexQueryAt=this.now();
+  }
   this.counters.dexRequests++;
   try{
    const url='https://api.dexscreener.com/tokens/v1/solana/'+mints.join(',');
