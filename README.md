@@ -1,5 +1,60 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## CURRENT — DR.1 Advanced Dip Reclaim High-Cap Discovery (research only)
+
+**This phase does NOT implement dip entry/exit signals or rug-risk
+clearance.** The new Dip Reclaim panel observes incoming PumpDev token
+trades across these FDV bands: **$15K, $30K, $60K, $100K+**.
+
+The DR.1 engine `dip-discovery.mjs` keeps an independent atomic
+checkpoint at `.data/dip-discovery.json` and journals causal
+`dip_first_above_threshold` and `dip_milestone_crossed` events.
+
+- **A verified crossing needs TWO distinct covered, USD-quote-fresh
+  received trades, one below and the next at/above the threshold, inside
+  the SAME uninterrupted subscription segment.** A first observed $75K
+  price does not prove a 15K, 30K or 60K crossing.
+- After provider gaps, disconnects, collector restarts, stale FX or a
+  long interval without received trades, segment peaks and lows reset.
+  The UI never fabricates a continuous dip across an unknown period.
+- Segment peak-to-last drawdown is **descriptive price movement only**;
+  it is not an entry recommendation and does not imply safe liquidity.
+- DR.1 allocates **at most one optional research subscription** by
+  default, within the existing `MAX_TRACKED_TOKENS`. Open/pending
+  positions, the fresh-launch reserve and existing pin headroom are
+  considered first. If capacity is exhausted, high-cap discovery waits.
+- High-cap candidates come from fresh already-covered trades. The
+  existing First Alert and Selective 2.0/2.1 signals, paper ledgers,
+  exits and account balances are not modified.
+- No external holder/authority RPC, liquidity checks, wallet links,
+  or risk-scored rug detection has been built yet (DR.2).
+
+Research configuration in your local `.env`:
+
+```ini
+DIP_DISCOVERY_ENABLED=1
+DIP_DISCOVERY_SLOTS=1
+DIP_DISCOVERY_MONITOR_MS=720000
+DIP_DISCOVERY_FRESH_MS=90000
+```
+
+To avoid ANY additional high-cap subscription competition, set
+`DIP_DISCOVERY_SLOTS=0`, leaving passive observation of already
+subscribed tokens enabled.
+
+API: `GET /api/dip-discovery`; CSV export:
+`GET /api/dip-discovery?format=csv`. The dashboard has a collapsible
+**Dip Reclaim 15K–100K+** research panel and navigation shortcut.
+
+The data contract is explicit: observed cap is FDV, not liquid market
+depth, and no simulated fill can be treated as executable. A recovering
+token can still be a rug pull, coordinated dump, or thin-liquidity trap.
+
+Tests: `npm.cmd test`. Next planned update: **DR.2 On-Chain Rug Risk
+Intelligence**, subject to available verified RPC/indexer evidence.
+
+
+
 **Research-only** Solana/Pump.fun token monitoring with three distinct live lists: **Launches**, **Subscriptions**, and **Entries**. No wallet, orders, or execution keys.
 
 ## CURRENT — Original First Alert restored (pre-Sniper rules)

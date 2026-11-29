@@ -24,6 +24,7 @@ import {observedMarketPulse,updateObservedCrossing} from './market-pulse.mjs';
 import {MarketObservationLedger,applyHistoricalMarketEvent,
  streamMarketObservationJournal} from './market-observations.mjs';
 import {MarketSentimentEngine} from './market-sentiment.mjs';
+import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
  buildSentimentStrategyReport,sentimentStudyCsv,sentimentDecisionCsv} from './sentiment-strategy-study.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
@@ -44,7 +45,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -102,6 +103,89 @@ if(!demo)try{
  }
 }
 function recordMarketEvents(events){for(const event of events)record(event)}
+// DR.1 research-only high-cap discovery ledger, completely independent of
+// funded paper accounts and original strategy conditions.
+const dipDiscoveryPath='.data/dip-discovery.json';
+const dipDiscoveryRules={
+ enabled:process.env.DIP_DISCOVERY_ENABLED!=='0',
+ maxCandidateAgeMs:Number(process.env.DIP_DISCOVERY_MONITOR_MS??720000),
+ candidateFreshMs:Number(process.env.DIP_DISCOVERY_FRESH_MS??90000)
+};
+let dipDiscovery=new DipDiscoveryEngine(dipDiscoveryRules);
+let dipDiscoveryCheckpoint=null,dipDiscoveryWarning=null,dipDiscoverySaveTimer=null;
+if(!demo)try{
+ const checkpoint=JSON.parse(readFileSync(dipDiscoveryPath,'utf8'));
+ dipDiscovery=DipDiscoveryEngine.restore(checkpoint,dipDiscoveryRules);
+ dipDiscoveryCheckpoint=checkpoint;
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipDiscoveryWarning='DR1 high-cap checkpoint unavailable: '+
+   String(error?.message||error).slice(0,130);
+  // Fail closed for DR.1, never overwrite recoverable evidence.
+  dipDiscovery.rules.enabled=false;
+ }
+}
+function saveDipDiscovery(){
+ if(demo||dipDiscoveryWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temp=dipDiscoveryPath+'.tmp';
+  writeFileSync(temp,JSON.stringify({
+   ...dipDiscovery.serialize({
+    savedAt:Date.now(),
+    journalCursor:journal?{runId:journal.runId,seq:journal.sequence}:null
+   }),
+   feedStatus:marketObservations.feedStatus
+  }));
+  renameSync(temp,dipDiscoveryPath);
+ }catch(error){
+  dipDiscoveryWarning='DR1 high-cap save failed: '+
+   String(error?.message||error).slice(0,130);
+  dipDiscovery.rules.enabled=false;
+ }
+}
+function queueDipDiscoverySave(){
+ if(demo||dipDiscoveryWarning||dipDiscoverySaveTimer)return;
+ dipDiscoverySaveTimer=setTimeout(()=>{
+  dipDiscoverySaveTimer=null;saveDipDiscovery();
+ },650);
+ dipDiscoverySaveTimer.unref?.();
+}
+async function recoverDipDiscoveryTail(){
+ if(!dipDiscoveryCheckpoint||!dipDiscovery.rules.enabled||demo)return;
+ const cursor=dipDiscoveryCheckpoint.journalCursor;
+ if(!cursor?.runId||!Number.isSafeInteger(cursor.seq)||
+  !Number.isFinite(dipDiscoveryCheckpoint.savedAt)){
+  dipDiscovery.recoveryIncomplete=true;return;
+ }
+ let feedStatus=dipDiscoveryCheckpoint.feedStatus||'UNKNOWN',recovered=0;
+ try{
+  for await(const event of streamMarketObservationJournal({
+   directory:journal?.directory||'.data/journal',
+   fromAt:Math.max(0,dipDiscoveryCheckpoint.savedAt-1000)
+  })){
+   if(event.runId===cursor.runId&&event.seq<=cursor.seq)continue;
+   if(event.runId!==cursor.runId&&event.at<dipDiscoveryCheckpoint.savedAt)
+    continue;
+   if(event.type==='feed_health_transition'){
+    feedStatus=event.to;continue;
+   }
+   if(!['launch','trade','subscription_requested','subscription_confirmed',
+    'coverage_gap','subscription_closed','subscription_timeout'].includes(event.type))
+    continue;
+   if(++recovered>100000){
+    dipDiscovery.recoveryIncomplete=true;break;
+   }
+   applyDipHistoricalEvent(dipDiscovery,event,feedStatus);
+  }
+  dipDiscovery.recoveredTailEvents=recovered;
+ }catch(error){
+  dipDiscovery.recoveryIncomplete=true;
+  dipDiscoveryWarning='DR1 tail recovery failed (no fabricated data): '+
+   String(error?.message||error).slice(0,100);
+  dipDiscovery.rules.enabled=false;
+ }
+}
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
 let marketSentiment=new MarketSentimentEngine();
@@ -181,6 +265,10 @@ function journalState(){return journal?journal.status():{
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
+const dipResearchSlots=Math.max(0,Math.min(3,
+ Math.floor(Number(process.env.DIP_DISCOVERY_SLOTS??1))));
+if(!Number.isFinite(dipResearchSlots))
+ throw Error('Invalid DR.1 slot budget');
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
 const feedStaleMs=Number(process.env.TRADE_FEED_STALE_MS??45000);
 const feedMinimumLaunches=Number(process.env.TRADE_FEED_MIN_LAUNCHES??3);
@@ -212,7 +300,9 @@ const rules={...DEFAULT_RULES,focusMode:focusEnabled,
  breakoutMaxUsd:Number(process.env.BREAKOUT_MAX_USD||25000),
  absorptionMaxUsd:Number(process.env.ABSORPTION_MAX_USD||18000),
  discoveryReserve,
- monitorMs:Math.min(180000,trackingMs),entryMs:trackingMs};
+ monitorMs:Math.min(180000,trackingMs),entryMs:trackingMs,
+ highCapResearchEnabled:dipDiscovery.rules.enabled,
+ highCapResearchSlots:dipResearchSlots};
 if(rules.entryMinUsd>=rules.entryMaxUsd)throw Error('ENTRY_WATCH_MIN_USD must be below ENTRY_WATCH_MAX_USD');
 if(rules.earlyMinUsd>rules.entryMinUsd||rules.breakoutMaxUsd<=rules.entryMaxUsd)
  throw Error('EARLY_ENTRY_MIN_USD must be <= entry minimum and BREAKOUT_MAX_USD must exceed the entry maximum');
@@ -969,6 +1059,7 @@ async function shutdown(){
   saveMarketObservations();
   saveMarketSentiment();
   saveFirstAlertStudy();
+  saveDipDiscovery();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -1181,8 +1272,14 @@ function create(event){
  lastLaunchMessageAt=t.launched;launchesSinceLastTrade++;
  record(launchRecord(event,t.launched,solUsd));
  recordMarketEvents(marketObservations.launch({mint:t.mint,at:t.launched}));
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.launch({mint:t.mint,at:t.launched,name:t.name,
+   symbol:t.symbol,creator:t.creator});
+  queueDipDiscoverySave();
+ }
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
+  !dipDiscovery.candidate(candidate.mint,Date.now())&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstAlertStatus)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.selectiveFirstAlertStatus)&&
   !['WATCHING','PENDING_ENTRY','OPEN'].includes(candidate.selectiveV21Status)&&
@@ -1671,6 +1768,9 @@ function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
  marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
+ }
  t.lastObservedFdvUsd=null; // no crossing from one side of a gap to the other
  interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
@@ -1681,6 +1781,9 @@ function markConfirmed(t,mint,now,via){
  if(confirmed.has(mint))return;
  confirmed.add(mint);
  marketObservations.coverage({mint,at:now,kind:'CONFIRMED'});
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.coverage({mint,at:now,kind:'CONFIRMED'});queueDipDiscoverySave();
+ }
  if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
   resumeMonitoring(mint,now);
@@ -1715,6 +1818,13 @@ function writeOutcomeCheckpoints(now=Date.now()){
  }
 }
 function desiredPlan(now=Date.now()){
+ // Derive DR.1 monitoring eligibility from actual verified price evidence.
+ // This does not create an entry signal or change First Alert criteria.
+ for(const t of items.values()){
+  const entry=dipDiscovery.records.get(t.mint);
+  t.dipResearchEligible=dipDiscovery.candidate(t.mint,now);
+  t.dipResearchLastCoveredAt=entry?.lastCoveredAt??null;
+ }
  // A timed-out pinned subscription is not immediately hammered again.
  const eligible=[...items.values()].filter(t=>!t.retryAfter||t.retryAfter<=now);
  return chooseSubscriptionPlan(eligible,maxSubscriptions,solUsd,rules,now,discoveryReserve);
@@ -1743,6 +1853,9 @@ function sync(){
    }
    marketObservations.coverage({mint,at:now,kind:'TIMEOUT',
     reason:'subscription_timeout'});
+   if(dipDiscovery.rules.enabled){
+    dipDiscovery.coverage({mint,at:now,kind:'TIMEOUT'});queueDipDiscoverySave();
+   }
    record({type:'subscription_timeout',mint,at:now,
     requestedAt:started,waitMs:now-started,
     pinned:!!t&&isPinned(t),error:'No provider acknowledgement'});
@@ -1784,6 +1897,10 @@ function sync(){
   const t=items.get(mint);
   if(t&&!t.tracking)marketObservations.coverage({mint,at:now,kind:'CLOSED',
    reason:'subscription_rotation'});
+  if(dipDiscovery.rules.enabled){
+   dipDiscovery.coverage({mint,at:now,kind:'CLOSED',reason:'subscription_rotation'});
+   queueDipDiscoverySave();
+  }
   record({type:'subscription_closed',mint,at:now,
    reason:t?.entryDismissed?'manually_dismissed':
     isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
@@ -1794,6 +1911,9 @@ function sync(){
  for(const mint of add){
   active.add(mint);requestedAt.set(mint,now);
   marketObservations.coverage({mint,at:now,kind:'REQUESTED'});
+  if(dipDiscovery.rules.enabled){
+   dipDiscovery.coverage({mint,at:now,kind:'REQUESTED'});queueDipDiscoverySave();
+  }
   const t=items.get(mint);if(t)t.subscriptionAttempts++;
   record({type:'subscription_requested',mint,at:now,
    attempt:t?.subscriptionAttempts??null,stage:t?.stage??null,
@@ -1882,12 +2002,25 @@ function handleMessage(raw){
      quoteContextResolved:e.quoteContextResolved!==false});
     appendTrade(t.trades,trade,now);
     recordLedger(t.totals,trade);
+    const healthyTrade=feedHealth(now).status==='HEALTHY';
     recordMarketEvents(marketObservations.trade({
      mint:t.mint,at:now,side:trade.side,sol:trade.sol,
      capSol:trade.capSol,solUsd,solUsdAt:solUsdTime,
      wallet:trade.wallet,confirmed:confirmed.has(t.mint)&&t.tracking,
-     feedHealthy:feedHealth(now).status==='HEALTHY'
+     feedHealthy:healthyTrade
     }));
+    if(dipDiscovery.rules.enabled){
+     const highCap=dipDiscovery.trade({
+      mint:t.mint,at:now,capSol:trade.capSol,solUsd,
+      solUsdAt:solUsdTime,confirmed:confirmed.has(t.mint)&&t.tracking,
+      feedHealthy:healthyTrade,sequence:(t.paperSeq??0)+1,
+      side:trade.side,sol:trade.sol,name:t.name,symbol:t.symbol,
+      creator:t.creator
+     });
+     for(const event of highCap.events)record(event);
+     if(highCap.accepted)queueDipDiscoverySave();
+     if(highCap.events.length){saveDipDiscovery();emit();}
+    }
     if(trade.capSol!==null){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
@@ -1942,7 +2075,10 @@ async function refreshSolPrice(){
 }
 // Recover journal tail after checkpoint (no account, position or signal replay).
 await recoverMarketObservationTail();
+await recoverDipDiscoveryTail();
 marketObservations.markRestart(Date.now());
+dipDiscovery.markRestart(Date.now());
+if(dipDiscovery.rules.enabled)saveDipDiscovery();
 marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
@@ -2279,6 +2415,9 @@ function state(){
   }),
   firstAlertStudy:{...firstAlertStudy.summary(firstAlertPositions,12),
    storageWarning:firstAlertStudyRestoreWarning},
+  dipDiscovery:{...dipDiscovery.summary({now,limit:20}),
+   subscription:plan.highCapResearch,
+   storageWarning:dipDiscoveryWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2376,7 +2515,8 @@ function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/jso
 const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
  ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
  ['/terminal-theme.css','terminal-theme.css'],
- ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css']]);
+ ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
+ ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -2412,6 +2552,39 @@ createServer(async(req,res)=>{
   if(format!==null&&format!=='json')
    return reply(res,400,{error:'format must be json or csv'});
   return reply(res,200,buildSentimentStrategyReport(maps));
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-discovery'){
+  const result={...dipDiscovery.summary({now:Date.now(),limit:100}),
+   storageWarning:dipDiscoveryWarning};
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['mint','name','symbol','band','last_fdv_usd',
+    'peak_fdv_usd','last_covered_at','coverage_status','gaps',
+    'eligible','first_above_15k_at','15k_crossed_at','30k_crossed_at',
+    '60k_crossed_at','100k_crossed_at','segment_drawdown_pct',
+    'segment_recovery_pct','accepted_trades','rejected_trades'];
+   const cell=x=>{
+    const raw=x==null?'':String(x),escaped=/^\s*[=+@\-]/.test(raw)?
+     "'"+raw:raw;
+    return '"'+escaped.replaceAll('"','""')+'"';
+   };
+   const allObserved=dipDiscovery.summary({now:Date.now(),
+    limit:dipDiscovery.rules.maxRecords}).tokens;
+   const rows=allObserved.map(t=>[
+    t.mint,t.name,t.symbol,t.latestBand,t.lastObservedFdvUsd,
+    t.peakObservedFdvUsd,t.lastCoveredAt,t.coverageStatus,t.coverageGaps,
+    t.eligible,t.firstAbove15kAt,
+    t.crossings[15000]?.at,t.crossings[30000]?.at,
+    t.crossings[60000]?.at,t.crossings[100000]?.at,
+    t.segmentDrawdownPct,t.segmentRecoveryPct,
+    t.acceptedTrades,t.rejectedTrades].map(cell).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="dip-discovery-dr1.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(cell).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,result);
  }
  if(req.method==='GET'&&u.pathname==='/api/market-observations'){
   const rawLimit=u.searchParams.get('limit');
