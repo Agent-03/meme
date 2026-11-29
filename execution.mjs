@@ -43,6 +43,10 @@ export function captureExecutionEvidence(raw,trade,solUsd,receivedAt){
   baseMint:typeof raw.baseMint==='string'?raw.baseMint:null,
   observedMint:typeof raw.mint==='string'?raw.mint:null,
   poolQuoteReservesUi:positive(poolQuoteReservesUi)?poolQuoteReservesUi:null,
+  poolEffectiveQuoteReservesUi:positive(raw.poolEffectiveQuoteReservesUi)?
+   raw.poolEffectiveQuoteReservesUi:null,
+  virtualQuoteReserves:finite(raw.virtualQuoteReserves)?
+   raw.virtualQuoteReserves:null,
   poolBaseReservesUi:positive(poolBaseReservesUi)?poolBaseReservesUi:null,
   // These are intentionally not treated as confirmed AMM liquidity: curve
   // reserve semantics and token decimals are not independently validated.
@@ -77,8 +81,16 @@ export function reserveAssessment(evidence){
   evidence.canonicalPool===evidence.reportedPool);
  const baseMatch=!!evidence&&(!baseComparable||
   evidence.baseMint===evidence.observedMint);
+ const virtualPresent=finite(evidence?.virtualQuoteReserves)&&
+  evidence.virtualQuoteReserves!==0;
+ const effectiveUi=positive(evidence?.poolEffectiveQuoteReservesUi)?
+  evidence.poolEffectiveQuoteReservesUi:null;
+ // PumpSwap prices against effective reserves when virtual quote reserves
+ // exist. Never model the raw quote vault as if it were effective liquidity.
+ const effectiveValid=!virtualPresent||effectiveUi!==null;
  const validReserves=!!evidence&&positive(evidence.poolQuoteReservesUi)&&
-  positive(evidence.poolBaseReservesUi);
+  positive(evidence.poolBaseReservesUi)&&effectiveValid;
+ const quoteReserveUi=effectiveUi??evidence?.poolQuoteReservesUi;
  const validSolUsd=!!evidence&&positive(evidence.solUsd);
  const checks={
   sameTradeEvidence:!!evidence,
@@ -88,6 +100,7 @@ export function reserveAssessment(evidence){
   reportedPoolMatchesCanonical:poolComparable?poolMatch:null,
   baseMintMatchesObserved:baseComparable?baseMatch:null,
   positiveSameTradeReserves:validReserves,
+  virtualQuoteReservesReconciled:effectiveValid,
   usdConversion:validSolUsd,
   // Future work: independently obtain a route quote for exact notional,
   // block slot and buy/sell direction. Never mark that here.
@@ -103,6 +116,8 @@ export function reserveAssessment(evidence){
  if(!checks.baseMintMatchesObserved)failures.push('POOL_BASE_MINT_MISMATCH');
  if(!checks.positiveSameTradeReserves)
   failures.push('POOL_RESERVES_MISSING_OR_INVALID');
+ if(!checks.virtualQuoteReservesReconciled)
+  failures.push('EFFECTIVE_POOL_RESERVES_MISSING_WITH_VIRTUAL');
  if(!checks.usdConversion)failures.push('USD_CONVERSION_UNAVAILABLE');
  const contextFailureDetail=!eligibleContext?
   contextStatus==='EXPLICIT_PROVIDER_FALSE'?'PROVIDER_EXPLICITLY_UNRESOLVED':
@@ -128,8 +143,10 @@ export function reserveAssessment(evidence){
  if(!available)return {available:false,reason:failures[0],...audit};
  return {
   available:true,reason:null,...audit,
-  quoteReserveUsd:evidence.poolQuoteReservesUi*evidence.solUsd,
-  quoteReserveSol:evidence.poolQuoteReservesUi,
+  quoteReserveUsd:quoteReserveUi*evidence.solUsd,
+  quoteReserveSol:quoteReserveUi,
+  quoteReserveBasis:effectiveUi!==null?
+   'SOURCE_REPORTED_EFFECTIVE_RESERVE_UI':'SOURCE_REPORTED_VAULT_RESERVE_UI',
   pool:evidence.canonicalPool,
   source:contextStatus==='CORROBORATED_NATIVE_SOL_PUMPSWAP_FIELDS'?
    'SOURCE_CORROBORATED_NATIVE_SOL_RESERVE_SCENARIO':
