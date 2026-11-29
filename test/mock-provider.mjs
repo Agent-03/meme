@@ -32,7 +32,12 @@ class MockProviderSocket{
   }
  }
  startTrades(){
-  const caps=process.env.TEST_MOCK_DIP_RESEARCH==='1'?
+  const caps=process.env.TEST_MOCK_DIP_PULLBACK==='1'?
+   // Forward-received 10K to 20K impulse, ~29% dip, subsequent buy
+   // recovery and return to prior high, no fabricated earlier labels.
+   [100,120,135,150,180,200,185,170,155,145,142,143,147,151,
+    155,158,160,178,205]:
+   process.env.TEST_MOCK_DIP_RESEARCH==='1'?
    // High-cap research fixture: first observed 12K then genuine
    // covered 15K, 30K, 60K and 100K crossings.
    [120,140,160,250,310,450,590,620,990,1030,980,740,650,540,430]:
@@ -48,7 +53,10 @@ class MockProviderSocket{
    'WalletC','WalletD','WalletA','WalletB','WalletC','WalletD','WalletB','WalletA','WalletC'];
   caps.forEach((cap,i)=>{
    setTimeout(()=>{
-    const e={mint:MINT,txType:process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',traderPublicKey:wallets[i],
+    const e={mint:MINT,txType:process.env.TEST_MOCK_DIP_PULLBACK==='1'&&
+     i>=7&&i<=10?'sell':
+      process.env.TEST_MOCK_FOCUSED==='1'&&i>=12?'sell':'buy',
+      traderPublicKey:wallets[i],
       solAmount:1.15,tokenAmount:1000000-i*1000,
       marketCapSol:cap,signature:'TestSignature'+i,
       quoteMint:'So11111111111111111111111111111111111111112',
