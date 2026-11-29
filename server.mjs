@@ -2532,6 +2532,10 @@ const dipPaperRestartReceipts=dipPaper.markRestart(Date.now());
 // A first registration starts AFTER any pre-existing DR5 paper history.
 // Existing registrations retain their last event cursor, including
 // unresolved restart outcomes for positions they actually enrolled.
+if(dipPaperWarning){
+ dipForward.quarantinedReason='DR5_PAPER_LEDGER_CHECKPOINT_UNAVAILABLE';
+ dipForward.rules.enabled=false;
+}
 if(dipForward.rules.enabled){
  dipForward.register({config:dipForwardRegistration,now:Date.now(),
   paperEventCursor:dipPaper.lastEventId});
