@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#08090b">
+<title>MEME RADAR — DIP RECLAIM</title>
+<link rel="stylesheet" href="/focus.css">
+<script src="/focus.js" defer></script>
+</head>
+<body>
+<div class="shell">
+ <header class="header">
+  <div class="brand">
+   <span class="brand-mark">M//</span>
+   <div><strong>MEME RADAR</strong><small>DIP RECLAIM · ONE RESEARCH SYSTEM</small></div>
+  </div>
+  <nav class="top-nav" aria-label="Console sections">
+   <a href="#pipeline">Live pipeline</a>
+   <a href="#marketTitle">High-cap watch</a>
+   <a href="#modelsTitle">Model lab</a>
+  </nav>
+  <div class="status">
+   <span class="mode" id="mode">RESEARCH ONLY</span>
+   <span class="live" id="connection"><i></i> CONNECTING</span>
+  </div>
+ </header>
+ <main>
+  <section class="heading" aria-label="Research overview">
+   <div class="hero-copy">
+    <div class="section-kicker"><span class="kicker-dot"></span> MARKET INTELLIGENCE / LIVE OBSERVATIONS</div>
+    <h1>DIP <span>RECLAIM</span><small>STRATEGY LAB</small></h1>
+    <p>Discover liquidity. Track pullbacks. Measure the reclaim.
+     One focused research system — no live orders.</p>
+   </div>
+   <div class="hero-state">
+    <span class="big-status" id="qualification">NOT VALIDATED</span>
+    <span class="hero-live" id="heroLiveState">Checking data stream…</span>
+   </div>
+  </section>
+  <section class="stats" aria-label="DIP RECLAIM metrics">
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">◈</span><span>15K+ OBSERVED</span>
+    <strong id="countObserved">—</strong><small>Covered high-cap candidates</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">◎</span><span>ELIGIBLE NOW</span>
+    <strong id="countEligible">—</strong><small>Fresh qualifying observations</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">⌁</span><span>ACTIVE SETUPS</span>
+    <strong id="countSetups">—</strong><small>DIP reclaim hypotheses</small>
+   </article>
+   <article class="stat-card">
+    <span class="stat-icon" aria-hidden="true">▤</span><span>MODELED ENTRIES</span>
+    <strong id="countEntries">—</strong><small>Hypothetical fills only</small>
+   </article>
+  </section>
+  <section class="flow-summary" aria-label="Observed 5 second trade activity">
+   <div class="flow-head"><span class="flow-led"></span>
+    <strong>TRACKED FLOW</strong><small>LAST 5 SECONDS · MONITORED TOKENS ONLY</small>
+   </div>
+   <div class="flow-metrics">
+    <span>BUYS <b id="flowBuyCount">—</b></span>
+    <span>SELLS <b id="flowSellCount">—</b></span>
+    <span>BUY VOLUME <b id="flowBuySol">—</b></span>
+    <span>SELL VOLUME <b id="flowSellSol">—</b></span>
+    <span>BUY SHARE <b id="flowBuyShare">—</b></span>
+   </div>
+   <div class="flow-bar" aria-label="Share of observed buys">
+    <span id="flowBarBuy"></span>
+   </div>
+  </section>
+  <section class="pipeline panel" id="pipeline" aria-labelledby="pipelineTitle">
+   <div class="panel-head">
+    <div>
+     <div class="section-kicker">REAL-TIME SCANNER <span class="inline-live"><i></i> LIVE</span></div>
+     <h2 id="pipelineTitle">Live pipeline</h2>
+     <p>New launches → live subscriptions → observed DIP setups</p>
+    </div>
+    <div class="pipeline-tools">
+     <label class="sr-only" for="pipelineSearch">Search live tokens</label>
+     <input id="pipelineSearch" type="search" placeholder="Search token / mint"
+      autocomplete="off" aria-label="Search tokens in all three pipeline lanes">
+     <span class="pipeline-now" id="pipelineTotal">0 total launches</span>
+    </div>
+   </div>
+   <div class="pipeline-grid">
+    <section class="pipeline-lane" aria-label="Live new launches">
+     <div class="pipeline-lane-head">
+      <span><i class="lane-indicator"></i> 01 / LAUNCHES</span><strong id="pipelineLaunchCount">—</strong>
+     </div>
+     <div id="pipelineLaunches" class="pipeline-list">
+      <p class="empty">Waiting for launch events…</p>
+     </div>
+    </section>
+    <section class="pipeline-lane" aria-label="Live token subscriptions">
+     <div class="pipeline-lane-head">
+      <span><i class="lane-indicator"></i> 02 / SUBSCRIPTIONS</span><strong id="pipelineSubscriptionCount">—</strong>
+     </div>
+     <div id="pipelineSubscriptions" class="pipeline-list">
+      <p class="empty">Waiting for tracked tokens…</p>
+     </div>
+    </section>
+    <section class="pipeline-lane" aria-label="DIP RECLAIM research entries">
+     <div class="pipeline-lane-head">
+      <span><i class="lane-indicator"></i> 03 / DIP ENTRIES</span><strong id="pipelineEntryCount">—</strong>
+     </div>
+     <div id="pipelineEntries" class="pipeline-list">
+      <p class="empty">No observed DIP entry hypotheses yet.</p>
+     </div>
+    </section>
+   </div>
+   <div id="pipelineDetail" class="pipeline-detail" hidden></div>
+  </section>
+  <div class="columns">
+   <section class="panel market" aria-labelledby="marketTitle">
+    <div class="panel-head">
+     <div><div class="section-kicker">RESEARCH WATCHLIST</div>
+     <h2 id="marketTitle">High-cap watch</h2>
+     <p>Verified source coverage · live valuation · flow and risk flags</p></div>
+     <div class="filters" role="group" aria-label="Filter candidates">
+      <button type="button" data-filter="all" aria-pressed="true" class="active">All</button>
+      <button type="button" data-filter="eligible" aria-pressed="false">Eligible</button>
+      <button type="button" data-filter="setups" aria-pressed="false">Setups</button>
+     </div>
+    </div>
+    <div class="market-head" aria-hidden="true">
+     <span>TOKEN</span><span>OBSERVED FDV</span><span>5S BUY / SELL</span><span>STRUCTURE / RISK</span>
+    </div>
+    <div id="candidateRows" class="candidate-rows" aria-live="polite">
+     <p class="empty">Connecting to research feed…</p>
+    </div>
+    <div id="candidateDetail" class="candidate-detail" hidden></div>
+    <div class="foot-note">No token is classified as safe to buy. Observed FDV ≠ executable buy/sell quote.</div>
+   </section>
+   <section class="panel models" aria-labelledby="modelsTitle">
+    <div class="panel-head">
+     <div><div class="section-kicker">PROFITABILITY RESEARCH</div>
+     <h2 id="modelsTitle">Entry-model evidence</h2><p>Three hypotheses · one DIP RECLAIM strategy</p></div>
+    </div>
+    <div id="modelRows" class="model-rows" aria-live="polite">
+     <p class="empty">No strategy evidence yet.</p>
+    </div>
+    <div class="evidence-footer">
+     <span>UNRESOLVED MODEL POSITIONS</span>
+     <strong id="countUnresolved">—</strong>
+    </div>
+    <div class="evidence-footer">
+     <span>VERIFIED EXECUTABLE ROUND TRIPS</span>
+     <strong id="verifiedTrades">0</strong>
+    </div>
+    <div class="foot-note">All P/L figures are hypothetical reserve-based scenarios. No profitability claim.</div>
+   </section>
+  </div>
+  <section class="integrity" aria-label="Research integrity">
+   <div class="integrity-title"><div><div class="section-kicker">DATA QUALITY</div>
+    <h2 id="integrityTitle">System integrity</h2></div>
+    <span id="lastRefresh">—</span></div>
+   <div class="integrity-grid">
+    <div><span>DATA FEED</span><strong id="feedStatus">—</strong></div>
+    <div><span>TRACKING</span><strong id="feedSlots">—</strong></div>
+    <div><span>SOL / USD</span><strong id="fxStatus">—</strong></div>
+    <div><span>JOURNAL</span><strong id="journalStatus">—</strong></div>
+   </div>
+   <p id="systemWarning" class="system-warning">Loading coverage and data integrity…</p>
+   <div class="exports">
+    <span>Research exports</span>
+    <a href="/api/dip-paper?format=csv" download>Paper ledger</a>
+    <a href="/api/profitability-survival?format=csv" download>Profitability audit</a>
+    <a href="/api/dip-forward-validation?format=csv" download>Forward validation</a>
+   </div>
+  </section>
+ </main>
+ <footer><span>MEME RADAR · SINGLE-STRATEGY RESEARCH</span><span>HISTORICAL LEGACY STRATEGIES ARCHIVED · NO REAL ORDERS</span></footer>
+</div>
+</body>
+</html>

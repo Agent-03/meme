@@ -1,7 +1,7 @@
 import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
-import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,TradeDeduplicator} from './market.mjs';
+import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,rollup,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
 import {coalescePaperDiagnostic} from './diagnostic-policy.mjs';
@@ -596,11 +596,15 @@ function journalState(){return journal?journal.status():{
  writeFailures:0,healthy:false,fullyFlushed:false,hasKnownGaps:false,
  lastError:null,complete:false,note:'Synthetic demo journaling disabled by default'
 }};
+// Focused console is now the default. Old strategy histories remain readable,
+ // and pre-existing positions still follow saved exit rules; new legacy
+ // research entries are paused unless explicitly opted back in.
+const legacyNewEntriesEnabled=process.env.LEGACY_NEW_ENTRIES_ENABLED==='1';
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
 const dipResearchSlots=Math.max(0,Math.min(3,
- Math.floor(Number(process.env.DIP_DISCOVERY_SLOTS??1))));
+ Math.floor(Number(process.env.DIP_DISCOVERY_SLOTS??3))));
 if(!Number.isFinite(dipResearchSlots))
  throw Error('Invalid DR.1 slot budget');
 const enforceLocalQuota=process.env.ENFORCE_LOCAL_QUOTA==='1';
@@ -1704,6 +1708,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
  if(!prior&&feedHealth(now).newEntriesPaused)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
  // Require a cap from the SAME observed trade for a paper fill.
@@ -1784,6 +1789,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
 function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1817,6 +1823,7 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 }
 function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
+ // Existing study positions may still resolve; only new cohorts are paused.
  if(!firstAlertStudy.rules.enabled)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?
@@ -1828,7 +1835,8 @@ function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
   executionEvidence:isNewTrade?executionEvidence:null
  };
  const changedResult=firstAlertStudy.step({
-  x,newAlert,firstSignal:newAlert?t.firstSignal:null,
+  x,newAlert:legacyNewEntriesEnabled&&newAlert,
+  firstSignal:legacyNewEntriesEnabled&&newAlert?t.firstSignal:null,
   name:t.name,creator:t.creator,baseRules:firstAlertRules,
   maxModeledPoolImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct
  });
@@ -1859,6 +1867,7 @@ function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!selectiveRules.enabled)return false;
  const prior=selectivePositions.get(t.mint)||null;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1887,6 +1896,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,tradeSol=null){
  if(!v21Rules.enabled)return false;
  const prior=v21Positions.get(t.mint)||null;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert&&!isNewTrade)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1947,6 +1957,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  if(!runnerHoldRules.enabled)return false;
  const firstAlert=firstAlertPositions.get(t.mint)||null;
  const prior=runnerHoldPositions.get(t.mint)||null;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!(isNewTrade&&firstAlert?.status==='OPEN'&&
   firstAlert.entrySequence===(t.paperSeq??0)&&firstAlert.openedAt===now))return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
@@ -1977,6 +1988,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 function updateFirstRunner(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!firstRunnerRules.enabled)return false;
  const previous=firstRunnerPositions.get(t.mint)||null;
+ if(!legacyNewEntriesEnabled&&previous?.status!=='OPEN')return false;
  const signal=t.pendingFirstRunnerSignal??null;
  if(!previous&&!signal)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
@@ -2049,7 +2061,7 @@ function assess(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=nul
   !firstRunnerPositions.has(t.mint))updateSignal(t,now);
  const previousFirstAlertAt=t.firstSignal?.at??null;
  const result=analyzeToken(t,now,solUsd,rules),oldStage=t.stage;
- if(!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
+ if(legacyNewEntriesEnabled&&!t.entryDismissed&&result.qualified&&!isPinned(t)&&!feedHealth(now).newEntriesPaused){
   t.entryPinnedAt=now;
   t.firstSignal={
    at:now,setupType:result.setupType,capUsd:result.capUsd,capSol:t.capSol,
@@ -2179,7 +2191,32 @@ function desiredPlan(now=Date.now()){
   t.dipResearchLastCoveredAt=entry?.lastCoveredAt??null;
  }
  // A timed-out pinned subscription is not immediately hammered again.
- const eligible=[...items.values()].filter(t=>!t.retryAfter||t.retryAfter<=now);
+ const eligible=[...items.values()]
+  .filter(t=>!t.retryAfter||t.retryAfter<=now)
+  .map(t=>{
+   if(legacyNewEntriesEnabled)return t;
+   // The live pipeline should not reserve provider capacity for old
+   // WATCHING/PENDING_ENTRY experiments that are no longer allowed to fill.
+   // Preserve genuinely OPEN positions for observed exits, and never mutate
+   // the underlying token or historical paper ledger in this scheduler view.
+   const onlyOpen=x=>x==='OPEN'?'OPEN':null;
+   const activeLegacy=[
+    t.paperStatus,t.shadowStatus,t.firstAlertStatus,
+    t.selectiveFirstAlertStatus,t.selectiveV21Status,
+    t.runnerHoldStatus,t.firstRunnerStatus,t.earlyCapStatus
+   ].some(x=>x==='OPEN');
+   return {...t,
+    entryPinnedAt:activeLegacy?t.entryPinnedAt:null,
+    paperStatus:onlyOpen(t.paperStatus),
+    shadowStatus:onlyOpen(t.shadowStatus),
+    firstAlertStatus:onlyOpen(t.firstAlertStatus),
+    selectiveFirstAlertStatus:onlyOpen(t.selectiveFirstAlertStatus),
+    selectiveV21Status:onlyOpen(t.selectiveV21Status),
+    runnerHoldStatus:onlyOpen(t.runnerHoldStatus),
+    firstRunnerStatus:onlyOpen(t.firstRunnerStatus),
+    earlyCapStatus:onlyOpen(t.earlyCapStatus)
+   };
+  });
  return chooseSubscriptionPlan(eligible,maxSubscriptions,solUsd,rules,now,discoveryReserve);
 }
 function sync(){
@@ -3022,8 +3059,198 @@ function state(){
 
  };
 }
+// Compact DIP-only payload. Do not serialize unrelated legacy accounts,
+// old strategy research, token image metadata, or full journals to the browser.
+function focusedDipView(now=Date.now()){
+ const discovery=dipDiscovery.summary({now,limit:48});
+ const structure=dipStructure.summary({now,limit:90});
+ const entry=dipEntryResearch.summary({now,limit:12});
+ const paper=dipPaper.summary({now,limit:10,includeClosedHistory:false});
+ const safety=survivalReport(now),validation=dipForwardReport();
+ const risk=rugRisk.summary({now,discovery:dipDiscovery,limit:75,
+  rpcConfigured:rugRpc.configured,
+  rpcInvalidUrl:rugRpc.invalidConfiguredUrl});
+ const stages=new Map(structure.tokens.map(t=>[t.mint,t]));
+ const risks=new Map(risk.records.map(t=>[t.mint,t]));
+ const feed=feedHealth(now),journalStateNow=journalState();
+ // Do not emit data: / javascript: / local network URLs supplied by token metadata.
+ // Images are cosmetic and MUST never affect the research feed or risk decisions.
+ const publicImage=t=>{
+  if(typeof t?.image!=='string'||t.image.length>900)return null;
+  try{
+   const u=new URL(t.image);
+   if(u.protocol!=='https:'||!u.hostname||u.username||u.password)return null;
+   const host=u.hostname.toLowerCase();
+   if(host==='localhost'||host==='127.0.0.1'||host==='::1'||
+      host.endsWith('.local')||host.startsWith('[')||
+      /^(?:10|127|0|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))\./.test(host))
+    return null;
+   return u.href;
+  }catch{return null}
+ };
+ const safeSeries=points=>points.slice(-36).filter(x=>
+  Number.isFinite(x?.fdvUsd)&&x.fdvUsd>0&&Number.isFinite(x?.at))
+  .map(x=>({at:x.at,fdvUsd:x.fdvUsd}));
+ // Never visually connect two observed trade segments separated by a feed gap.
+ const coveredTrades=t=>(Array.isArray(t?.trades)?t.trades:[])
+  .filter(x=>!Number.isFinite(t?.lastCoverageInterruptedAt)||
+   x.at>t.lastCoverageInterruptedAt);
+ const compactToken=t=>{
+  const trades=coveredTrades(t);
+  const fiveSecond=rollup(trades,5000,now);
+  const thirtySecond=rollup(trades,30000,now);
+  const pricePath=trades.filter(x=>Number.isFinite(x?.capSol)&&x.capSol>0&&
+   Number.isFinite(x?.at)&&x.at>=now-120000).slice(-36)
+   .map(x=>({at:x.at,capSol:x.capSol}));
+  return {
+   mint:t.mint,name:t.name,symbol:t.symbol,imageUrl:publicImage(t),
+   launchedAt:t.launched,
+   observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
+    t.capSol*solUsd:null,
+   stage:t.stage,coveredAt:t.totals?.lastObservedAt??null,
+   peakObservedFdvUsd:Number.isFinite(t.peakCapSol)&&Number.isFinite(solUsd)?
+    t.peakCapSol*solUsd:null,
+   tracking:!!t.tracking,confirmed:confirmed.has(t.mint),
+   requested:active.has(t.mint),coverageGaps:t.coverageGaps,
+   pricePath,
+   thirtySecond:{
+    buys:thirtySecond.buys,sells:thirtySecond.sells,
+    buySol:thirtySecond.buySol,sellSol:thirtySecond.sellSol,
+    buyers:thirtySecond.buyers,
+    capChangePct:thirtySecond.capChangePct,
+    volumeComplete:thirtySecond.volumeComplete
+   },
+   fiveSecond:{
+    buys:fiveSecond.buys,sells:fiveSecond.sells,
+    buyers:fiveSecond.buyers,
+    buySol:fiveSecond.buySol,sellSol:fiveSecond.sellSol,
+    buyShare:fiveSecond.buyShare,
+    tps:fiveSecond.tps,capChangePct:fiveSecond.capChangePct,
+    volumeComplete:fiveSecond.volumeComplete
+   },
+   rejectionReason:t.stage==='REJECTED'?
+    String(t.decisionReason||'').slice(0,110):null
+  };
+ };
+ const freshLaunches=[...items.values()]
+  .filter(t=>Number.isFinite(t.launched)&&t.launched<=now)
+  .sort((a,b)=>b.launched-a.launched).slice(0,18).map(compactToken);
+ const monitoring=[...items.values()]
+  .filter(t=>confirmed.has(t.mint)||active.has(t.mint)||t.tracking)
+  .sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
+   (b.totals?.lastObservedAt??0)-(a.totals?.lastObservedAt??0))
+  .slice(0,18).map(compactToken);
+ // "Entries" are DR.4 observed candidate hypotheses, NOT buy orders.
+ // Do not reintroduce losing First Alert/Selective legacy signals.
+ const researchEntries=entry.groups.filter(g=>
+  g.status==='ACTIVE'||Object.values(g.models||{}).some(m=>
+   m?.status==='OBSERVED'))
+  .sort((a,b)=>(b.lastAt??b.at??0)-(a.lastAt??a.at??0))
+  .slice(0,18).map(g=>({
+   mint:g.mint,name:items.get(g.mint)?.name??null,
+   symbol:items.get(g.mint)?.symbol??null,
+   imageUrl:publicImage(items.get(g.mint)),
+   pricePath:safeSeries(dipDiscovery.records.get(g.mint)?.samples||[]),
+   fiveSecond:items.has(g.mint)?rollup(coveredTrades(items.get(g.mint)),5000,now):null,
+   at:g.lastAt??g.at??null,
+   observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
+    g.lastFdvUsd:g.reclaimFdvUsd,
+   structuralScreen:g.structuralScreen,
+   status:g.status,depthPct:g.depthPct,
+   modelEvidence:Object.values(g.models||{})
+    .filter(m=>m?.status==='OBSERVED').map(m=>m.model)
+  }));
+ const fxAgeMs=Number.isFinite(solUsdTime)?Math.max(0,now-solUsdTime):null;
+ return {
+  version:1,view:'DIP_RECLAIM_ONLY',at:now,
+  mode:demo?'SYNTHETIC_DEMO':'RESEARCH',
+  realOrdersEnabled:false,verifiedRealFills:0,
+  legacyNewEntriesEnabled,
+  pipeline:{
+   totalLaunches:launches,
+   activeSubscriptions:confirmed.size,
+   requestedSubscriptions:active.size,
+   researchEntriesTotal:entry.counts.currentActive,
+   launches:freshLaunches,
+   subscriptions:monitoring,
+   entries:researchEntries,
+   note:'Entries represent observational DIP RECLAIM hypotheses, not orders. Launches and subscriptions are live provider observations.'
+  },
+  feed:{status:feed.status,reason:feed.reason,confirmed:confirmed.size,
+   tracking:active.size,capacity:maxSubscriptions,
+   lastTradeAt:feed.lastTradeAt,
+   newEntriesPaused:feed.newEntriesPaused},
+  journal:{healthy:journalStateNow.healthy===true,
+   hasKnownGaps:journalStateNow.hasKnownGaps===true,
+   queued:journalStateNow.queued??null,
+   writeFailures:journalStateNow.writeFailures??null},
+  fx:{solUsd:Number.isFinite(solUsd)?solUsd:null,
+   source:solUsdSource,ageMs:fxAgeMs,
+   fresh:fxAgeMs!==null&&fxAgeMs<=90000},
+  counters:{
+   observedHighCap:discovery.counts.observedHighCap,
+   eligibleHighCap:discovery.counts.eligible,
+   activeSetups:entry.counts.currentActive,
+   proposedSetups:entry.counts.proposed,
+   modeledEntries:paper.metrics.modeledEntries,
+   modeledClosed:paper.metrics.modeledClosed,
+   unresolved:paper.metrics.unresolved,
+   blocked:paper.metrics.blocked,
+   coverageGaps:structure.counts.interruptions,
+   liveQualifiedModels:0
+  },
+  candidates:discovery.tokens.map(t=>{
+   const s=stages.get(t.mint)||null,r=risks.get(t.mint)||null;
+   return {
+    mint:t.mint,name:t.name,symbol:t.symbol,
+    imageUrl:publicImage(items.get(t.mint)),
+    fdvUsd:t.lastObservedFdvUsd,peakFdvUsd:t.peakObservedFdvUsd,
+    pricePath:safeSeries(t.latestSegmentSamples||[]),
+    fiveSecond:items.has(t.mint)?
+     rollup(coveredTrades(items.get(t.mint)),5000,now):null,
+    eligible:t.eligible,coveredAt:t.lastCoveredAt,
+    coverageStatus:t.coverageStatus,coverageGaps:t.coverageGaps,
+    drawdownPct:t.segmentDrawdownPct,recoveryPct:t.segmentRecoveryPct,
+    stage:s?.stage||'NOT_OBSERVED',
+    activeEpisode:s?.activeEpisode?{
+     id:s.activeEpisode.id||null,
+     status:s.activeEpisode.status||null
+    }:null,
+    risk:r?.riskStatus||'UNKNOWN',
+    riskFlags:(r?.riskFlags||[]).slice(0,3),
+    riskLastCheckedAt:r?.latestChainScanAt??null
+   };
+  }),
+  models:safety.models.map(x=>({
+   model:x.model,status:x.status,attempts:x.attemptedModelCandidates,
+   completed:x.modeledCompleted,blocked:x.blocked,
+   unresolved:x.unresolved,open:x.open,
+   stressNetUsd:x.modeledClosedStressNetUsd,
+   writeoffScenarioUsd:x.pessimisticWriteoffScenarioUsd,
+   entryCoveragePct:x.modeledEntryCoveragePct,
+   failedGates:Object.entries(x.survivalGates||{})
+    .filter(([,v])=>v!==true).map(([k])=>k),
+   forwardStatus:validation.models?.[x.model]?.status||'UNKNOWN'
+  })),
+  currentPositions:paper.positions.map(p=>({
+   id:p.id,mint:p.mint,model:p.model,status:p.status,
+   openedAt:p.entryAt,stakeUsd:p.stakeUsd,
+   modeledNetUsd:p.status==='CLOSED'?p.modeledNetUsd:null
+  })),
+  researchControls:{minModeledCloses:safety.controls?.minCompleted??null},
+  evidence:{
+   quoteBackedRoundTrips:0,realProfitVerified:false,
+   modeledOnly:true,forwardLockedAt:validation.lockedAt,
+   forwardQuarantine:validation.quarantinedReason,
+   qualificationProblems:safety.problems.slice(0,8),
+   storageWarnings:[dipPaperWarning,dipForwardWarning,
+    dipDiscoveryWarning,dipStructureWarning,dipEntryResearchWarning,
+    rugRiskWarning].filter(Boolean)
+  }
+ };
+}
 function reply(res,code,obj){res.writeHead(code,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj))}
-const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.css'],
+const assets=new Map([['/','focus.html'],['/focus.js','focus.js'],['/focus.css','focus.css'],['/app.js','app.js'],['/app.css','app.css'],
  ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
  ['/terminal-theme.css','terminal-theme.css'],
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
@@ -3053,6 +3280,7 @@ createServer(async(req,res)=>{
   res.writeHead(200,{...headers,'Content-Type':type+'; charset=utf-8'});
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
+ if(req.method==='GET'&&u.pathname==='/api/focus')return reply(res,200,focusedDipView());
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());

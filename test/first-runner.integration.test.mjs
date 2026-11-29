@@ -13,7 +13,7 @@ test('confirmed runner signal triggers earlier independent paper entry without a
  {timeout:25000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-first-runner-'));
  const child=spawn(process.execPath,['--import',pathToFileURL(mock).href,server],{
-  cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
+  cwd,env:{...process.env,LEGACY_NEW_ENTRIES_ENABLED:'1',FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
    MAX_TRACKED_TOKENS:'8',PAPER_TRADING_ENABLED:'0',
    FIRST_RUNNER_ENABLED:'1',FIRST_ALERT_PAPER_ENABLED:'1',

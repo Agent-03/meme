@@ -13,7 +13,7 @@ test('original 2.1 rollback refuses early $3K-$6K scouting despite stale env fla
  {timeout:20000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-restored-v21-'));
  const child=spawn(process.execPath,['--import',pathToFileURL(provider).href,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
+  cwd,env:{...process.env,LEGACY_NEW_ENTRIES_ENABLED:'1',PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',
    FOCUS_ENTRY_MIN_USD:'6000',FOCUS_ENTRY_MAX_USD:'10000',
    SELECTIVE_V21_EARLY_ENABLED:'1',
