@@ -64,15 +64,15 @@ export class HeliusCollector{
  constructor({apiKey='',journal,wsFactory=url=>new WebSocket(url),
   fetchFn=fetch,now=()=>Date.now(),config={},
   budget=null,onTransaction=null,programStreamEnabled=true,
-  onProgramLogs=null,onFullTransaction=null,onConnection=null,oracleAccount=null,onOracle=null,fullStream=false}={}){
+  onProgramLogs=null,onFullTransaction=null,onConnection=null,oracleAccounts={},onOracle=null,fullStream=false}={}){
   if(!journal||typeof journal.append!=='function')throw Error('Journal required');
   this.apiKey=apiKey;this.journal=journal;this.wsFactory=wsFactory;
   this.fetchFn=fetchFn;this.now=now;this.budget=budget;
   this.onTransaction=typeof onTransaction==='function'?onTransaction:null;
   this.programStreamEnabled=programStreamEnabled;
   this.onProgramLogs=onProgramLogs;this.onFullTransaction=onFullTransaction;this.onConnection=onConnection;
-  this.oracleAccount=oracleAccount;this.onOracle=onOracle;this.fullStream=fullStream;
-  this.expectedSubscriptions=(fullStream?1:2)+(oracleAccount?1:0);this.oracleBootstrapBusy=false;
+  this.oracleAccounts=Object.entries(oracleAccounts);this.onOracle=onOracle;this.fullStream=fullStream;
+  this.expectedSubscriptions=(fullStream?1:2)+this.oracleAccounts.length;this.oracleBootstrapBusy=false;
   this.config={
    sampleEvery:clamp(config.sampleEvery,1,100000,512),
    createSampleEvery:clamp(config.createSampleEvery,1,100000,16),
@@ -181,7 +181,7 @@ export class HeliusCollector{
     {commitment:'confirmed',encoding:'jsonParsed',transactionDetails:'full',showRewards:false,maxSupportedTransactionVersion:1}
    ]]]:Object.entries(PROGRAMS).map(([program,address])=>[program,'logsSubscribe',
     [{mentions:[address]},{commitment:'confirmed'}]]);
-   if(this.oracleAccount)requests.push(['native-oracle','accountSubscribe',[this.oracleAccount,{encoding:'base64',commitment:'confirmed'}]]);
+   for(const [symbol,account] of this.oracleAccounts)requests.push(['native-oracle:'+symbol,'accountSubscribe',[account,{encoding:'base64',commitment:'confirmed'}]]);
    for(const [program,method,params] of requests){
     const id=++this.reqIndex;this.pendingSubscribe.set(id,program);
     try{socket.send(JSON.stringify({jsonrpc:'2.0',id,method,params}))}
@@ -262,7 +262,7 @@ export class HeliusCollector{
    this.record({type:'subscription_confirmed',source:'HELIUS',at:received,
     program,subscriptionId:m.result,coverageComplete:false},
     {visible:false});
-   if(program==='native-oracle')void this.bootstrapOracle();
+   if(program.startsWith('native-oracle:'))void this.bootstrapOracle();
    if(this.subscriptions.size===this.expectedSubscriptions){
     this.connectionState='ACTIVE';this.onConnection?.(true);
     this.reconnectAttempt=0;
@@ -278,8 +278,8 @@ export class HeliusCollector{
    return;
   }
   const subscription=this.subscriptions.get(m?.params?.subscription);
-  if(m?.method==='accountNotification'&&subscription==='native-oracle'){
-   try{this.onOracle?.(m.params.result?.value)}catch{this.counters.oracleErrors=(this.counters.oracleErrors||0)+1}
+  if(m?.method==='accountNotification'&&subscription?.startsWith('native-oracle:')){
+   try{this.onOracle?.(m.params.result?.value,subscription.slice(14))}catch{this.counters.oracleErrors=(this.counters.oracleErrors||0)+1}
    return;
   }
   if(m?.method==='transactionNotification'&&subscription==='native-full'){
@@ -354,7 +354,7 @@ export class HeliusCollector{
   }
  }
  async bootstrapOracle(){
-  if(!this.oracleAccount||this.oracleBootstrapBusy||this.stopped||!this.apiKey)return;
+  if(!this.oracleAccounts.length||this.oracleBootstrapBusy||this.stopped||!this.apiKey)return;
   if(this.config.rpcPerMinute===0||this.config.rpcDailyCap===0||this.rpcDraining)return;
   if(this.now()-this.lastRpcAt<60000/Math.max(1,this.config.rpcPerMinute))return;
   const day=new Date(this.now()).toISOString().slice(0,10);
@@ -365,11 +365,11 @@ export class HeliusCollector{
   try{
    const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),
     {method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
-     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getAccountInfo',params:[this.oracleAccount,{encoding:'base64',commitment:'confirmed'}]})});
+     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getMultipleAccounts',params:[this.oracleAccounts.map(x=>x[1]),{encoding:'base64',commitment:'confirmed'}]})});
    if(!r.ok)throw Error('ORACLE_HTTP');
    const wire=await r.text();if(Buffer.byteLength(wire)>16000)throw Error('ORACLE_SIZE');
-   const data=JSON.parse(wire);if(!data.result?.value)throw Error('ORACLE_MISSING');
-   if(!this.stopped)this.onOracle?.(data.result.value);
+   const data=JSON.parse(wire);if(!Array.isArray(data.result?.value)||data.result.value.length!==this.oracleAccounts.length)throw Error('ORACLE_MISSING');
+   if(!this.stopped)for(let i=0;i<this.oracleAccounts.length;i++)this.onOracle?.(data.result.value[i],this.oracleAccounts[i][0]);
   }catch{this.counters.oracleErrors=(this.counters.oracleErrors||0)+1}
   finally{this.oracleBootstrapBusy=false;this.rpcDraining=false}
  }
