@@ -2099,6 +2099,11 @@ function coverageGap(t,at,reason){
    dipEntryResearch.invalidateMint(t.mint,at,'DR1_COVERAGE_GAP_'+reason));
   queueDipEntryResearchSave();
  }
+ if(dipPaper.rules.enabled){
+  journalDipPaperEvents(dipPaper.interrupt(t.mint,at,
+   'DR1_COVERAGE_GAP_'+reason));
+  queueDipPaperSave();
+ }
  if(dipDiscovery.rules.enabled){
   dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
  }
@@ -2390,6 +2395,10 @@ function handleMessage(raw){
        dipEntryResearch.invalidateMint(t.mint,now,failedReason));
       queueDipEntryResearchSave();
      }
+     if(dipPaper.rules.enabled){
+      journalDipPaperEvents(dipPaper.interrupt(t.mint,now,failedReason));
+      queueDipPaperSave();
+     }
     }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
@@ -2420,6 +2429,9 @@ function handleMessage(raw){
        journalDipEntryResearchEvents(
         dipEntryResearch.invalidateMint(receipt.mint,now,
          'DR3_OTHER_MINT_RESEARCH_EVICTED'));
+       if(dipPaper.rules.enabled)
+        journalDipPaperEvents(dipPaper.interrupt(receipt.mint,now,
+         'DR3_OTHER_MINT_RESEARCH_EVICTED'));
       }
       if(result.accepted){
        const confirmation=dipEntryResearch.observe({
@@ -2433,11 +2445,34 @@ function handleMessage(raw){
        });
        if(confirmation.accepted)queueDipEntryResearchSave();
        journalDipEntryResearchEvents(confirmation.events);
+       if(dipPaper.rules.enabled){
+        // Settle EXISTING positions on the current received trade BEFORE
+        // queuing DR4 confirmations from that very same trade. No
+        // same-tick execution and NO synthetic reserve evidence.
+        const reserveFresh=Number.isFinite(solUsdTime)&&
+         solUsdTime<=now&&now-solUsdTime<=90000;
+        journalDipPaperEvents(dipPaper.observe({
+         mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+         sourceSegment:source?.segment,sequence:t.paperSeq,
+         sourceAccepted:confirmation.accepted,
+         feedHealthy:healthyTrade,
+         executionEvidence:reserveFresh?executionEvidence:null,
+         risk:riskAtReceipt
+        }));
+        journalDipPaperEvents(
+         dipPaper.receiveModelEvents(confirmation.events));
+        queueDipPaperSave();
+       }
       }else{
        journalDipEntryResearchEvents(
         dipEntryResearch.invalidateMint(t.mint,now,
          'DR3_REJECTED_CAUSAL_PRICE_RECEIPT'));
        queueDipEntryResearchSave();
+       if(dipPaper.rules.enabled){
+        journalDipPaperEvents(dipPaper.interrupt(t.mint,now,
+         'DR3_REJECTED_CAUSAL_PRICE_RECEIPT'));
+        queueDipPaperSave();
+       }
       }
      }
     }
@@ -2493,6 +2528,21 @@ dipDiscovery.markRestart(Date.now());
 rugRisk.markRestart(Date.now());
 dipStructure.markRestart(Date.now());
 journalDipEntryResearchEvents(dipEntryResearch.markRestart(Date.now()));
+const dipPaperRestartReceipts=dipPaper.markRestart(Date.now());
+// A first registration starts AFTER any pre-existing DR5 paper history.
+// Existing registrations retain their last event cursor, including
+// unresolved restart outcomes for positions they actually enrolled.
+if(dipForward.rules.enabled){
+ dipForward.register({config:dipForwardRegistration,now:Date.now(),
+  paperEventCursor:dipPaper.lastEventId});
+ dipForward.markRestart();
+ const unconsumed=dipPaper.events.filter(e=>
+  e.id>dipForward.lastConsumedEventId);
+ if(unconsumed.length)dipForward.consume(unconsumed);
+}
+journalDipPaperEvents(dipPaperRestartReceipts);
+if(dipForward.rules.enabled)saveDipForward();
+if(dipPaper.rules.enabled)saveDipPaper();
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
 if(rugRisk.rules.enabled)saveRugRisk();
 if(dipStructure.rules.enabled)saveDipStructure();
