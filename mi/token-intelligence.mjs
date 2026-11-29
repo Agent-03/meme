@@ -329,31 +329,74 @@ export class TokenIntelligence{
   }finally{this.enriching=false}
  }
  async fetchMetadata(){
-  if(!this.metadataEnabled||this.metadataBusy)return;
-  const candidate=[...this.tokens.values()].find(x=>x.launchObserved&&
-   x.metadataUri&&!x.imageUrl&&!x.metadataAttempted);
-  if(!candidate)return;
-  candidate.metadataAttempted=true;this.metadataBusy=true;
-  this.counters.metadataRequests++;
-  try{
-   const response=await this.fetchFn(candidate.metadataUri,{
-    headers:{Accept:'application/json'},signal:AbortSignal.timeout(5500),
-    redirect:'error'});
-   if(!response.ok)throw Error('BAD_METADATA_HTTP');
-   const raw=await response.text();
-   if(Buffer.byteLength(raw)>75000)throw Error('METADATA_TOO_LARGE');
-   const info=JSON.parse(raw);
-   if(!this.tokens.has(candidate.mint))return;
-   const image=safeHttps(info.image);
-   if(image){
-    candidate.imageUrl=image;
-    candidate.imageSource='PUMP_OFFCHAIN_METADATA';
-    this.counters.metadataResolved++;
-    this.journal.append({type:'mi2_image_metadata',at:this.now(),
-     source:'PUMP_URI_JSON',mint:candidate.mint,imageUrl:image});
+  if(!this.metadataEnabled)return;
+  // PumpDev launches are metadata-eligible *before* a Helius sampled
+  // transaction confirms them. Never mistake metadata for verification.
+  const now=this.now();
+  const candidates=[...this.tokens.values()].filter(x=>
+   x.metadataUri&&!x.imageUrl&&
+   (x.metadataTryCount||0)<4&&
+   (x.metadataNextTryAt||0)<=now&&
+   !this.metadataInFlight?.has(x.mint))
+   .sort((a,b)=>Number(!!b.watching)-Number(!!a.watching)||
+    (b.lastSeenAt||0)-(a.lastSeenAt||0))
+   .slice(0,4);
+  if(!candidates.length)return;
+  this.metadataInFlight??=new Set();
+  await Promise.all(candidates.map(async token=>{
+   this.metadataInFlight.add(token.mint);
+   this.counters.metadataRequests++;
+   const attempt=(token.metadataTryCount||0)+1;
+   token.metadataTryCount=attempt;
+   let resolved=false;
+   const uri=token.metadataUri;
+   const urls=[uri];
+   try{
+    const parsed=new URL(uri);
+    if(parsed.pathname.startsWith('/ipfs/')&&
+      ['ipfs.io','gateway.pinata.cloud','nftstorage.link'].includes(parsed.hostname)){
+     const alternate=parsed.hostname==='ipfs.io'?'gateway.pinata.cloud':'ipfs.io';
+     urls.push('https://'+alternate+parsed.pathname);
+    }
+   }catch{}
+   for(const url of urls){
+    try{
+     const response=await this.fetchFn(url,{
+      headers:{Accept:'application/json'},
+      signal:AbortSignal.timeout(5000),redirect:'error'});
+     if(!response.ok)throw Error('METADATA_HTTP_'+response.status);
+     const contentType=response.headers?.get?.('content-type')||'';
+     if(contentType&&!/json|text\/plain|octet-stream/i.test(contentType))
+      throw Error('NOT_JSON_CONTENT');
+     const raw=await response.text();
+     if(Buffer.byteLength(raw)>90000)throw Error('METADATA_TOO_LARGE');
+     const info=JSON.parse(raw);
+     const image=safeHttps(info?.image||info?.image_uri||info?.imageUrl);
+     if(!image)throw Error('IMAGE_URL_MISSING');
+     if(!this.tokens.has(token.mint))return;
+     token.imageUrl=image;token.imageSource='PUMP_TOKEN_METADATA';
+     token.metadataResolvedAt=this.now();token.metadataNextTryAt=0;
+     this.counters.metadataResolved++;
+     this.journal.append({type:'mi2_image_metadata',at:this.now(),
+      source:'PUMP_URI_JSON',mint:token.mint,imageUrl:image,
+      metadataUri:url});
+     resolved=true;break;
+    }catch{
+     // Try at most one alternative safe IPFS gateway. Failed fetches
+     // remain observable; no fake image or silent success.
+    }
    }
-  }catch{this.counters.metadataFailures++}
-  finally{this.metadataBusy=false;this.persist()}
+   if(!resolved){
+    this.counters.metadataFailures++;
+    token.metadataNextTryAt=this.now()+
+     Math.min(3600000,30000*Math.pow(4,attempt-1));
+    this.journal.append({type:'mi2_metadata_unavailable',at:this.now(),
+     mint:token.mint,source:'PUMP_URI_JSON',attempt,
+     note:'Metadata/image unavailable; retry with bounded backoff.'});
+   }
+   this.metadataInFlight.delete(token.mint);
+  }));
+  this.persist();
  }
  view({query='',limit=100,sort='recent'}={}){
   const q=String(query).toLowerCase().trim().slice(0,70);
