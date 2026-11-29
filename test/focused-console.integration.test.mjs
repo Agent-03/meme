@@ -16,7 +16,9 @@ test('focused UI retains launches, subscriptions, and DIP entries',async()=>{
  for(const id of ['pipelineLaunches','pipelineSubscriptions','pipelineEntries',
   'pipelineLaunchCount','pipelineSubscriptionCount','pipelineEntryCount',
   'candidateRows','modelRows','feedStatus','journalStatus',
-  'flowBuyCount','flowSellCount','flowBuySol','flowSellSol','flowBuyShare','flowBarBuy']){
+  'flowBuyCount','flowSellCount','flowBuySol','flowSellSol','flowBuyShare','flowBarBuy',
+  'hygieneExcluded','hygieneRows','hygieneStatus','organicSignals','organicRows',
+  'organic30s','organic90s']){
   assert.ok(markup.includes('id="'+id+'"'),'missing '+id);
  }
  assert.ok(js.includes('function renderPipeline('));
@@ -77,6 +79,14 @@ test('focused server keeps live pipeline and DIP research without live orders',
    Object.hasOwn(x,'imageUrl')&&Array.isArray(x.pricePath)),
    'Research watch must expose bounded observed FDV history');
   assert.ok(Number.isSafeInteger(state.researchControls.minModeledCloses));
+  assert.ok(state.subscriptionHygiene);
+  assert.equal(state.subscriptionHygiene.enabled,false,
+   'Synthetic demo must not be mistaken for real live unsubscribe evidence');
+  assert.ok(Array.isArray(state.subscriptionHygiene.lastExcluded));
+  assert.equal(state.organicVolumeExpansion.phase,'OVE_1_ORGANIC_VOLUME_EXPANSION');
+  assert.equal(state.organicVolumeExpansion.realOrdersEnabled,false);
+  assert.equal(state.organicVolumeExpansion.verifiedExecutableTrades,0);
+  assert.ok(Array.isArray(state.organicVolumeExpansion.signals));
   assert.equal(state.evidence.realProfitVerified,false);
   assert.equal((await fetch(base+'/focus.js')).status,200);
   assert.equal((await fetch(base+'/focus.css')).status,200);
