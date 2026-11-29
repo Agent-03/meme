@@ -171,3 +171,20 @@ External DEX and buyer request intervals and quotas remain unchanged.
 Market/buyer receipt timestamps are displayed separately and are not
 advanced by the local transport. This is not a 100 ms exchange feed:
 actual market data can only change when a provider supplies observations.
+
+## MI.2E — Throughput and discovery repair
+
+Set MI_DEX_REFRESH_MS=500 in existing .env (old explicit 2000 overrides
+the new default). Three non-overlapping market batches may run concurrently,
+with at most one new request started every 500 ms, up to 30 mints per call.
+Active candidates are revisited at 2 seconds when capacity permits; new
+unindexed launches at 4 seconds; older cold tokens at 45 seconds.
+Buyer batches grow to 30 pools per request and start before image/movement
+qualification, keeping the eight-second request interval. Actual provider
+latency, limits and missing coverage remain constraints.
+Movement accumulates from a same-pool reference within 30 seconds; no
+qualification threshold is relaxed. Free launch capture no longer stops at
+the prior 60,000-message local default. Trade-message budgets are unchanged.
+Pipeline diagnostics and filteredCounts distinguish market availability,
+buyer evidence, artwork and movement. This still does not implement a
+complete pre-indexing bonding-curve trade stream.
