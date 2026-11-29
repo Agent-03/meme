@@ -65,10 +65,17 @@ export function reserveAssessment(evidence){
     evidence.modelContextEligible===true));
  const canonical=!!evidence&&evidence.isCanonicalPool===true&&
   typeof evidence.canonicalPool==='string'&&
-  evidence.canonicalPool.length>0;
- const poolMatch=!!evidence&&(!evidence.reportedPool||
+  evidence.canonicalPool.trim().length>0;
+ const poolComparable=typeof evidence?.reportedPool==='string'&&
+  evidence.reportedPool.trim().length>0;
+ const baseComparable=typeof evidence?.baseMint==='string'&&
+  evidence.baseMint.length>0&&typeof evidence?.observedMint==='string'&&
+  evidence.observedMint.length>0;
+ // Older explicitly attested fixtures can be modeled if a field is absent,
+ // but never present the missing comparison as a successful independent check.
+ const poolMatch=!!evidence&&(!poolComparable||
   evidence.canonicalPool===evidence.reportedPool);
- const baseMatch=!!evidence&&(!evidence.baseMint||!evidence.observedMint||
+ const baseMatch=!!evidence&&(!baseComparable||
   evidence.baseMint===evidence.observedMint);
  const validReserves=!!evidence&&positive(evidence.poolQuoteReservesUi)&&
   positive(evidence.poolBaseReservesUi);
@@ -78,8 +85,8 @@ export function reserveAssessment(evidence){
   nativeSolQuote:quotedSol,
   sourceQuoteContext:eligibleContext,
   canonicalPool:canonical,
-  reportedPoolMatchesCanonical:poolMatch,
-  baseMintMatchesObserved:baseMatch,
+  reportedPoolMatchesCanonical:poolComparable?poolMatch:null,
+  baseMintMatchesObserved:baseComparable?baseMatch:null,
   positiveSameTradeReserves:validReserves,
   usdConversion:validSolUsd,
   // Future work: independently obtain a route quote for exact notional,
@@ -108,6 +115,10 @@ export function reserveAssessment(evidence){
   contextFailureDetail,
   corroborationFailures:evidence?.contextCorroborationFailures??[],
   checks,failedChecks:failures,
+  caveats:[
+   ...(!poolComparable?['PROVIDER_POOL_ID_NOT_REPORTED']:[]),
+   ...(!baseComparable?['BASE_MINT_PAIR_NOT_INDEPENDENTLY_CHECKED']:[])
+  ],
   executableQuoteVerified:false,actualFillVerified:false,
   executionLimitations:['NO_SIZE_SPECIFIC_SWAP_QUOTE',
    'POOL_RESERVES_PROVIDER_REPORTED_NOT_INDEPENDENTLY_VERIFIED',
@@ -183,7 +194,7 @@ export function assessEntryExecution({
    contextFailureDetail:reserve.contextFailureDetail,
    corroborationFailures:reserve.corroborationFailures,
    checks:reserve.checks,failedChecks:reserve.failedChecks,
-   executionLimitations:reserve.executionLimitations
+   caveats:reserve.caveats,executionLimitations:reserve.executionLimitations
   },
   executableQuoteVerified:false,realOrder:false,
   model:null,stress:null,
@@ -235,7 +246,7 @@ export function assessExitExecution({
    contextFailureDetail:reserve.contextFailureDetail,
    corroborationFailures:reserve.corroborationFailures,
    checks:reserve.checks,failedChecks:reserve.failedChecks,
-   executionLimitations:reserve.executionLimitations
+   caveats:reserve.caveats,executionLimitations:reserve.executionLimitations
   },
   executableQuoteVerified:false,realOrder:false,
   model:null,stress:null,
