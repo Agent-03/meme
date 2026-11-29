@@ -118,7 +118,8 @@ test('checkpoint and restart do not connect pre-restart segment prices to new va
  assert.equal(restored.records.get(mint).coverageStatus,'RESTART');
  assert.equal(restored.records.get(mint).coverageGaps,1);
  restored.coverage({mint,at:T+200,kind:'CONFIRMED'});
- tick(restored,T+300,16000,2);
+ // A new process may restart the per-token sequence counter at one.
+ tick(restored,T+300,16000,1);
  assert.equal(restored.totalCrossings[15000],0);
  assert.equal(restored.totalCoveredTrades,2);
  assert.throws(()=>DipDiscoveryEngine.restore({version:2,records:[]}));
