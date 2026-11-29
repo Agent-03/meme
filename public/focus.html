@@ -34,6 +34,40 @@
    <article><span>ACTIVE SETUPS</span><strong id="countSetups">—</strong><small>Observed hypotheses</small></article>
    <article><span>MODELED ENTRIES</span><strong id="countEntries">—</strong><small>Not filled orders</small></article>
   </section>
+  <section class="pipeline panel" aria-labelledby="pipelineTitle">
+   <div class="panel-head">
+    <div><h2 id="pipelineTitle">Live pipeline</h2>
+     <p>Launches → Subscriptions → DIP entries · provider observations, no trading</p>
+    </div>
+    <span class="pipeline-now" id="pipelineTotal">0 total launches</span>
+   </div>
+   <div class="pipeline-grid">
+    <section class="pipeline-lane" aria-label="Live new launches">
+     <div class="pipeline-lane-head">
+      <span>01 / LAUNCHES</span><strong id="pipelineLaunchCount">—</strong>
+     </div>
+     <div id="pipelineLaunches" class="pipeline-list">
+      <p class="empty">Waiting for launch events…</p>
+     </div>
+    </section>
+    <section class="pipeline-lane" aria-label="Live token subscriptions">
+     <div class="pipeline-lane-head">
+      <span>02 / SUBSCRIPTIONS</span><strong id="pipelineSubscriptionCount">—</strong>
+     </div>
+     <div id="pipelineSubscriptions" class="pipeline-list">
+      <p class="empty">Waiting for tracked tokens…</p>
+     </div>
+    </section>
+    <section class="pipeline-lane" aria-label="DIP RECLAIM research entries">
+     <div class="pipeline-lane-head">
+      <span>03 / DIP ENTRIES</span><strong id="pipelineEntryCount">—</strong>
+     </div>
+     <div id="pipelineEntries" class="pipeline-list">
+      <p class="empty">No observed DIP entry hypotheses yet.</p>
+     </div>
+    </section>
+   </div>
+  </section>
   <div class="columns">
    <section class="panel market" aria-labelledby="marketTitle">
     <div class="panel-head">
