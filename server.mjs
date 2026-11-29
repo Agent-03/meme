@@ -26,6 +26,7 @@ import {MarketObservationLedger,applyHistoricalMarketEvent,
 import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
 import {DipStructureEngine} from './dip-structure.mjs';
+import {DipEntryResearchEngine} from './dip-entry-research.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
@@ -48,7 +49,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -330,6 +331,56 @@ function journalDipStructureEvents(events){
  for(const receipt of events)record(receipt);
  // Flush state near any transition, even when active prices are sparse.
  saveDipStructure();
+}
+// DR.4 research-only frozen entry-model observations; no paper orders,
+// real orders, accounts or entry signals. One independent atomic checkpoint.
+const dipEntryResearchPath='.data/dip-entry-research.json';
+const dipEntryResearchRules={
+ enabled:process.env.DIP_ENTRY_RESEARCH_ENABLED!=='0',
+ minDepthPct:Number(process.env.DIP_ENTRY_RESEARCH_MIN_DEPTH_PCT??10),
+ maxDepthPct:Number(process.env.DIP_ENTRY_RESEARCH_MAX_DEPTH_PCT??30),
+ maxCandidateAgeMs:Number(process.env.DIP_ENTRY_RESEARCH_WINDOW_MS??90000),
+ continuationThresholdPct:Number(process.env.DIP_ENTRY_RESEARCH_BREAKOUT_PCT??5),
+ continuationMaxChasePct:Number(process.env.DIP_ENTRY_RESEARCH_MAX_CHASE_PCT??12)
+};
+let dipEntryResearch=new DipEntryResearchEngine(dipEntryResearchRules);
+let dipEntryResearchWarning=null,dipEntryResearchSaveTimer=null;
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(dipEntryResearchPath,'utf8'));
+ dipEntryResearch=DipEntryResearchEngine.restore(saved,dipEntryResearchRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipEntryResearchWarning='DR4 confirmation checkpoint unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipEntryResearch.rules.enabled=false;
+ }
+}
+function saveDipEntryResearch(){
+ if(demo||dipEntryResearchWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipEntryResearchPath+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipEntryResearch.serialize({
+   savedAt:Date.now()
+  })));
+  renameSync(temporary,dipEntryResearchPath);
+ }catch(error){
+  dipEntryResearchWarning='DR4 confirmation persistence failed: '+
+   String(error?.message||error).slice(0,130);
+  dipEntryResearch.rules.enabled=false;
+ }
+}
+function queueDipEntryResearchSave(){
+ if(demo||dipEntryResearchWarning||dipEntryResearchSaveTimer)return;
+ dipEntryResearchSaveTimer=setTimeout(()=>{
+  dipEntryResearchSaveTimer=null;saveDipEntryResearch();
+ },650);
+ dipEntryResearchSaveTimer.unref?.();
+}
+function journalDipEntryResearchEvents(events){
+ if(!events?.length)return;
+ for(const receipt of events)record(receipt);
+ saveDipEntryResearch();
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
@@ -1207,6 +1258,7 @@ async function shutdown(){
   saveDipDiscovery();
   saveRugRisk();
   saveDipStructure();
+  saveDipEntryResearch();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2275,9 +2327,11 @@ marketObservations.markRestart(Date.now());
 dipDiscovery.markRestart(Date.now());
 rugRisk.markRestart(Date.now());
 dipStructure.markRestart(Date.now());
+journalDipEntryResearchEvents(dipEntryResearch.markRestart(Date.now()));
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
 if(rugRisk.rules.enabled)saveRugRisk();
 if(dipStructure.rules.enabled)saveDipStructure();
+if(dipEntryResearch.rules.enabled)saveDipEntryResearch();
 marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
@@ -2627,6 +2681,8 @@ function state(){
    storageWarning:rugRiskWarning},
   dipStructure:{...dipStructure.summary({now,limit:20}),
    storageWarning:dipStructureWarning},
+  dipEntryResearch:{...dipEntryResearch.summary({now,limit:20}),
+   storageWarning:dipEntryResearchWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2727,7 +2783,8 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
  ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
  ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css'],
- ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css']]);
+ ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css'],
+ ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
