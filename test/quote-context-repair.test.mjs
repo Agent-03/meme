@@ -77,6 +77,28 @@ test('source corroboration strictly checks source, SOL decimals, mint, reserves 
    'Granular failure required: '+JSON.stringify(change));
  }
 });
+test('unreported optional pool and base identity do not impersonate a mismatch',()=>{
+ const legacy={...sameReceipt,quoteContextResolved:true};
+ delete legacy.pool;
+ delete legacy.baseMint;
+ const assessment=reserveAssessment(evidence(legacy));
+ assert.equal(assessment.available,true,
+  'Explicit provider true and canonical reserves still permit MODEL_ONLY');
+ assert.equal(assessment.checks.reportedPoolMatchesCanonical,null);
+ assert.equal(assessment.checks.baseMintMatchesObserved,null);
+ assert.ok(assessment.caveats.includes('PROVIDER_POOL_ID_NOT_REPORTED'));
+ assert.ok(assessment.caveats.includes('BASE_MINT_PAIR_NOT_INDEPENDENTLY_CHECKED'));
+ assert.ok(!assessment.failedChecks.includes('POOL_ID_MISMATCH'));
+ assert.ok(!assessment.failedChecks.includes('POOL_BASE_MINT_MISMATCH'));
+ const modeled=entry(legacy);
+ assert.equal(modeled.status,'MODEL_ONLY');
+ assert.equal(modeled.executableQuoteVerified,false);
+ assert.equal(modeled.realOrder,false);
+ const wrongPool=entry({...legacy,pool:'OTHER'});
+ assert.equal(wrongPool.reason,'POOL_ID_MISMATCH');
+ const wrongBase=entry({...legacy,baseMint:'OTHER'});
+ assert.equal(wrongBase.reason,'POOL_BASE_MINT_MISMATCH');
+});
 test('all independent quote/pool gate failures remain visible instead of just first',()=>{
  const raw={...sameReceipt,quoteMint:'USDC',baseMint:'NOT_TOKEN',
   pool:'OTHER',poolQuoteReservesUi:0};
