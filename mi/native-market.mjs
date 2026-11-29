@@ -16,20 +16,81 @@ export class NativeMarket{
   this.registry=registry;this.journal=journal;this.now=now;this.settings={...ACTIVE_DEFAULTS,...settings};
   this.transport=transport;this.oracles=new Map();this.oracleHistory=new Map();this.states=new Map();this.pools=new Map();this.seen=new Map();
   this.startedAt=now();this.windowSince=this.startedAt;this.connected=false;
+  this.pendingRecovery=new Map();this.recoveredPools=new Map();this.quoteCounts=new Map();this.recovery=null;
   this.counters={launches:0,trades:0,unsupportedQuote:0,unknownMint:0,unknownPool:0,
    decodeRejected:0,emptyTransactions:0,truncatedLogs:0,duplicates:0,latePrice:0,unpricedTrades:0,overflow:0,gaps:0};
   // Recover only factual identities, not prior-session rolling windows.
   for(const t of registry.tokens.values())if(t.nativeIdentity?.supplyRaw&&t.nativeIdentity?.curve){
    const id=t.nativeIdentity;
-   if(t.nativeLifecycle?.pool&&quoteOf(id.quoteMint))this.pools.set(t.nativeLifecycle.pool,t.mint);
+   if(t.nativeLifecycle?.pool)this.pools.set(t.nativeLifecycle.pool,t.mint);
   }
  }
  setConnected(connected){
   if(this.connected===connected)return;
   this.connected=connected;
-  if(!connected){this.counters.gaps++;this.states.clear();this.windowSince=this.now();
+  if(!connected){this.counters.gaps++;this.states.clear();this.pendingRecovery.clear();this.windowSince=this.now();
    this.journal.append({type:'mi3_coverage_gap',at:this.now(),source:PRICE_SOURCE,coverageComplete:false});
   }else {this.states.clear();this.windowSince=this.now()}
+ }
+ // Recover only verified identities; never turn an account read into a historical launch.
+ deferRecovery(kind,key,event,ctx){
+  if(!validMint(key)||ctx.at<this.now()-WINDOW)return;
+  const id=kind+':'+key;
+  let rows=this.pendingRecovery.get(id);
+  if(!rows){
+   if(this.pendingRecovery.size>=500){this.pendingRecovery.delete(this.pendingRecovery.keys().next().value);
+    this.counters.recoveryEvicted=(this.counters.recoveryEvicted||0)+1}
+   rows=[];this.pendingRecovery.set(id,rows);
+  }
+  if(rows.length<256)rows.push({event,ctx});
+  else this.counters.recoveryOverflow=(this.counters.recoveryOverflow||0)+1;
+  this.recovery?.enqueue(kind,key);
+ }
+ replayRecovery(kind,key){
+  const id=kind+':'+key,rows=this.pendingRecovery.get(id)||[];
+  this.pendingRecovery.delete(id);
+  for(const {event,ctx} of rows.sort((a,b)=>a.ctx.slot-b.ctx.slot||a.ctx.at-b.ctx.at)){
+   if(ctx.at<this.windowSince||ctx.at<this.now()-WINDOW)continue;
+   if(this.apply(event,ctx))this.counters.recoveryReplayed=(this.counters.recoveryReplayed||0)+1;
+  }
+ }
+ recoverPool(pool,slot){
+  this.recoveredPools.set(pool.pool,{...pool,accountReadSlot:slot});
+  if(this.recoveredPools.size>2000)this.recoveredPools.delete(this.recoveredPools.keys().next().value);
+  const t=this.registry.tokens.get(pool.mint);
+  if(t?.nativeIdentity&&t.nativeIdentity.accountReadSlot!==undefined&&
+   (t.nativeIdentity.quoteMint===pool.quoteMint||quoteOf(t.nativeIdentity.quoteMint)==='SOL'&&quoteOf(pool.quoteMint)==='SOL')&&
+   t.nativeLifecycle?.complete){
+   t.nativeLifecycle={complete:true,pool:pool.pool,slot:0,accountReadSlot:slot};
+   this.pools.set(pool.pool,pool.mint);this.registry.persistSoon();
+   this.replayRecovery('pool',pool.pool);
+  }else if(t?.nativeLifecycle?.pool===pool.pool){
+   this.pools.set(pool.pool,pool.mint);this.replayRecovery('pool',pool.pool);
+  }else this.recovery?.enqueue('mint',pool.mint);
+ }
+ recoverIdentity(identity){
+  const {mint,curve,creator,quoteMint,supplyRaw,mintSupplyRaw,metadata,slot,complete}=identity;
+  if(!validMint(mint)||!validMint(curve)||!positive(supplyRaw)||!Number.isSafeInteger(slot))return false;
+  const at=this.now(),existing=this.registry.tokens.get(mint);
+  const t=existing||{mint,seenAt:at,lastSeenAt:at,programs:['pumpfun'],watching:false};
+  // A current account snapshot proves identity, not the original launch slot.
+  if(!t.nativeIdentity)t.nativeIdentity={curve,creator,quoteMint,supplyRaw,decimals:6,slot:0,accountReadSlot:slot};
+  else if(t.nativeIdentity.curve!==curve||!(t.nativeIdentity.quoteMint===quoteMint||
+   quoteOf(t.nativeIdentity.quoteMint)==='SOL'&&quoteOf(quoteMint)==='SOL'))return false;
+  t.nativeIdentity.accountReadSlot=slot;t.nativeIdentity.mintSupplyRaw=mintSupplyRaw;
+  t.verifiedOnchain=true;t.identification=t.launchObserved?'NATIVE_PUMP_CREATE_EVENT':'NATIVE_RAW_ACCOUNT_RECOVERY';
+  if(metadata){t.name=metadata.name||t.name;t.symbol=metadata.symbol||t.symbol;
+   const uri=safeHttps(metadata.uri,{metadata:true});if(uri){if(t.metadataUri!==uri){t.imageUrl=null;t.imageSource=null;t.metadataNextTryAt=0}t.metadataUri=uri;t.reportedMetadataUri=metadata.uri}}
+  if(complete&&!t.nativeLifecycle?.complete){
+   t.nativeLifecycle={complete:true,pool:null,slot:0,accountReadSlot:slot};
+   this.states.delete(mint);
+  }
+  this.registry.tokens.set(mint,t);this.registry.enforceSize();this.registry.persistSoon();
+  this.journal.append({type:'mi3_identity_recovered',at,mint,curve,quoteMint,supplyRaw,mintSupplyRaw,complete,accountReadSlot:slot,coverageComplete:false});
+  this.counters.identitiesRecovered=(this.counters.identitiesRecovered||0)+1;
+  this.replayRecovery('mint',mint);
+  for(const pool of this.recoveredPools.values())if(pool.mint===mint)this.recoverPool(pool,pool.accountReadSlot);
+  return true;
  }
  acceptOracle(account,symbol='SOL'){
   const next=decodeQuoteUsd(account,this.now(),symbol);
@@ -53,6 +114,7 @@ export class NativeMarket{
  ingest(decoded,{signature,slot,at=this.now()}={}){
   if(typeof signature!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(signature)||!Number.isSafeInteger(slot)||slot<0)return 0;
   this.counters.decodeRejected+=decoded.rejected||0;
+  this.counters.nonMarketEvents=(this.counters.nonMarketEvents||0)+(decoded.ignored||0);
   if(decoded.truncated)this.counters.truncatedLogs++;
   if(!decoded.events.length)this.counters.emptyTransactions++;
   // Keep bounded undecoded event bytes for replay against future official IDLs.
@@ -68,7 +130,8 @@ export class NativeMarket{
    if(this.seen.size>100000)this.seen.delete(this.seen.keys().next().value);
    this.journal.append({type:'mi3_native_event',at,signature,slot,eventKey:key,
     source:PRICE_SOURCE,program:event.program,event:event.name,schemaBlob:event.schemaBlob,
-    payloadHex:event.payload,fields:event.fields,coverageComplete:false});
+    payloadHex:event.payload,fields:event.fields,layout:event.layout??null,opaqueTailHex:event.opaqueTailHex??null,coverageComplete:false});
+   if(event.layout==='AUDIT_OBSERVED_OPAQUE_TAIL_8')this.counters.ammExtendedLayout=(this.counters.ammExtendedLayout||0)+1;
    if(this.apply(event,{signature,slot,at,key}))accepted++;
   }
   return accepted;
@@ -109,10 +172,11 @@ export class NativeMarket{
   let mint,pair,side,user,quoteRaw,baseRaw,priceQuote,quoteSymbol,realQuote=null;
   if(event.program==='pumpfun'&&event.name==='TradeEvent'){
    mint=f.mint;const t=this.registry.tokens.get(mint);
-   if(!t?.nativeIdentity){this.counters.unknownMint++;return false}
+   if(!t?.nativeIdentity){this.counters.unknownMint++;this.deferRecovery('mint',mint,event,ctx);return false}
    if(ctx.slot<t.nativeIdentity.slot)return false
    quoteSymbol=quoteOf(f.quote_mint);
-   if(!quoteSymbol||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;return false}
+   if(!quoteSymbol||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;
+    const q=f.quote_mint||'UNKNOWN';if(this.quoteCounts.size<500||this.quoteCounts.has(q))this.quoteCounts.set(q,(this.quoteCounts.get(q)||0)+1);return false}
    if(t.nativeLifecycle?.complete)return false;
    pair=t.nativeIdentity.curve;side=f.is_buy?'buy':'sell';user=f.user;
    // Current IDL has explicit quote fields. Never treat an arbitrary SPL quote as SOL.
@@ -123,10 +187,11 @@ export class NativeMarket{
    realQuote=Number(f.real_quote_reserves)/scale;
   }else if(event.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(event.name)){
    pair=f.pool;mint=this.pools.get(pair);
-   if(!mint){this.counters.unknownPool++;return false}
+   if(!mint){this.counters.unknownPool++;this.deferRecovery('pool',pair,event,ctx);return false}
    const t=this.registry.tokens.get(mint);
    quoteSymbol=quoteOf(t?.nativeIdentity?.quoteMint);
-   if(!t?.nativeIdentity||!quoteSymbol||t.nativeLifecycle?.pool!==pair||ctx.slot<t.nativeLifecycle.slot)return false;
+   if(!t?.nativeIdentity||t.nativeLifecycle?.pool!==pair||ctx.slot<t.nativeLifecycle.slot)return false;
+   if(!quoteSymbol){this.counters.unsupportedQuote++;const q=t.nativeIdentity.quoteMint||'UNKNOWN';if(this.quoteCounts.size<500||this.quoteCounts.has(q))this.quoteCounts.set(q,(this.quoteCounts.get(q)||0)+1);return false}
    side=event.name==='BuyEvent'?'buy':'sell';user=f.user;
    quoteRaw=side==='buy'?f.quote_amount_in:f.quote_amount_out;
    baseRaw=side==='buy'?f.base_amount_out:f.base_amount_in;
@@ -225,6 +290,7 @@ export class NativeMarket{
    activeSettings:this.settings,filteredCounts:reasons,readOnly:true,counters:{...this.counters},
    pipeline:{withMarket:all.filter(t=>!!t.market).length,withBuyerEvidence:all.filter(t=>t.buyerSnapshot?.buyers5m>0).length},
    imageCoverage:{withImageUrl:all.filter(t=>!!t.imageUrl).length},
+   recovery:this.recovery?.status()??null,unsupportedQuotes:[...this.quoteCounts].sort((a,b)=>b[1]-a[1]).slice(0,30).map(([mint,events])=>({mint,events})),
    coverage:{complete:false,transport:this.transport,connected:this.connected,windowSince:this.windowSince,
     oracles:Object.fromEntries([...this.oracles].filter(([,o])=>oracleFresh(o,now))),note:'Observed confirmed events only; no gap backfill; USD cap is launch-supply FDV.'}};
  }
