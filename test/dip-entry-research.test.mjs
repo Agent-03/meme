@@ -111,7 +111,8 @@ test('missing/future risk cannot be backfilled as historical safety',()=>{
  assert.equal([...r.groups.values()][0].riskAtReclaim.classification,'UNVERIFIED');
 });
 test('distinct observed buyers are required for both retest and continuation models',()=>{
- const {research}=fixture({walletAt:()=> 'OneWallet'});
+ const {research}=fixture({walletAt:i=>
+  i<=14?WALLETS[i%4]:'OneWallet'});
  const group=[...research.groups.values()][0];
  assert.equal(group.models.FLOW_RECLAIM.status,'OBSERVED');
  assert.notEqual(group.models.RETEST_BOUNCE.status,'OBSERVED');
