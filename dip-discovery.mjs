@@ -234,7 +234,7 @@ export class DipDiscoveryEngine{
   const recent=[...this.records.values()].filter(t=>t.firstAbove15kAt!==null)
    .sort((a,b)=>(b.lastCoveredAt??0)-(a.lastCoveredAt??0)||
     a.mint.localeCompare(b.mint));
-  const selected=recent.slice(0,Math.max(1,Math.min(100,limit)));
+  const selected=recent.slice(0,Math.max(1,Math.min(this.rules.maxRecords,limit)));
   const band=fdv=>!positive(fdv)?'UNKNOWN':fdv>=100000?'100K_PLUS':
    fdv>=60000?'60K_100K':fdv>=30000?'30K_60K':
    fdv>=15000?'15K_30K':'BELOW_15K';
