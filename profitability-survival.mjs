@@ -96,6 +96,10 @@ export function buildProfitabilitySurvival({
   const forwardModel=forward?.models?.[model]||null;
   const survivalGates={
    ledgerReconciled:statusCountsMatch&&validClosed,
+   feedCurrentlyHealthy:feedStatus==='HEALTHY',
+   journalNoKnownGaps:journalStatus?.healthy===true&&
+    journalStatus?.hasKnownGaps===false,
+   paperLedgerEnabled:paper.rules?.enabled!==false,
    sufficientCompleted:closed.length>=gates.minCompleted,
    distinctDays:distinctDays>=gates.minDistinctUtcDays,
    modeledEntryCoverage:modelCoverage!==null&&
