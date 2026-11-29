@@ -138,8 +138,16 @@ export class DipDiscoveryEngine{
     // Still observe THIS trade as a new first reference, but don't
     // infer a crossing from a value before the unobserved interval.
    }else{
+    // An unhealthy global feed or stale FX is a temporary observation
+    // failure, NOT evidence that the provider unsubscribed this mint.
+    // Keep CONFIRMED subscription state, cut the prior price segment,
+    // and allow a LATER healthy price to establish a fresh baseline.
+    // Only provider ack/close/gap events change subscription state.
+    if(positive(t.segmentLastFdvUsd)){
+     t.coverageGaps++;this.totalInterrupted++;t.segment++;
+     t.lastGapAt=at;t.lastGapReason=reason;
+    }
     this.resetSegment(t);
-    if(!covered)t.coverageStatus='GAP';
     t.lastAt=at;
     if(Number.isSafeInteger(sequence))t.lastSequence=sequence;
     return {accepted:false,events:[],reason};
