@@ -130,10 +130,13 @@ function saveDipDiscovery(){
  try{
   mkdirSync('.data',{recursive:true});
   const temp=dipDiscoveryPath+'.tmp';
-  writeFileSync(temp,JSON.stringify(dipDiscovery.serialize({
-   savedAt:Date.now(),
-   journalCursor:journal?{runId:journal.runId,seq:journal.sequence}:null
-  }),feedStatus:marketObservations.feedStatus}));
+  writeFileSync(temp,JSON.stringify({
+   ...dipDiscovery.serialize({
+    savedAt:Date.now(),
+    journalCursor:journal?{runId:journal.runId,seq:journal.sequence}:null
+   }),
+   feedStatus:marketObservations.feedStatus
+  }));
   renameSync(temp,dipDiscoveryPath);
  }catch(error){
   dipDiscoveryWarning='DR1 high-cap save failed: '+
