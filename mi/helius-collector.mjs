@@ -57,18 +57,24 @@ const makeCounters=()=>({sourceMessages:0,observations:0,
  transactionDetails:0,transactionsUnavailable:0,rpcRequests:0,
  rpcErrors:0,rpcSkippedBudget:0,rpcSkippedSampling:0,
  rpcSkippedQueue:0,rpcRetries:0,sourceByteCount:0,
- wsReconnects:0,connectionGaps:0,sourceErrors:0});
+ wsReconnects:0,connectionGaps:0,sourceErrors:0,
+ programInvocations:0,successfulInvocations:0,failedInvocations:0,
+ mentionOnly:0,rpcEvicted:0});
 export class HeliusCollector{
  constructor({apiKey='',journal,wsFactory=url=>new WebSocket(url),
-  fetchFn=fetch,now=()=>Date.now(),config={}}={}){
+  fetchFn=fetch,now=()=>Date.now(),config={},
+  budget=null,onTransaction=null}={}){
   if(!journal||typeof journal.append!=='function')throw Error('Journal required');
   this.apiKey=apiKey;this.journal=journal;this.wsFactory=wsFactory;
-  this.fetchFn=fetchFn;this.now=now;
+  this.fetchFn=fetchFn;this.now=now;this.budget=budget;
+  this.onTransaction=typeof onTransaction==='function'?onTransaction:null;
   this.config={
-   sampleEvery:clamp(config.sampleEvery,1,100000,64),
+   sampleEvery:clamp(config.sampleEvery,1,100000,512),
+   createSampleEvery:clamp(config.createSampleEvery,1,100000,16),
+   maxTaskAgeMs:clamp(config.maxTaskAgeMs,5000,120000,45000),
    rpcPerMinute:clamp(config.rpcPerMinute,0,30,5),
    rpcDailyCap:clamp(config.rpcDailyCap,0,10000,400),
-   rpcQueueCap:clamp(config.rpcQueueCap,10,2000,300),
+   rpcQueueCap:clamp(config.rpcQueueCap,5,500,30),
    maxFrameBytes:clamp(config.maxFrameBytes,4096,4194304,1048576),
    wssSessionMbCap:clamp(config.wssSessionMbCap,16,10000,512),
    recentLimit:clamp(config.recentLimit,20,300,100)
@@ -109,6 +115,13 @@ export class HeliusCollector{
  }
  start(){
   if(this.started)return;this.started=true;
+  if(this.budget&&!this.budget.canConnect()){
+   this.bandwidthPaused=true;this.connectionState='BANDWIDTH_BUDGET_PAUSED';
+   this.lastIssue='HELIUS_DAILY_BANDWIDTH_CAP_REACHED';
+   this.record({type:'coverage_budget_pause',at:this.now(),
+    source:'HELIUS',reason:this.lastIssue,coverageComplete:false});
+   return;
+  }
   if(!this.apiKey){
    this.connectionState='MISSING_HELIUS_API_KEY';
    this.record({type:'source_not_configured',at:this.now(),source:'HELIUS',
@@ -201,14 +214,17 @@ export class HeliusCollector{
   this.lastMessageAt=received;
   const size=Buffer.byteLength(typeof raw==='string'?raw:String(raw));
   this.counters.sourceByteCount+=size;this.counters.sourceMessages++;
+  const dailyAllowed=!this.budget||this.budget.observeBytes(size);
   const receivedCap=this.config.wssSessionMbCap*1048576;
-  if(this.counters.sourceByteCount>receivedCap&&!this.bandwidthPaused){
+  if((this.counters.sourceByteCount>receivedCap||!dailyAllowed)&&!this.bandwidthPaused){
    this.bandwidthPaused=true;
    this.connectionState='BANDWIDTH_BUDGET_PAUSED';
-   this.lastIssue='WSS_SESSION_BYTE_CAP_REACHED';
+   this.lastIssue=dailyAllowed?'WSS_SESSION_BYTE_CAP_REACHED':
+    'HELIUS_DAILY_BANDWIDTH_CAP_REACHED';
    this.record({type:'coverage_budget_pause',source:'HELIUS',at:received,
-    reason:'WSS_SESSION_BYTE_CAP_REACHED',bytes:this.counters.sourceByteCount,
-    capBytes:receivedCap,coverageComplete:false});
+    reason:this.lastIssue,bytes:this.counters.sourceByteCount,
+    capBytes:dailyAllowed?receivedCap:this.budget?.status().receivedBytesCap,
+    coverageComplete:false});
    this.gapSince=received;this.counters.connectionGaps++;
    try{this.ws?.close()}catch{}
    return;
@@ -276,6 +292,16 @@ export class HeliusCollector{
   }
   const logs=Array.isArray(value.logs)?value.logs.filter(x=>typeof x==='string'):[];
   const hints=instructionHints(logs);
+  const invoked=logs.some(line=>line.startsWith(
+   'Program '+PROGRAMS[program]+' invoke ['));
+  const successful=value.err===null;
+  const createHint=invoked&&successful&&program==='pumpfun'&&
+   hints.some(h=>/^Create(V2)?$/i.test(h));
+  if(invoked){
+   this.counters.programInvocations++;
+   if(successful)this.counters.successfulInvocations++;
+   else this.counters.failedInvocations++;
+  }else this.counters.mentionOnly++;
   this.counters.observations++;this.programCounts[program]++;
   const minute=Math.floor(received/60000)*60000;
   this.minuteCounts.set(minute,(this.minuteCounts.get(minute)||0)+1);
@@ -285,19 +311,24 @@ export class HeliusCollector{
   this.record({
    type:'program_log',source:'HELIUS_STANDARD_WSS',at:received,
    program,programId:PROGRAMS[program],slot,signature,
-   observedSuccess:value.err===null,err:value.err??null,logs,
-   instructionHints:hints,classification:'UNDECODED_PROGRAM_LOGS',
+   observedSuccess:successful,err:value.err??null,
+   logs:invoked&&successful?logs:[],
+   logRetention:invoked&&successful?'FULL':'COMPACT_MENTION_OR_FAILURE',
+   instructionHints:hints,classification:!invoked?'PROGRAM_MENTION_ONLY':
+    successful?'SUCCESSFUL_PROGRAM_INVOCATION':'FAILED_PROGRAM_INVOCATION',
    commitment:'confirmed',providerBlockTime:null,
    coverageComplete:this.connectionState==='ACTIVE'
   });
-  this.scheduleEnrichment(signature,program,received);
+  if(invoked&&successful)this.scheduleEnrichment(
+   signature,program,received,{createHint});
  }
- scheduleEnrichment(signature,program,at){
+ scheduleEnrichment(signature,program,at,{createHint=false}={}){
   if(this.enrichmentSeen.has(signature))return;
   this.enrichmentSeen.add(signature);
   if(this.enrichmentSeen.size>35000)
    this.enrichmentSeen.delete(this.enrichmentSeen.values().next().value);
-  if(hashSignature(signature)%this.config.sampleEvery!==0){
+  const stride=createHint?this.config.createSampleEvery:this.config.sampleEvery;
+  if(hashSignature(signature)%stride!==0){
    this.counters.rpcSkippedSampling++;return;
   }
   if(this.config.rpcPerMinute===0||this.config.rpcDailyCap===0){
@@ -308,10 +339,16 @@ export class HeliusCollector{
   if(this.rpcToday+this.rpcQueue.length>=this.config.rpcDailyCap){
    this.counters.rpcSkippedBudget++;return;
   }
+  const cutoff=this.now()-this.config.maxTaskAgeMs;
+  this.rpcQueue=this.rpcQueue.filter(x=>x.at>=cutoff);
   if(this.rpcQueue.length>=this.config.rpcQueueCap){
-   this.counters.rpcSkippedQueue++;return;
+   if(!createHint){this.counters.rpcSkippedQueue++;return}
+   const index=this.rpcQueue.findIndex(x=>!x.createHint);
+   if(index<0){this.counters.rpcSkippedQueue++;return}
+   this.rpcQueue.splice(index,1);this.counters.rpcEvicted++;
   }
-  this.rpcQueue.push({signature,program,at,tries:0,readyAt:this.now()+600});
+  this.rpcQueue.push({signature,program,at,tries:0,
+   createHint,readyAt:this.now()+600});
  }
  async tickRpc(){
   if(this.rpcDraining||this.stopped||!this.rpcQueue.length)return;
