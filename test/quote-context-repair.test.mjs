@@ -53,7 +53,7 @@ test('explicit false and quote lookup disabled cannot be upgraded by complete po
  assert.equal(disabled.status,'UNVERIFIED');
  assert.equal(disabled.reason,'QUOTE_CONTEXT_UNRESOLVED');
  assert.equal(disabled.evidenceAudit.contextFailureDetail,
-  'NO_EXPLICIT_OR_CORROBORATED_SOL_QUOTE_CONTEXT');
+  'PROVIDER_QUOTE_LOOKUP_DISABLED');
 });
 test('source corroboration strictly checks source, SOL decimals, mint, reserves and amounts',()=>{
  const failures=[
