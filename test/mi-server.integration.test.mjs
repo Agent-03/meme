@@ -1,0 +1,62 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtemp,rm,readFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+const server=fileURLToPath(new URL('../mi/server.mjs',import.meta.url));
+test('MI1 default local server exposes only read-only market intelligence, no strategy routes',
+ {timeout:12000},async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-mi1-api-'));
+ const child=spawn(process.execPath,[server],{
+  env:{...process.env,PORT:'0',MI_OFFLINE:'1',
+   MI_JOURNAL_DIR:dir},stdio:['ignore','pipe','pipe']
+ });
+ let stderr='';
+ child.stderr.on('data',x=>stderr+=x.toString());
+ try{
+  const base=await new Promise((resolve,reject)=>{
+   let stdout='',settled=false;
+   const timer=setTimeout(()=>finish(Error('Startup timeout '+stderr)),7000);
+   function finish(err,value){
+    if(settled)return;settled=true;clearTimeout(timer);
+    err?reject(err):resolve(value);
+   }
+   child.stdout.on('data',buffer=>{
+    stdout+=buffer.toString();
+    const found=stdout.match(/http:\/\/127\.0\.0\.1:(\d+)/);
+    if(found)finish(null,'http://127.0.0.1:'+found[1]);
+   });
+   child.once('error',error=>finish(error));
+   child.once('exit',code=>finish(Error('Server exited '+code+' '+stderr)));
+  });
+  const status=await(await fetch(base+'/api/mi/status')).json();
+  assert.equal(status.configured,false);
+  assert.equal(status.connectionState,'MISSING_HELIUS_API_KEY');
+  assert.equal(status.noTrading,true);
+  assert.equal(status.transactionsDecoded,false);
+  assert.equal(status.subscriptions.length,0);
+  assert.equal(status.quota.actualCreditsRemaining,null);
+  const page=await(await fetch(base+'/')).text();
+  assert.match(page,/MARKET INTELLIGENCE/);
+  assert.match(page,/NO PAPER ACCOUNTS/);
+  assert.doesNotMatch(page,/BUY NOW|PAPER P\/L|FIRST ALERT/i);
+  assert.equal((await fetch(base+'/api/dip-paper')).status,404);
+  assert.equal((await fetch(base+'/api/mi/export?day=..%2F.env')).status,400);
+  const archives=await(await fetch(base+'/api/mi/archives')).json();
+  assert.ok(Array.isArray(archives.days));
+  const health=await(await fetch(base+'/api/mi/health')).json();
+  assert.equal(health.tradingEnabled,false);
+  assert.equal((await fetch(base+'/api/mi/status',{method:'POST'})).status,405);
+ }finally{
+  if(child.exitCode===null){
+   child.kill('SIGTERM');
+   await Promise.race([new Promise(r=>child.once('exit',r)),
+    new Promise(r=>setTimeout(r,2000))]);
+   if(child.exitCode===null)child.kill('SIGKILL');
+  }
+  await rm(dir,{recursive:true,force:true});
+ }
+});

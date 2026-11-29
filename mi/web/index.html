@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#080a0c">
+<title>MEME RADAR · MARKET INTELLIGENCE</title>
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<div class="shell">
+ <header class="topbar">
+  <div class="brand">
+   <div class="logo"><span class="rings">◉</span></div>
+   <div><strong>MEME<span>RADAR</span></strong><small>HELIUS · MARKET INTELLIGENCE</small></div>
+  </div>
+  <div class="topcenter"><span class="pulse"></span> MARKET OBSERVATION TERMINAL <span class="edition">MI.1 / RESEARCH</span></div>
+  <div class="statusbox"><span id="connectionLight" class="dot"></span><span id="connectionText">CONNECTING</span><span class="read-only">READ ONLY</span></div>
+ </header>
+ <main>
+  <section class="intro">
+   <div><div class="eyebrow"><span class="tiny-dot"></span> ON-CHAIN SIGNAL CAPTURE / LIVE PROVIDER RECEIPTS</div>
+    <h1>MARKET <em>INTELLIGENCE</em></h1>
+    <p>Observe first. Build the dataset. Discover patterns later. No active trades or strategy engines.</p>
+   </div>
+   <div class="hero-aside"><span class="label">SOURCE</span><strong>HELIUS <span>RPC + WSS</span></strong>
+    <small id="lastObserved">NO RECEIPTS YET</small></div>
+  </section>
+  <section class="metric-grid" aria-label="Live intelligence counters">
+   <article class="metric"><div class="metric-label"><span class="metric-glyph">◌</span> OBSERVATIONS</div><div class="metric-value" id="observations">—</div><div class="metric-note">Received program log receipts</div></article>
+   <article class="metric"><div class="metric-label"><span class="metric-glyph">⊞</span> UNIQUE TX</div><div class="metric-value" id="uniqueTx">—</div><div class="metric-note">Seen in current process</div></article>
+   <article class="metric"><div class="metric-label"><span class="metric-glyph">◈</span> ENRICHED</div><div class="metric-value" id="enriched">—</div><div class="metric-note">RPC transaction details</div></article>
+   <article class="metric"><div class="metric-label"><span class="metric-glyph">⌁</span> STREAM DATA</div><div class="metric-value" id="sourceBytes">—</div><div class="metric-note">Observed WSS bytes</div></article>
+   <article class="metric"><div class="metric-label"><span class="metric-glyph">⊘</span> COVERAGE GAPS</div><div class="metric-value" id="gaps">—</div><div class="metric-note">Disconnected source windows</div></article>
+  </section>
+  <div class="content-grid">
+   <section class="panel activity" aria-labelledby="activityTitle">
+    <div class="panel-head">
+     <div><div class="eyebrow">01 / PROGRAM-WIDE OBSERVATION</div><h2 id="activityTitle">Live transaction activity</h2>
+      <p>Received signatures and on-chain program logs — not simulated prices or trades.</p></div>
+     <div class="controls">
+      <label for="eventFilter" class="sr-only">Filter program</label>
+      <select id="eventFilter"><option value="all">ALL PROGRAMS</option><option value="pumpfun">PUMP.FUN</option><option value="pumpswap">PUMPSWAP</option></select>
+      <button type="button" id="freezeBtn" aria-pressed="false">PAUSE VIEW</button>
+     </div>
+    </div>
+    <div class="chart">
+     <div class="chart-head"><span><i class="green-marker"></i> OBSERVED LOG EVENTS / MINUTE</span>
+       <small id="chartNote">WAITING FOR LIVE DATA</small></div>
+     <svg id="activityChart" viewBox="0 0 600 92" role="img" aria-label="Recent minute-by-minute provider events"><path id="chartArea" fill="#389b83" fill-opacity=".12" d=""></path><path id="chartLine" fill="none" stroke="#5bceb0" stroke-width="2" d=""></path></svg>
+     <div class="chart-axis"><span>−15 MIN</span><span>−10</span><span>−5</span><span>NOW</span></div>
+    </div>
+    <div class="stream-head"><span>RECEIPT / INSTRUCTION HINT</span><span>SLOT</span><span>RECEIVED</span></div>
+    <div class="stream" id="eventStream"><div class="empty"><span class="empty-icon">⌁</span>Waiting for Helius program notifications…</div></div>
+    <footer class="panel-foot"><span class="led"></span> CONFIRMED COMMITMENT · PROGRAM LOGS · INSTRUCTION HINTS ARE UNVERIFIED</footer>
+   </section>
+   <div class="side-stack">
+    <section class="panel sources">
+     <div class="panel-head"><div><div class="eyebrow">02 / PROVIDER MONITORING</div><h2>Program coverage</h2>
+      <p>Program subscriptions, not rotating token slots</p></div></div>
+     <div class="program-row"><div class="program-symbol pump-icon">P</div>
+      <div class="program-name"><strong>Pump.fun</strong><small>Bonding curve program</small></div>
+      <div class="program-value"><strong id="pumpfunCount">—</strong><small id="pumpfunState">NOT CONNECTED</small></div></div>
+     <div class="program-row"><div class="program-symbol swap-icon">S</div>
+      <div class="program-name"><strong>PumpSwap</strong><small>AMM program</small></div>
+      <div class="program-value"><strong id="pumpswapCount">—</strong><small id="pumpswapState">NOT CONNECTED</small></div></div>
+     <div class="statusgrid">
+      <div><span>STREAM STATUS</span><b id="wsState">—</b></div>
+      <div><span>LAST RECEIPT</span><b id="feedLag">—</b></div>
+      <div><span>RAW RECEIPTS</span><b id="sourceMsgs">—</b></div>
+      <div><span>RECONNECTS</span><b id="reconnects">—</b></div>
+     </div>
+    </section>
+    <section class="panel storage">
+     <div class="panel-head"><div><div class="eyebrow">03 / EVIDENCE INTEGRITY</div><h2>Market data vault</h2><p>Raw observations written locally, never inferred</p></div></div>
+     <div class="vault-stats">
+      <div><span>WRITTEN EVENTS</span><strong id="stored">—</strong></div>
+      <div><span>WRITE BACKLOG</span><strong id="backlog">—</strong></div>
+      <div><span>LOST EVENTS</span><strong id="lost">—</strong></div>
+     </div>
+     <p class="warning-note" id="dataQuality">Coverage status is loading. Gaps and unknown fields are not treated as valid outcomes.</p>
+     <div class="exportbar"><label for="archiveDays">UTC RAW ARCHIVE</label><select id="archiveDays"><option value="">Choose a date</option></select><button id="exportButton" type="button" disabled>EXPORT NDJSON</button></div>
+    </section>
+    <section class="panel quota">
+     <div class="panel-head"><div><div class="eyebrow">04 / CREDIT PROTECTION</div><h2>RPC sampling</h2><p>Small, bounded sample of detailed on-chain transactions</p></div></div>
+     <div class="quota-head"><strong id="rpcUsed">—</strong><span id="rpcCap">/ — DAILY RPC LIMIT</span></div>
+     <div class="quota-bar"><div id="rpcFill"></div></div>
+     <div class="quota-bottom"><span id="rpcSample">SAMPLE EVERY — TX</span><span id="rpcErrors">— RPC ERRORS</span></div>
+     <p class="quota-caveat" id="wssBudget">WSS received-byte cap loading…</p>
+     <p class="quota-caveat">Actual Helius credits and streaming charges aren't available in the app. Check your Helius dashboard for your plan's remaining allowance.</p>
+    </section>
+   </div>
+  </div>
+ </main>
+ <footer class="bottom"><span>MEME RADAR · MI.1 · SOURCE DATA FIRST</span><span>NO PAPER ACCOUNTS · NO TRADE SIGNALS · NO REAL ORDERS</span></footer>
+</div>
+</body>
+</html>
