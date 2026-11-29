@@ -25,7 +25,8 @@ test('one-command audit exporter is present and excludes secret-bearing source t
 test('audit collection includes causal journals, DIP and OVE research, all trade reports',async()=>{
  const script=await readFile(new URL('scripts/export-audit.ps1',root),'utf8');
  for(const route of [
-  '/api/focus','/api/health','/api/state','/api/market-observations',
+  '/api/focus','/api/health','/api/state','/api/execution-evidence',
+  '/api/market-observations',
   '/api/rug-risk','/api/dip-discovery','/api/dip-structure',
   '/api/dip-entry-research','/api/dip-paper','/api/dip-research-analysis',
   '/api/dip-forward-validation','/api/profitability-survival',

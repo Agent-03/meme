@@ -58,6 +58,23 @@ test('no canonical reserves => blocked, NOT a guessed paper fill',()=>{
  assert.equal(p.accounts.FLOW_RECLAIM.cashUsd,1000);
  assert.equal(p.closed,0);
 });
+test('R10A blocked model entry records full quote context and reserve failures',()=>{
+ const p=new DipPaperEngine();
+ attempt(p);
+ const missing={...ev(T+1000),quoteContextResolved:null,
+  poolBaseReservesUi:0,canonicalPool:null,isCanonicalPool:false};
+ const out=tick(p,1,16000,{executionEvidence:missing});
+ assert.equal(out.length,1);
+ assert.equal(out[0].type,'dip_paper_entry_blocked');
+ assert.equal(out[0].modeledFill,false);
+ assert.equal(out[0].verifiedFill,false);
+ assert.equal(out[0].executableQuoteVerified,false);
+ assert.equal(out[0].quoteContextStatus,'UNATTESTED_PROVIDER_FIELDS');
+ assert.ok(out[0].quoteFailureReasons.includes('QUOTE_CONTEXT_UNRESOLVED'));
+ assert.ok(out[0].quoteFailureReasons.includes('CANONICAL_POOL_NOT_VERIFIED'));
+ assert.ok(out[0].quoteFailureReasons.includes('POOL_RESERVES_MISSING_OR_INVALID'));
+ assert.equal(p.positions.size,0);
+});
 test('critical rug flags prevent modeled entry even if price structure looks good',()=>{
  const p=new DipPaperEngine();
  const out=attempt(p,'FLOW_RECLAIM',{

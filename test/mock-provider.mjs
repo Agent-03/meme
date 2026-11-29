@@ -78,6 +78,16 @@ class MockProviderSocket{
       quoteContextResolved:true,isCanonicalPool:true,
       canonicalPool:'TEST_CANONICAL_POOL',poolQuoteReservesUi:20,
       poolBaseReservesUi:1200000};
+    if(process.env.TEST_MOCK_SOL_CORROBORATED==='1'){
+     // Native-SOL normalized PumpSwap event without an explicit true flag.
+     // All corroboration must come from this same received trade.
+     e.source='pumpswap';e.pool=e.canonicalPool;e.baseMint=MINT;
+     e.quoteTokenDecimals=9;e.quoteLookupDisabled=false;
+     e.quoteAmount=e.solAmount;
+     delete e.quoteContextResolved;
+    }
+    if(process.env.TEST_MOCK_QUOTE_CONTEXT_FALSE==='1')
+     e.quoteContextResolved=false;
     this.message(e);
     if(i===1)this.message({...e}); // Provider retransmission must NOT count twice.
    },i*240);

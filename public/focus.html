@@ -209,6 +209,25 @@
     <div><span>SOL / USD</span><strong id="fxStatus">—</strong></div>
     <div><span>JOURNAL</span><strong id="journalStatus">—</strong></div>
    </div>
+   <section class="execution-quality" aria-labelledby="executionEvidenceTitle">
+    <div class="execution-quality-head">
+     <div><span class="section-kicker">PRIORITY 1 · SOURCE QUALITY</span>
+      <h3 id="executionEvidenceTitle">Execution Evidence</h3></div>
+     <span class="state-chip chip-neutral">MODEL ≠ FILL</span>
+    </div>
+    <div class="execution-quality-stats">
+     <div><span>RECEIVED TRADES</span><strong id="executionObserved">—</strong></div>
+     <div><span>EXPLICIT CONTEXT</span><strong id="executionExplicit">—</strong></div>
+     <div><span>SOL CORROBORATED</span><strong id="executionCorroborated">—</strong></div>
+     <div><span>RESERVE MODELS</span><strong id="executionModelEligible">—</strong></div>
+     <div><span>VERIFIED FILLS</span><strong id="executionRealFills">0</strong></div>
+    </div>
+    <p class="execution-failures" id="executionMissingReasons">
+     Waiting for received trade evidence…
+    </p>
+    <p class="execution-caveat">SOL corroboration means source-consistent, same-trade reserve data only.
+     Executable buy/sell quotes, actual pool state and confirmed fills remain unverified.</p>
+   </section>
    <p id="systemWarning" class="system-warning">Loading coverage and data integrity…</p>
    <div class="audit-helper">
     <div><strong>Complete research audit</strong>
@@ -220,6 +239,7 @@
     <span>Individual reports</span>
     <a href="/api/dip-paper?format=csv" download>Paper ledger</a>
     <a href="/api/profitability-survival?format=csv" download>Profitability audit</a>
+    <a href="/api/execution-evidence" target="_blank" rel="noopener noreferrer">Quote evidence</a>
     <a href="/api/dip-forward-validation?format=csv" download>Forward validation</a>
    </div>
   </section>

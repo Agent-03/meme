@@ -54,6 +54,7 @@ function Add-AllowedFile([string]$source,[string]$target,[string]$category) {
 $targets=@(
  @('health','/api/health'),
  @('focus-dashboard','/api/focus'),
+ @('execution-evidence','/api/execution-evidence'),
  @('scanner-state','/api/state'),
  @('market-sentiment','/api/market-sentiment'),
  @('sentiment-study','/api/market-sentiment/study'),

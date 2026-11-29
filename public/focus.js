@@ -563,6 +563,22 @@ function renderOrganicResearch(data){
   return row;
  },'No risk-verified breakout yet. This is a separate prospective study.');
 }
+function renderExecutionEvidence(data){
+ const report=data.executionEvidence||{};
+ const n=report.counters||{};
+ set('executionObserved',fmt(n.observed),true);
+ set('executionExplicit',fmt(n.explicitContext),true);
+ set('executionCorroborated',fmt(n.sourceCorroborated),true);
+ set('executionModelEligible',fmt(n.modelReserveEligible),true);
+ set('executionRealFills',fmt(n.realFillsVerified??0));
+ const reasons=Object.entries(report.byFailure||{})
+  .filter(([,count])=>finite(count)&&count>0)
+  .sort((a,b)=>b[1]-a[1]).slice(0,4)
+  .map(([name,count])=>upper(name)+': '+fmt(count));
+ set('executionMissingReasons',reasons.length?
+  'TOP EVIDENCE GAPS · '+reasons.join('  ·  '):
+  'No blocked receipt causes recorded yet (current process only).');
+}
 function render(data){
  current=data;
  const connected=!down&&data.feed?.status==='HEALTHY';
@@ -600,6 +616,7 @@ function render(data){
   'Local research feed and journal checks appear healthy. Actual execution remains unverified.');
  renderSampleFlow(data);renderPipeline(data);renderCandidates(data);
  renderModels(data);renderSubscriptionHygiene(data);renderOrganicResearch(data);
+ renderExecutionEvidence(data);
  lastRefresh=Date.now();
 }
 async function refresh(){

@@ -40,7 +40,7 @@ import {captureSentimentAtSignal,stampSentimentOnNewPosition,
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
 import {advanceFirstRunnerLedger,firstRunnerSummary,summarizeFirstRunner,DEFAULT_FIRST_RUNNER_RULES} from './first-runner.mjs';
 import {advanceEarlyCapLedger,earlyCapSummary,summarizeEarlyCap,sniperEntryFailures,DEFAULT_EARLY_CAP_RULES} from './early-cap.mjs';
-import {captureExecutionEvidence,summarizeExecutionCohort} from './execution.mjs';
+import {captureExecutionEvidence,reserveAssessment,summarizeExecutionCohort} from './execution.mjs';
 import {positionSequenceFloor,positionRequiresCoverage,transitionPositionOnDismiss,
  interruptPositionCoverage,confirmPositionCoverage,reconcilePendingRestart,
  coverageSummary} from './position-lifecycle.mjs';
@@ -645,6 +645,60 @@ const subscriptionHygiene=new SubscriptionHygiene({
  cooldownMs:Number(process.env.HYGIENE_RETRY_COOLDOWN_MS??120000),
  maxAgeMs:Number(process.env.HYGIENE_MAX_MONITOR_MS??300000)
 });
+// R.10A receipt-level quality audit. Counters are this-process only;
+ // immutable journal trade records preserve their evidence for later export.
+const executionAuditStartedAt=Date.now();
+const executionEvidenceAudit={
+ observed:0,explicitContext:0,sourceCorroborated:0,
+ unverifiedContext:0,modelReserveEligible:0,
+ realRouteQuotesVerified:0,realFillsVerified:0,
+ byContextStatus:{},byFailure:{},recent:[]
+};
+function observeExecutionEvidence(evidence,mint,at){
+ const result=reserveAssessment(evidence);
+ const status=result.contextStatus||'NO_RECEIPT';
+ executionEvidenceAudit.observed++;
+ executionEvidenceAudit.byContextStatus[status]=
+  (executionEvidenceAudit.byContextStatus[status]||0)+1;
+ if(status==='EXPLICIT_PROVIDER_TRUE')executionEvidenceAudit.explicitContext++;
+ else if(status==='CORROBORATED_NATIVE_SOL_PUMPSWAP_FIELDS')
+  executionEvidenceAudit.sourceCorroborated++;
+ else executionEvidenceAudit.unverifiedContext++;
+ if(result.available)executionEvidenceAudit.modelReserveEligible++;
+ for(const code of result.failedChecks||[])executionEvidenceAudit.byFailure[code]=
+  (executionEvidenceAudit.byFailure[code]||0)+1;
+ executionEvidenceAudit.recent.push({
+  at,mint,
+  source:evidence?.observedSource||null,
+  status,provenance:result.contextProvenance,
+  modeledReserveEligible:result.available,
+  primaryBlock:result.reason,
+  failures:(result.failedChecks||[]).slice(0,9),
+  contextFailureDetail:result.contextFailureDetail||null,
+  corroborationFailures:(result.corroborationFailures||[]).slice(0,12),
+  executableRouteVerified:false
+ });
+ if(executionEvidenceAudit.recent.length>36)executionEvidenceAudit.recent.shift();
+ return result;
+}
+function executionEvidenceReport(now=Date.now()){
+ return {
+  version:1,researchOnly:true,realOrdersEnabled:false,
+  scope:'CURRENT_PROCESS_RECEIVED_TRADE_EVENTS',startedAt:executionAuditStartedAt,at:now,
+  counters:{
+   observed:executionEvidenceAudit.observed,
+   explicitContext:executionEvidenceAudit.explicitContext,
+   sourceCorroborated:executionEvidenceAudit.sourceCorroborated,
+   unverifiedContext:executionEvidenceAudit.unverifiedContext,
+   modelReserveEligible:executionEvidenceAudit.modelReserveEligible,
+   realRouteQuotesVerified:0,realFillsVerified:0
+  },
+  byContextStatus:{...executionEvidenceAudit.byContextStatus},
+  byFailure:{...executionEvidenceAudit.byFailure},
+  recent:executionEvidenceAudit.recent.slice(-18).reverse(),
+  warning:'SOURCE_CORROBORATED means MODEL_ONLY reserve assumptions, not provider attestation or executable swaps. Historic days require retained journals.'
+ };
+}
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
@@ -2454,9 +2508,16 @@ function handleMessage(raw){
    }
    const now=Date.now(),trade=normalizeTrade(e,now);
    if(trade&&!tradeDedup.isDuplicate(t.mint,trade,e,now)){
+    const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
+    const executionQuality=observeExecutionEvidence(executionEvidence,t.mint,now);
+    // The journal must never label an absent provider quote flag as true.
+    // Record BOTH raw declared status and independent source corroboration.
     record({...tradeRecord(e,trade,t.mint,now,solUsd),
      solUsdAt:solUsdTime,solUsdSource,
-     quoteContextResolved:e.quoteContextResolved!==false});
+     reserveModelEligible:executionQuality.available,
+     executionEvidenceFailures:executionQuality.failedChecks.slice(0,9),
+     executionEvidenceContextDetail:executionQuality.contextFailureDetail,
+     executableRouteVerified:false});
     appendTrade(t.trades,trade,now);
     recordLedger(t.totals,trade);
     const healthyTrade=feedHealth(now).status==='HEALTHY';
@@ -2486,7 +2547,6 @@ function handleMessage(raw){
     if(Number.isFinite(trade.capSol)&&Number.isFinite(solUsd)&&solUsd>0)
      updateObservedCrossing(t,now,trade.capSol*solUsd);
     t.paperSeq=(t.paperSeq??0)+1;
-    const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
     // DR.2 observes the same already-deduplicated received trade; it never
     // alters the First Alert / Selective signal or cash/account paths.
     if(rugRisk.rules.enabled&&
@@ -3255,6 +3315,7 @@ function focusedDipView(now=Date.now()){
   legacyNewEntriesEnabled,
   subscriptionHygiene:subscriptionHygiene.snapshot(now,15),
   organicVolumeExpansion:organic.summary(10),
+  executionEvidence:executionEvidenceReport(now),
   pipeline:{
    totalLaunches:launches,
    activeSubscriptions:confirmed.size,
@@ -3370,6 +3431,8 @@ createServer(async(req,res)=>{
   return res.end(readFileSync(new URL('./public/'+f,import.meta.url)));
  }
  if(req.method==='GET'&&u.pathname==='/api/focus')return reply(res,200,focusedDipView());
+ if(req.method==='GET'&&u.pathname==='/api/execution-evidence')
+  return reply(res,200,executionEvidenceReport());
  if(req.method==='GET'&&u.pathname==='/api/health')
   return reply(res,200,{ok:true,mode:demo?'demo':'live',connected:demo||connected,feed:feedHealth(),journal:journalState(),tradeQuality:tradeDedup.status()});
  if(req.method==='GET'&&u.pathname==='/api/state')return reply(res,200,state());

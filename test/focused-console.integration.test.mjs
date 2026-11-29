@@ -18,6 +18,8 @@ test('focused UI retains launches, subscriptions, and DIP entries',async()=>{
   'candidateRows','modelRows','feedStatus','journalStatus',
   'flowBuyCount','flowSellCount','flowBuySol','flowSellSol','flowBuyShare','flowBarBuy',
   'hygieneExcluded','hygieneRows','hygieneStatus','organicSignals','organicRows',
+  'executionObserved','executionExplicit','executionCorroborated',
+  'executionModelEligible','executionRealFills','executionMissingReasons',
   'organic30s','organic90s']){
   assert.ok(markup.includes('id="'+id+'"'),'missing '+id);
  }
@@ -87,6 +89,9 @@ test('focused server keeps live pipeline and DIP research without live orders',
   assert.equal(state.organicVolumeExpansion.realOrdersEnabled,false);
   assert.equal(state.organicVolumeExpansion.verifiedExecutableTrades,0);
   assert.ok(Array.isArray(state.organicVolumeExpansion.signals));
+  assert.equal(state.executionEvidence.counters.realRouteQuotesVerified,0);
+  assert.equal(state.executionEvidence.counters.realFillsVerified,0);
+  assert.equal(state.executionEvidence.scope,'CURRENT_PROCESS_RECEIVED_TRADE_EVENTS');
   assert.equal(state.evidence.realProfitVerified,false);
   assert.equal((await fetch(base+'/focus.js')).status,200);
   assert.equal((await fetch(base+'/focus.css')).status,200);

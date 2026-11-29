@@ -99,11 +99,20 @@ export class DipPaperEngine{
   }
   return result;
  }
- block(p,at,reason){
+ block(p,at,reason,assessment=null){
   this.blocked++;this.accounts[p.model].blocked++;
+  const detail=assessment?.evidenceAudit||null;
   return this.event('dip_paper_entry_blocked',at,{
    candidateId:p.id,model:p.model,mint:p.mint,groupId:p.groupId,
-   reason,modeledFill:false,verifiedFill:false
+   reason,modeledFill:false,verifiedFill:false,
+   // Preserve the precise missing quote/pool requirements alongside the
+   // historical primary reason. No upgrade of failed MODEL_ONLY entries.
+   quoteContextStatus:detail?.contextStatus??null,
+   quoteContextProvenance:detail?.contextProvenance??null,
+   quoteFailureReasons:(detail?.failedChecks||[]).slice(0,10),
+   quoteFailureDetail:detail?.contextFailureDetail??null,
+   quoteCorroborationMissing:(detail?.corroborationFailures||[]).slice(0,12),
+   executableQuoteVerified:false
   });
  }
  interrupt(mint,at,reason='COVERAGE_INTERRUPTED'){
@@ -252,7 +261,7 @@ export class DipPaperEngine{
    if(!futureProof(assessment)){
     this.pending.delete(p.id);
     events.push(this.block(p,at,'ENTRY_MODEL_UNVERIFIED_'+
-     String(assessment.reason||'NO_QUOTE').slice(0,70)));
+     String(assessment.reason||'NO_QUOTE').slice(0,70),assessment));
     continue;
    }
    const posn={
