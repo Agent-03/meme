@@ -10,7 +10,7 @@ import {DailyUsageBudget} from './daily-budget.mjs';
 import {TokenIntelligence} from './token-intelligence.mjs';
 import {NativeMarket} from './native-market.mjs';
 import {decodeLogEvents} from './native-decoder.mjs';
-import {SOL_ORACLE} from './native-oracle.mjs';
+import {SOL_ORACLE,USDC_ORACLE} from './native-oracle.mjs';
 
 export function readLocalEnv(path='.env',prior=process.env){
  const result={...prior};
@@ -56,9 +56,9 @@ const native=new NativeMarket({registry:tokenRegistry,journal,transport:fullStre
   minBuyers5m:int(env.MI_ACTIVE_MIN_BUYERS,1,100000,3)}});
 const collector=new HeliusCollector({
  apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',journal,budget:usage,
- programStreamEnabled:true,fullStream,oracleAccount:SOL_ORACLE,
+ programStreamEnabled:true,fullStream,oracleAccounts:{SOL:SOL_ORACLE,USDC:USDC_ORACLE},
  onConnection:connected=>native.setConnected(connected),
- onOracle:account=>native.acceptOracle(account),
+ onOracle:(account,symbol)=>native.acceptOracle(account,symbol),
  onProgramLogs:(logs,ctx)=>{
   const decoded=decodeLogEvents(logs);
   native.ingest(decoded,ctx);return decoded.events.length>0&&!decoded.truncated;
