@@ -55,6 +55,9 @@ export class NativeMarket{
   this.counters.decodeRejected+=decoded.rejected||0;
   if(decoded.truncated)this.counters.truncatedLogs++;
   if(!decoded.events.length)this.counters.emptyTransactions++;
+  // Keep bounded undecoded event bytes for replay against future official IDLs.
+  if(decoded.unknown?.length)this.journal.append({type:'mi3_unknown_events',at,signature,slot,
+   payloads:decoded.unknown,coverageComplete:false});
   const occurrences=new Map();let accepted=0;
   for(const event of decoded.events){
    const hash=createHash('sha256').update(event.payload,'hex').digest('hex');
@@ -64,7 +67,8 @@ export class NativeMarket{
    this.seen.set(key,at);
    if(this.seen.size>100000)this.seen.delete(this.seen.keys().next().value);
    this.journal.append({type:'mi3_native_event',at,signature,slot,eventKey:key,
-    source:PRICE_SOURCE,program:event.program,event:event.name,fields:event.fields,coverageComplete:false});
+    source:PRICE_SOURCE,program:event.program,event:event.name,schemaBlob:event.schemaBlob,
+    payloadHex:event.payload,fields:event.fields,coverageComplete:false});
    if(this.apply(event,{signature,slot,at,key}))accepted++;
   }
   return accepted;
@@ -88,7 +92,8 @@ export class NativeMarket{
   }
   if(event.program==='pumpfun'&&['CompleteEvent','CompletePumpAmmMigrationEvent'].includes(event.name)){
    const t=this.registry.tokens.get(f.mint);
-   if(!t?.nativeIdentity||t.nativeIdentity.curve!==f.bonding_curve||ctx.slot<t.nativeIdentity.slot)return false;
+   if(!t?.nativeIdentity||t.nativeIdentity.curve!==f.bonding_curve||ctx.slot<t.nativeIdentity.slot||
+    quoteOf(t.nativeIdentity.quoteMint)!==quoteOf(f.quote_mint))return false;
    if(t.nativeLifecycle?.slot>ctx.slot)return false;
    t.nativeLifecycle={complete:true,pool:event.name==='CompletePumpAmmMigrationEvent'?f.pool:t.nativeLifecycle?.pool||null,slot:ctx.slot};
    if(t.nativeLifecycle.pool)this.pools.set(t.nativeLifecycle.pool,t.mint);
@@ -98,13 +103,14 @@ export class NativeMarket{
    const t=this.registry.tokens.get(f.base_mint);
    // Only the explicit migration event identifies the canonical pool; do not
    // silently choose a random pool sharing the same token mint.
-   if(t?.nativeLifecycle?.pool!==f.pool||!quoteOf(f.quote_mint)||quoteOf(f.quote_mint)!==quoteOf(t.nativeIdentity.quoteMint)||f.base_mint_decimals!==6||f.quote_mint_decimals!==QUOTE_ORACLES[quoteOf(f.quote_mint)].decimals)return false;
+   if(!t?.nativeIdentity||t.nativeLifecycle?.pool!==f.pool||!quoteOf(f.quote_mint)||quoteOf(f.quote_mint)!==quoteOf(t.nativeIdentity.quoteMint)||f.base_mint_decimals!==6||f.quote_mint_decimals!==QUOTE_ORACLES[quoteOf(f.quote_mint)].decimals)return false;
    this.pools.set(f.pool,t.mint);return true;
   }
   let mint,pair,side,user,quoteRaw,baseRaw,priceQuote,quoteSymbol,realQuote=null;
   if(event.program==='pumpfun'&&event.name==='TradeEvent'){
    mint=f.mint;const t=this.registry.tokens.get(mint);
    if(!t?.nativeIdentity){this.counters.unknownMint++;return false}
+   if(ctx.slot<t.nativeIdentity.slot)return false
    quoteSymbol=quoteOf(f.quote_mint);
    if(!quoteSymbol||quoteSymbol!==quoteOf(t.nativeIdentity.quoteMint)){this.counters.unsupportedQuote++;return false}
    if(t.nativeLifecycle?.complete)return false;
@@ -120,7 +126,7 @@ export class NativeMarket{
    if(!mint){this.counters.unknownPool++;return false}
    const t=this.registry.tokens.get(mint);
    quoteSymbol=quoteOf(t?.nativeIdentity?.quoteMint);
-   if(!t?.nativeIdentity||!quoteSymbol||t.nativeLifecycle?.pool!==pair)return false;
+   if(!t?.nativeIdentity||!quoteSymbol||t.nativeLifecycle?.pool!==pair||ctx.slot<t.nativeLifecycle.slot)return false;
    side=event.name==='BuyEvent'?'buy':'sell';user=f.user;
    quoteRaw=side==='buy'?f.quote_amount_in:f.quote_amount_out;
    baseRaw=side==='buy'?f.base_amount_out:f.base_amount_in;
