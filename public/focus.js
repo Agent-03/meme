@@ -57,8 +57,9 @@ function renderPipeline(data){
     .join(' ').toLowerCase().includes(pipelineSearch));
   const dest=$(element),fragment=document.createDocumentFragment();
   for(const t of visible){
+   const rowKey=type+'|'+t.mint;
    const row=el('button','pipeline-token'+
-    (pipelineSelected===t.mint?' selected':''));row.type='button';
+    (pipelineSelected===rowKey?' selected':''));row.type='button';
    row.setAttribute('aria-label','Inspect '+(t.symbol||t.mint));
    const left=el('div','pipeline-identity');
    const symbol=type==='entry'?
@@ -79,7 +80,7 @@ function renderPipeline(data){
    right.append(el('small',null,text));
    row.append(left,right);
    row.addEventListener('click',()=>{
-    pipelineSelected=pipelineSelected===t.mint?null:t.mint;
+    pipelineSelected=pipelineSelected===rowKey?null:rowKey;
     renderPipeline(data);
    });
    fragment.append(row);
@@ -89,9 +90,11 @@ function renderPipeline(data){
   dest.replaceChildren(fragment);
  }
  const detail=$('pipelineDetail');
- const all=[...(pipeline.entries||[]),
-  ...(pipeline.subscriptions||[]),...(pipeline.launches||[])];
- const picked=all.find(x=>x.mint===pipelineSelected);
+ const [lane,...mintParts]=String(pipelineSelected||'').split('|');
+ const mint=mintParts.join('|');
+ const list=lane==='entry'?pipeline.entries:lane==='subscription'?
+  pipeline.subscriptions:lane==='launch'?pipeline.launches:[];
+ const picked=(list||[]).find(x=>x.mint===mint);
  if(!picked){detail.hidden=true;detail.replaceChildren();return}
  detail.hidden=false;
  const top=el('div','pipeline-inspect-head');
