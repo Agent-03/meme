@@ -15,11 +15,16 @@ test('focused UI retains launches, subscriptions, and DIP entries',async()=>{
  const js=await readFile(script,'utf8');
  for(const id of ['pipelineLaunches','pipelineSubscriptions','pipelineEntries',
   'pipelineLaunchCount','pipelineSubscriptionCount','pipelineEntryCount',
-  'candidateRows','modelRows','feedStatus','journalStatus']){
+  'candidateRows','modelRows','feedStatus','journalStatus',
+  'flowBuyCount','flowSellCount','flowBuySol','flowSellSol','flowBuyShare','flowBarBuy']){
   assert.ok(markup.includes('id="'+id+'"'),'missing '+id);
  }
  assert.ok(js.includes('function renderPipeline('));
  assert.ok(js.includes('new EventSource(\'/api/events\')'));
+ assert.ok(js.includes('coin-avatar'),'Token artwork needs an image-backed avatar');
+ assert.ok(js.includes('avatar-fallback'),'Unknown artwork needs a readable initials fallback');
+ assert.ok(js.includes('updateTrace('),'Observed valuation paths should have sparklines');
+ assert.ok(!js.includes('innerHTML='),'Live token names cannot be interpolated as HTML');
  assert.ok(!markup.includes('/app.js'),'legacy dashboard controller must not be loaded');
  assert.ok(!markup.includes('neoEquity'),'old profit dashboard must not be loaded');
 });
@@ -61,7 +66,17 @@ test('focused server keeps live pipeline and DIP research without live orders',
    assert.ok(Array.isArray(state.pipeline[k]),'missing '+k);
   assert.ok(state.pipeline.launches.length>0);
   assert.ok(state.pipeline.launches.every(x=>x.mint&&x.name));
+  assert.ok(state.pipeline.launches.every(x=>
+   Object.hasOwn(x,'imageUrl')&&Array.isArray(x.pricePath)&&
+   Object.hasOwn(x.fiveSecond,'buys')&&
+   Object.hasOwn(x.fiveSecond,'sells')&&
+   Object.hasOwn(x.thirtySecond,'capChangePct')),
+   'Live coin stats must be sourced from observed market flow');
   assert.ok(state.pipeline.entries.every(x=>x.modelEvidence));
+  assert.ok(state.candidates.every(x=>
+   Object.hasOwn(x,'imageUrl')&&Array.isArray(x.pricePath)),
+   'Research watch must expose bounded observed FDV history');
+  assert.ok(Number.isSafeInteger(state.researchControls.minModeledCloses));
   assert.equal(state.evidence.realProfitVerified,false);
   assert.equal((await fetch(base+'/focus.js')).status,200);
   assert.equal((await fetch(base+'/focus.css')).status,200);
