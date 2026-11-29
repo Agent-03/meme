@@ -178,6 +178,28 @@ test('optional high-cap slot never steals protected trades or fresh discovery re
  assert.equal(original.highCapResearch.selected,0);
  assert.ok(!original.mints.includes('DIP'));
 });
+test('DR1 slot count zero forbids otherwise ineligible rejected highcap research tokens',()=>{
+ const make=(mint,props={})=>({
+  mint,stage:'REJECTED',tracking:false,entryDismissed:false,
+  launched:T-30000,startedTrackingAt:T-29000,
+  capSol:260,dipResearchEligible:true,dipResearchLastCoveredAt:T,
+  ...props
+ });
+ const normal=make('NORMAL',{stage:'MONITORING',dipResearchEligible:false,
+  capSol:60});
+ const planned=chooseSubscriptionPlan([make('DIP1'),make('DIP2'),normal],
+  3,100,{...DEFAULT_RULES,focusMode:true,
+   highCapResearchEnabled:true,highCapResearchSlots:0},T,0);
+ assert.equal(planned.highCapResearch.selected,0);
+ assert.ok(!planned.mints.includes('DIP1'));
+ assert.ok(!planned.mints.includes('DIP2'));
+ assert.ok(planned.mints.includes('NORMAL'));
+ const one=chooseSubscriptionPlan([make('DIP1'),make('DIP2'),normal],
+  3,100,{...DEFAULT_RULES,focusMode:true,
+   highCapResearchEnabled:true,highCapResearchSlots:1},T,0);
+ assert.equal(one.highCapResearch.selected,1);
+ assert.equal(one.mints.filter(x=>x.startsWith('DIP')).length,1);
+});
 test('optional pin headroom is kept ahead of highcap research, no subscription overbudget',()=>{
  const rules={...DEFAULT_RULES,focusMode:true,
   highCapResearchEnabled:true,highCapResearchSlots:1};
