@@ -1759,6 +1759,9 @@ function coverageGap(t,at,reason){
  if(!t)return;
  t.coverageGaps++;t.lastCoverageInterruptedAt=at;t.lastCoverageReason=reason;
  marketObservations.coverage({mint:t.mint,at,kind:'GAP',reason});
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
+ }
  t.lastObservedFdvUsd=null; // no crossing from one side of a gap to the other
  interruptMonitoring(t.mint,reason,at);
  record({type:'coverage_gap',mint:t.mint,at,reason,
@@ -1769,6 +1772,9 @@ function markConfirmed(t,mint,now,via){
  if(confirmed.has(mint))return;
  confirmed.add(mint);
  marketObservations.coverage({mint,at:now,kind:'CONFIRMED'});
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.coverage({mint,at:now,kind:'CONFIRMED'});queueDipDiscoverySave();
+ }
  if(!Number.isFinite(feedFirstConfirmedAt))feedFirstConfirmedAt=now;
  if(t){
   resumeMonitoring(mint,now);
@@ -1838,6 +1844,9 @@ function sync(){
    }
    marketObservations.coverage({mint,at:now,kind:'TIMEOUT',
     reason:'subscription_timeout'});
+   if(dipDiscovery.rules.enabled){
+    dipDiscovery.coverage({mint,at:now,kind:'TIMEOUT'});queueDipDiscoverySave();
+   }
    record({type:'subscription_timeout',mint,at:now,
     requestedAt:started,waitMs:now-started,
     pinned:!!t&&isPinned(t),error:'No provider acknowledgement'});
@@ -1879,6 +1888,10 @@ function sync(){
   const t=items.get(mint);
   if(t&&!t.tracking)marketObservations.coverage({mint,at:now,kind:'CLOSED',
    reason:'subscription_rotation'});
+  if(dipDiscovery.rules.enabled){
+   dipDiscovery.coverage({mint,at:now,kind:'CLOSED',reason:'subscription_rotation'});
+   queueDipDiscoverySave();
+  }
   record({type:'subscription_closed',mint,at:now,
    reason:t?.entryDismissed?'manually_dismissed':
     isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
@@ -1889,6 +1902,9 @@ function sync(){
  for(const mint of add){
   active.add(mint);requestedAt.set(mint,now);
   marketObservations.coverage({mint,at:now,kind:'REQUESTED'});
+  if(dipDiscovery.rules.enabled){
+   dipDiscovery.coverage({mint,at:now,kind:'REQUESTED'});queueDipDiscoverySave();
+  }
   const t=items.get(mint);if(t)t.subscriptionAttempts++;
   record({type:'subscription_requested',mint,at:now,
    attempt:t?.subscriptionAttempts??null,stage:t?.stage??null,
@@ -1977,12 +1993,25 @@ function handleMessage(raw){
      quoteContextResolved:e.quoteContextResolved!==false});
     appendTrade(t.trades,trade,now);
     recordLedger(t.totals,trade);
+    const healthyTrade=feedHealth(now).status==='HEALTHY';
     recordMarketEvents(marketObservations.trade({
      mint:t.mint,at:now,side:trade.side,sol:trade.sol,
      capSol:trade.capSol,solUsd,solUsdAt:solUsdTime,
      wallet:trade.wallet,confirmed:confirmed.has(t.mint)&&t.tracking,
-     feedHealthy:feedHealth(now).status==='HEALTHY'
+     feedHealthy:healthyTrade
     }));
+    if(dipDiscovery.rules.enabled){
+     const highCap=dipDiscovery.trade({
+      mint:t.mint,at:now,capSol:trade.capSol,solUsd,
+      solUsdAt:solUsdTime,confirmed:confirmed.has(t.mint)&&t.tracking,
+      feedHealthy:healthyTrade,sequence:(t.paperSeq??0)+1,
+      side:trade.side,sol:trade.sol,name:t.name,symbol:t.symbol,
+      creator:t.creator
+     });
+     for(const event of highCap.events)record(event);
+     if(highCap.accepted)queueDipDiscoverySave();
+     if(highCap.events.length){saveDipDiscovery();emit();}
+    }
     if(trade.capSol!==null){
      t.capSol=trade.capSol;t.capObserved=now;
      t.peakCapSol=t.peakCapSol===null?trade.capSol:Math.max(t.peakCapSol,trade.capSol);
@@ -2514,6 +2543,37 @@ createServer(async(req,res)=>{
   if(format!==null&&format!=='json')
    return reply(res,400,{error:'format must be json or csv'});
   return reply(res,200,buildSentimentStrategyReport(maps));
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-discovery'){
+  const result={...dipDiscovery.summary({now:Date.now(),limit:100}),
+   storageWarning:dipDiscoveryWarning};
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['mint','name','symbol','band','last_fdv_usd',
+    'peak_fdv_usd','last_covered_at','coverage_status','gaps',
+    'eligible','first_above_15k_at','15k_crossed_at','30k_crossed_at',
+    '60k_crossed_at','100k_crossed_at','segment_drawdown_pct',
+    'segment_recovery_pct','accepted_trades','rejected_trades'];
+   const cell=x=>{
+    const raw=x==null?'':String(x),escaped=/^\s*[=+@\-]/.test(raw)?
+     "'"+raw:raw;
+    return '"'+escaped.replaceAll('"','""')+'"';
+   };
+   const rows=result.tokens.map(t=>[
+    t.mint,t.name,t.symbol,t.latestBand,t.lastObservedFdvUsd,
+    t.peakObservedFdvUsd,t.lastCoveredAt,t.coverageStatus,t.coverageGaps,
+    t.eligible,t.firstAbove15kAt,
+    t.crossings[15000]?.at,t.crossings[30000]?.at,
+    t.crossings[60000]?.at,t.crossings[100000]?.at,
+    t.segmentDrawdownPct,t.segmentRecoveryPct,
+    t.acceptedTrades,t.rejectedTrades].map(cell).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="dip-discovery-dr1.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(cell).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,result);
  }
  if(req.method==='GET'&&u.pathname==='/api/market-observations'){
   const rawLimit=u.searchParams.get('limit');
