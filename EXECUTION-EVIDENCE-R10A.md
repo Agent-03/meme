@@ -28,6 +28,8 @@ The corroboration path is limited to a *single causally received trade* with: `s
 
 Bonding-curve virtual SOL/token balances are **not** substituted for verified canonical PumpSwap pool reserves; missing decimal normalization, non-SOL pair, mismatched pool identity, and unavailable USD conversion continue to block models.
 
+PumpSwap may price against **effective quote reserves** (quote vault plus virtual quote reserves), rather than the raw quote vault. R.10A now records `virtualQuoteReserves` and `poolEffectiveQuoteReservesUi` in new journal receipts. If virtual reserves are nonzero but normalized effective quote reserves are missing, the model is blocked with `EFFECTIVE_POOL_RESERVES_MISSING_WITH_VIRTUAL`; otherwise it uses the *reported effective reserve amount* for MODEL_ONLY impact calculations. Still no independently verified real swap price.
+
 ## Better diagnostics without promoted trades
 
 `reserveAssessment()` now emits `checks`, **all** `failedChecks`, `contextFailureDetail`, `contextProvenance`, `corroborationFailures` and caveats, in addition to the legacy primary `reason` code.
