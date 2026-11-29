@@ -76,7 +76,7 @@ const collector=new HeliusCollector({
  }
 });
 const recovery=new NativeIdentityRecovery({market:native,collector,journal});
-native.recovery=recovery;
+native.recovery=recovery;collector.nativeRecovery=recovery;
 for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
 let marketTimer=null,liveTimer=null;
@@ -243,7 +243,7 @@ server.listen(port,'127.0.0.1',()=>{
  liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
-   void tokenRegistry.fetchMetadata();void recovery.tick();
+   void tokenRegistry.fetchMetadata();
   },500);
   marketTimer.unref?.();
  }
