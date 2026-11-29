@@ -17,6 +17,8 @@ test('new npm start imports no strategy server and ZIP exporter points at MI1',(
 test('Helius audit ZIP captures status and all retained NDJSON, no arbitrary secrets',()=>{
  assert.match(script,/api\/mi\/status/);
  assert.match(script,/Filter '\*\.ndjson'/);
+ assert.match(script,/\$files=@\(Get-ChildItem[\s\S]*?Sort-Object Name\)/,
+  'Journal enumerations must remain arrays for PowerShell StrictMode with one file');
  assert.match(script,/Copy-Item -LiteralPath \$Path/);
  assert.match(script,/Get-FileHash -LiteralPath/);
  assert.match(script,/Compress-Archive -Path/);
