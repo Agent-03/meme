@@ -237,7 +237,7 @@ export class TokenIntelligence{
   this.activeSettings={...ACTIVE_DEFAULTS,...activeSettings};this.buyerEnabled=buyerEnabled;
   this.lastBuyerQuery=0;this.buyerBusy=false;
   this.maxTokens=maxTokens;this.dexEveryMs=dexEveryMs;
-  this.tokens=new Map();this.pending=new Set();this.enriching=false;
+  this.tokens=new Map();this.pending=new Set();this.marketInFlight=new Set();this.marketRequestsInFlight=0;
   this.lastDex=0;this.lastPersist=0;this.persistTimer=null;
   this.counters={decodedTransactions:0,uniqueTokens:0,updates:0,
    dexRequests:0,dexFailures:0,dexMissing:0,launchAnnouncements:0,metadataRequests:0,
@@ -407,23 +407,24 @@ export class TokenIntelligence{
   return decoded;
  }
  async fetchMarket(){
-  if(!this.dexEnabled||this.enriching)return;
+  if(!this.dexEnabled||this.marketRequestsInFlight>=3)return;
   if(this.now()-this.lastDex<this.dexEveryMs)return;
-  // Reserve discovery capacity while revisiting active and emerging tokens.
-  const now=this.now(),all=[...this.tokens.values()];
+  // Revisit candidates promptly without letting an influx of new launches
+  // monopolize the 30-address batches. Avoid duplicate in-flight mints.
+  const now=this.now(),all=[...this.tokens.values()].filter(t=>!this.marketInFlight.has(t.mint));
   const byQuery=(a,b)=>(a.lastDexQueryAt||0)-(b.lastDexQueryAt||0);
-  const hot=all.filter(t=>(t.watching||activeAssessment(t,now,this.activeSettings,{requireBuyers:false}).eligible||
-   (finite(t.market?.volume5mUsd)&&t.market.volume5mUsd>=this.activeSettings.minVolume5mUsd&&
-    now-(t.market?.at||0)<120000))&&now-(t.lastDexQueryAt||0)>=4000).sort(byQuery);
-  const cold=all.filter(t=>!hot.includes(t)&&(
-   this.pending.has(t.mint)||now-(t.lastDexQueryAt||0)>=(now-(t.seenAt||0)<600000?12000:90000)
+  const isHot=t=>t.watching||(finite(t.market?.volume5mUsd)&&
+   t.market.volume5mUsd>=this.activeSettings.minVolume5mUsd&&now-t.market.at<120000);
+  const hot=all.filter(t=>isHot(t)&&now-(t.lastDexQueryAt||0)>=2000).sort(byQuery);
+  const cold=all.filter(t=>!isHot(t)&&(
+   this.pending.has(t.mint)||now-(t.lastDexQueryAt||0)>=(now-(t.seenAt||0)<600000?4000:45000)
   )).sort((a,b)=>Number(this.pending.has(b.mint))-Number(this.pending.has(a.mint))||byQuery(a,b));
   const mints=[...new Set([...hot.slice(0,20),...cold.slice(0,10),...hot,...cold].map(t=>t.mint))].slice(0,30);
   if(!mints.length)return;
-  this.enriching=true;this.lastDex=this.now();
+  this.marketRequestsInFlight++;this.lastDex=now;
   for(const mint of mints){
-   this.pending.delete(mint);
-   const t=this.tokens.get(mint);if(t)t.lastDexQueryAt=this.now();
+   this.marketInFlight.add(mint);this.pending.delete(mint);
+   const t=this.tokens.get(mint);if(t)t.lastDexQueryAt=now;
   }
   this.counters.dexRequests++;
   try{
@@ -438,8 +439,19 @@ export class TokenIntelligence{
    for(const mint of mints){
     const entry=this.tokens.get(mint);if(!entry)continue;
     const market=parseDexPair(all,mint,this.now());
-    if(!market){this.counters.dexMissing++;entry.market=null;entry.movement=null;entry.buyerSnapshot=null;continue}
-    entry.movement=movementEvidence(entry.market,market,entry.movement,this.activeSettings);
+    if(!market){this.counters.dexMissing++;entry.market=null;entry.movement=null;entry.movementAnchor=null;entry.buyerSnapshot=null;continue}
+    // Preserve cumulative small price moves across faster polling. A new
+    // pair or observation gap resets the reference, never invents movement.
+    const prior=entry.market;
+    if(!prior||prior.pair!==market.pair||market.at-prior.at>this.activeSettings.maxMarketAgeMs){
+     entry.movement=null;entry.movementAnchor=market;
+    }else{
+     const anchor=entry.movementAnchor;
+     const reference=anchor?.pair===market.pair&&market.at-anchor.at<=this.activeSettings.maxMarketAgeMs?anchor:prior;
+     const evidence=movementEvidence(reference,market,null,this.activeSettings);
+     if(evidence){entry.movement=evidence;entry.movementAnchor=market}
+     else entry.movementAnchor=reference;
+    }
     if(entry.market?.pair!==market.pair)entry.buyerSnapshot=null;
     entry.market=market;entry.marketUpdatedAt=this.now();
     if(!entry.name&&market.name)entry.name=market.name;
@@ -452,20 +464,23 @@ export class TokenIntelligence{
     this.journal.append({type:'mi2_market_snapshot',at:this.now(),
      source:'DEXSCREENER',mint,market});
    }
-   this.persist();
+   this.persistSoon();
   }catch(e){
-   this.counters.dexFailures++;
+   this.counters.dexFailures++;this.counters.lastDexError=String(e.message||'DEX_ERROR').slice(0,100);
    for(const mint of mints)this.pending.add(mint);
-   if(String(e.message||'').includes('429'))this.lastDex=this.now()+120000;
-  }finally{this.enriching=false}
+   if(String(e.message||'').includes('429'))this.lastDex=Math.max(this.lastDex,this.now()+60000);
+  }finally{this.marketRequestsInFlight--;for(const mint of mints)this.marketInFlight.delete(mint)}
  }
  async fetchBuyerActivity(){
   if(!this.buyerEnabled||this.buyerBusy||this.now()-this.lastBuyerQuery<8000)return;
   const now=this.now();
   const candidates=[...this.tokens.values()].filter(t=>
-   activeAssessment(t,now,this.activeSettings,{requireBuyers:false}).eligible&&
+   t.market&&now-t.market.at<=this.activeSettings.maxMarketAgeMs&&
+   t.market.marketCapUsd>=this.activeSettings.minMarketCapUsd&&
+   t.market.volume5mUsd>=this.activeSettings.minVolume5mUsd&&
+   t.market.buys5m>=this.activeSettings.minBuys5m&&
    now-(t.lastBuyerQueryAt||0)>=20000)
-   .sort((a,b)=>(a.lastBuyerQueryAt||0)-(b.lastBuyerQueryAt||0)).slice(0,10);
+   .sort((a,b)=>(a.lastBuyerQueryAt||0)-(b.lastBuyerQueryAt||0)).slice(0,30);
   if(!candidates.length)return;
   this.buyerBusy=true;this.lastBuyerQuery=now;
   const requested=candidates.map(t=>({mint:t.mint,pair:t.market.pair}));
@@ -489,6 +504,7 @@ export class TokenIntelligence{
    this.persistSoon();
   }catch(e){
    this.counters.buyerFailures=(this.counters.buyerFailures||0)+1;
+   this.counters.lastBuyerError=String(e.message||'BUYER_ERROR').slice(0,100);
    if(String(e.message).includes('429'))this.lastBuyerQuery=this.now()+60000;
   }finally{this.buyerBusy=false}
  }
@@ -626,6 +642,10 @@ export class TokenIntelligence{
   return {at:now,source:'PROVIDER_LAUNCHES_WITH_SEPARATE_HELIUS_VERIFICATION',
    total:this.tokens.size,shown:output.length,activeTotal:[...assessments.values()].filter(x=>x.eligible).length,
    activeOnly,activeSettings:this.activeSettings,
+   pipeline:{marketInFlight:this.marketInFlight.size,marketBatchesInFlight:this.marketRequestsInFlight,
+    pendingDiscovery:this.pending.size,withMarket:[...this.tokens.values()].filter(t=>!!t.market).length,
+    withBuyerEvidence:[...this.tokens.values()].filter(t=>!!t.buyerSnapshot).length,
+    withRecentMovement:[...this.tokens.values()].filter(t=>t.movement&&now-t.movement.at<=this.activeSettings.maxMovementAgeMs).length},
    filteredCounts:[...assessments.values()].reduce((counts,x)=>{
     for(const reason of x.reasons)counts[reason]=(counts[reason]||0)+1;return counts;
    },{}),
