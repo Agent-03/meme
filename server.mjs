@@ -133,7 +133,7 @@ function saveDipDiscovery(){
   writeFileSync(temp,JSON.stringify(dipDiscovery.serialize({
    savedAt:Date.now(),
    journalCursor:journal?{runId:journal.runId,seq:journal.sequence}:null
-  })));
+  }),feedStatus:marketObservations.feedStatus}));
   renameSync(temp,dipDiscoveryPath);
  }catch(error){
   dipDiscoveryWarning='DR1 high-cap save failed: '+
@@ -155,7 +155,7 @@ async function recoverDipDiscoveryTail(){
   !Number.isFinite(dipDiscoveryCheckpoint.savedAt)){
   dipDiscovery.recoveryIncomplete=true;return;
  }
- let feedStatus=marketObservations.feedStatus,recovered=0;
+ let feedStatus=dipDiscoveryCheckpoint.feedStatus||'UNKNOWN',recovered=0;
  try{
   for await(const event of streamMarketObservationJournal({
    directory:journal?.directory||'.data/journal',
@@ -1269,8 +1269,14 @@ function create(event){
  lastLaunchMessageAt=t.launched;launchesSinceLastTrade++;
  record(launchRecord(event,t.launched,solUsd));
  recordMarketEvents(marketObservations.launch({mint:t.mint,at:t.launched}));
+ if(dipDiscovery.rules.enabled){
+  dipDiscovery.launch({mint:t.mint,at:t.launched,name:t.name,
+   symbol:t.symbol,creator:t.creator});
+  queueDipDiscoverySave();
+ }
  // Keep every pinned entry in memory even when the launch feed rotates.
  let loose=[...items.values()].filter(candidate=>!isPinned(candidate)&&
+  !dipDiscovery.candidate(candidate.mint,Date.now())&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.firstAlertStatus)&&
   !['PENDING_ENTRY','OPEN'].includes(candidate.selectiveFirstAlertStatus)&&
   !['WATCHING','PENDING_ENTRY','OPEN'].includes(candidate.selectiveV21Status)&&
