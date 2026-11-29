@@ -1823,7 +1823,8 @@ function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 }
 function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
- if(!firstAlertStudy.rules.enabled||!legacyNewEntriesEnabled)return false;
+ // Existing study positions may still resolve; only new cohorts are paused.
+ if(!firstAlertStudy.rules.enabled)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?
   cap*solUsd:null;
@@ -1834,7 +1835,8 @@ function updateFirstAlertStudy(t,now=Date.now(),isNewTrade=false,
   executionEvidence:isNewTrade?executionEvidence:null
  };
  const changedResult=firstAlertStudy.step({
-  x,newAlert,firstSignal:newAlert?t.firstSignal:null,
+  x,newAlert:legacyNewEntriesEnabled&&newAlert,
+  firstSignal:legacyNewEntriesEnabled&&newAlert?t.firstSignal:null,
   name:t.name,creator:t.creator,baseRules:firstAlertRules,
   maxModeledPoolImpactPct:firstAlertAccountRules.maxModeledPoolImpactPct
  });
