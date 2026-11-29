@@ -97,7 +97,7 @@ export class NativeIdentityRecovery{
   // Share one RPC scheduler/budget with verification and oracle requests.
   if(!this.collector.connected||!this.collector.canNativeRpc())return;
   this.busy=true;this.last=this.now();
-  const jobs=[...this.pending.values()].sort((a,b)=>b.count-a.count||b.last-a.last).slice(0,12);
+  const jobs=[...this.pending.values()].sort((a,b)=>Number(b.kind==='quote')-Number(a.kind==='quote')||b.count-a.count||b.last-a.last).slice(0,12);
   try{
    const addresses=[],plans=[];
    for(const job of jobs){
