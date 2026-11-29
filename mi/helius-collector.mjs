@@ -333,7 +333,9 @@ export class HeliusCollector{
   if(this.minuteCounts.size>120)
    this.minuteCounts.delete(this.minuteCounts.keys().next().value);
   this.lastSlot[program]=slot;this.lastEventAt=received;
-  this.record({
+  // Keep compact mention/failure counters; the native runtime journals only
+  // successful invoked program observations. This reduces disk load, not network bytes.
+  if(!this.onProgramLogs||invoked&&successful)this.record({
    type:'program_log',source:'HELIUS_STANDARD_WSS',at:received,
    program,programId:PROGRAMS[program],slot,signature,
    observedSuccess:successful,err:value.err??null,
@@ -345,6 +347,10 @@ export class HeliusCollector{
    coverageComplete:!this.onProgramLogs&&this.connectionState==='ACTIVE'
   });
   if(invoked&&successful){
+   // Both program subscriptions can deliver the same transaction. The native
+   // callback decodes all program frames, so only dispatch once per signature.
+   if(this.onProgramLogs){this.nativeLogSeen??=new Set();if(this.nativeLogSeen.has(signature))return;
+    this.nativeLogSeen.add(signature);if(this.nativeLogSeen.size>50000)this.nativeLogSeen.delete(this.nativeLogSeen.values().next().value)}
    let decoded=false;
    if(this.onProgramLogs){
     try{decoded=this.onProgramLogs(logs,{signature,slot,at:received,program})===true}
@@ -352,6 +358,30 @@ export class HeliusCollector{
    }
    if(!decoded)this.scheduleEnrichment(signature,program,received,{createHint});
   }
+ }
+ canNativeRpc(){
+  if(this.stopped||!this.apiKey||this.rpcDraining||this.config.rpcPerMinute===0||this.config.rpcDailyCap===0)return false;
+  const day=new Date(this.now()).toISOString().slice(0,10);
+  if(day!==this.currentDay){this.currentDay=day;this.rpcToday=0}
+  return this.rpcToday<this.config.rpcDailyCap&&(!this.budget||this.budget.canRpc())&&
+   this.now()-this.lastRpcAt>=60000/Math.max(1,this.config.rpcPerMinute);
+ }
+ async nativeAccounts(addresses){
+  if(!Array.isArray(addresses)||!addresses.length||addresses.length>100||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.rpcDraining=true;this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  try{
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),
+    {method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
+     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getMultipleAccounts',params:[addresses,{encoding:'base64',commitment:'confirmed'}]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;throw Error('RPC_RATE_LIMIT')}
+   if(!r.ok)throw Error('RPC_HTTP');
+   const wire=await r.text();if(Buffer.byteLength(wire)>4000000)throw Error('RPC_SIZE');
+   const result=JSON.parse(wire).result;
+   if(!Array.isArray(result?.value)||result.value.length!==addresses.length||!Number.isSafeInteger(result.context?.slot))throw Error('RPC_SCHEMA');
+   return result;
+  }catch{this.counters.nativeAccountErrors=(this.counters.nativeAccountErrors||0)+1;return null}
+  finally{this.rpcDraining=false}
  }
  async bootstrapOracle(){
   if(!this.oracleAccounts.length||this.oracleBootstrapBusy||this.stopped||!this.apiKey)return;
