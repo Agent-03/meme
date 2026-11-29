@@ -184,6 +184,7 @@ function matches(t,query){
  return (!q||[t.name,t.symbol,t.mint].some(v=>
    String(v||'').toLowerCase().includes(q)))&&
   (source==='all'||source==='market'&&!!t.market?.source||
+   source==='watching'&&!!t.watching||
    (t.programs||[]).includes(source));
 }
 function render(){
