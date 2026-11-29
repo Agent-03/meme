@@ -1,5 +1,80 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## CURRENT — DR.4 Advanced Entry Confirmation Research
+
+**DR.4 is IMPLEMENTED as an independent read-only confirmation LAB.**
+It does NOT create paper entries, real swaps, wallet orders, trading
+recommendations, performance results, validated edge claims or
+risk approvals. The First Alert and Selective 2.0 / 2.1 account paths
+are unchanged.
+
+The three predefined hypothesis cohorts are:
+
+1. FLOW_RECLAIM: a DR.3 confirmed price + buy-flow reclaim is
+   first observed. This initial receipt is *NOT* a paper fill.
+2. RETEST_BOUNCE: a distinct later covered trade touches within
+   a -6%/+3% band around the prior reclaim; further distinct
+   buy observations from at least two addresses and at least a
+   +1% recovery above the first touched price confirm the observed
+   retest. No inferred price path and no same-trade confirmation.
+3. CONTINUATION_BREAK: later confirmed covered trades show a price
+   at least +5% above the original reclaim but no more than +12%,
+   with at least two separately observed buyer-address strings
+   following the reclaim. Beyond the chase cap is NOT silently
+   regarded as a valid earlier entry.
+
+Research screens: initial observed FDV >= $15K and <= $250K;
+DR.3 pullback depth 10-30%; an already observed, causally current
+DR.3 reclaim. Structural screens and all risk outcomes are
+stored separately, so an apparently attractive structure is
+never falsely certified safe.
+
+DR.2 risk as-of each observation is FROZEN: active mint/freeze
+or restrictive token controls are recorded as critical flags;
+missing ownership data, off-feed creator activity, and absent
+actual executable sell routing remain UNKNOWN. No risk state
+ever switches entryApproved or executableSellVerified to true.
+No retrospective risk upgrade, no historical backfill.
+
+After a new low, collapse, DR.3 episode closure, source
+coverage gap, long receive gap, or collector restart, the
+models are invalidated, closed or interrupted with a
+journaled reason. Observation records do not become fills
+or P&L when a later rally occurs. Event counts are NOT win rates.
+
+Files: dip-entry-research.mjs with atomic checkpoint
+.data/dip-entry-research.json. Journal receipt events:
+dip_entry_research_proposed, dip_entry_model_observed,
+dip_entry_retest_touched and dip_entry_group_closed.
+Bounded memory/event retention and independent reset safeguards.
+
+New compact DR.4 panel in DIP RECLAIM with per-cohort counts,
+rug warnings, active research groups, source timing and CSV export.
+
+Read-only API endpoints:
+    GET /api/dip-entry-research
+    GET /api/dip-entry-research?mint=<MINT_ADDRESS>
+    GET /api/dip-entry-research?format=csv
+
+Configuration (.env):
+    DIP_ENTRY_RESEARCH_ENABLED=1
+    DIP_ENTRY_RESEARCH_MIN_DEPTH_PCT=10
+    DIP_ENTRY_RESEARCH_MAX_DEPTH_PCT=30
+    DIP_ENTRY_RESEARCH_WINDOW_MS=90000
+    DIP_ENTRY_RESEARCH_BREAKOUT_PCT=5
+    DIP_ENTRY_RESEARCH_MAX_CHASE_PCT=12
+
+PowerShell verification:
+    npm.cmd test
+    npm.cmd start
+    $s = Invoke-RestMethod http://127.0.0.1:8787/api/dip-entry-research
+    $s.counts
+    $s.groups | Select-Object -First 5 mint,status,structuralScreen,riskAtReclaim
+
+Next: DR.5 paper execution and exits, requiring a separate
+verification of real route quotes and costs. Until then,
+every DR.4 structural model is OBSERVE_ONLY, no orders.
+
 ## CURRENT — DR.3 Advanced Pullback Pattern Recognition
 
 **DR.3 is an observational, forward-only research engine.**
