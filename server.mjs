@@ -2287,6 +2287,17 @@ function handleMessage(raw){
      if(result.accepted)queueDipStructureSave();
      journalDipStructureEvents(result.events);
      if(dipEntryResearch.rules.enabled){
+      // DR.3's bounded record cache can evict ANOTHER mint on this
+      // receipt. Revoke that mint's pending DR.4 confirmation rather
+      // than leaving an orphaned model with unknown price coverage.
+      for(const receipt of result.events)if(
+       receipt.mint!==t.mint&&
+       (receipt.type==='dip_price_segment_interrupted'||
+        receipt.type==='dip_episode_closed')){
+       journalDipEntryResearchEvents(
+        dipEntryResearch.invalidateMint(receipt.mint,now,
+         'DR3_OTHER_MINT_RESEARCH_EVICTED'));
+      }
       if(result.accepted){
        const confirmation=dipEntryResearch.observe({
         mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
