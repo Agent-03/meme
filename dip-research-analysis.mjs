@@ -115,7 +115,8 @@ export function analyzeDipStrategyResearch(paper,{minExplorationSamples=30,
    open:paper?.metrics?.open??null,
    unresolved:paper?.metrics?.unresolved??null,
    blocked:paper?.metrics?.blocked??null,
-   unverifiedFillCount:paper?.metrics?.retainedPositions===undefined?null:0
+   unverifiedExitObservations:paper?.metrics?.unverifiedExitObservations??null,
+   actualVerifiedFills:0
   },
   minExplorationSamples,
   models:modelStats.map(x=>({
