@@ -12,6 +12,7 @@
 <link rel="stylesheet" href="/rug-risk.css">
 <link rel="stylesheet" href="/dip-structure.css">
 <link rel="stylesheet" href="/dip-entry-research.css">
+<link rel="stylesheet" href="/dip-strategy-lab.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
 <script src="/sentiment-study.js" defer></script>
@@ -19,6 +20,7 @@
 <script src="/rug-risk.js" defer></script>
 <script src="/dip-structure.js" defer></script>
 <script src="/dip-entry-research.js" defer></script>
+<script src="/dip-strategy-lab.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -290,6 +292,53 @@
        These are structural hypotheses, not trade signals. Missing on-chain
        ownership and executable sell-route evidence remains unresolved.
        No real orders, paper entries, or profit claims.
+      </p>
+     </div>
+    </details>
+    <details class="dip-strategy-lab" id="dipStrategyLabPanel" open>
+     <summary class="dip-strategy-title">
+      <span><small>DR.5–DR.8 · COMPLETE SHADOW RESEARCH</small>
+       <strong>INDEPENDENT PAPER / RESEARCH / VALIDATION</strong></span>
+      <span class="dip-strategy-alert">MODEL ONLY · NO REAL ORDERS</span>
+     </summary>
+     <div class="dip-strategy-body">
+      <div class="dip-strategy-kpis">
+       <div><small>MODELED ENTRIES</small><strong id="dipPaperEntries">—</strong></div>
+       <div><small>FULLY MODELED CLOSES</small><strong id="dipPaperClosed">—</strong></div>
+       <div><small>BLOCKED / NO QUOTE</small><strong id="dipPaperBlocked">—</strong></div>
+       <div><small>EXIT UNRESOLVED</small><strong id="dipPaperUnresolved">—</strong></div>
+      </div>
+      <div class="dip-strategy-section-head">
+       <strong>DR.6 · THREE INDEPENDENT $1,000 SHADOW ACCOUNTS</strong>
+       <a href="/api/dip-paper?format=csv" download="dip-paper-dr5.csv">EXPORT PAPER LEDGER</a>
+      </div>
+      <div id="dipPaperAccountGrid" class="dip-paper-accounts">
+       <p class="dip-strategy-empty">Waiting for covered DR.4 structural observations.</p>
+      </div>
+      <div class="dip-strategy-section-head">
+       <strong>DR.5 · ENTRY / EXIT EVIDENCE</strong>
+      </div>
+      <div id="dipPaperPositions" class="dip-strategy-list">
+       <p class="dip-strategy-empty">No modeled positions yet. Unverified entries will be blocked.</p>
+      </div>
+      <div class="dip-strategy-section-head">
+       <strong>DR.7 · COMPARATIVE EXPECTANCY & STRESS</strong>
+       <a href="/api/dip-research-analysis?format=csv" download="dip-model-comparison-dr7.csv">EXPORT RESEARCH</a>
+      </div>
+      <div id="dipStrategyResearchRows" class="dip-strategy-list">
+       <p class="dip-strategy-empty">No fully modeled entry-and-exit pairs yet.</p>
+      </div>
+      <div class="dip-strategy-section-head">
+       <strong>DR.8 · PRE-REGISTERED FORWARD VALIDATION</strong>
+       <a href="/api/dip-forward-validation?format=csv" download="dip-forward-validation-dr8.csv">EXPORT VALIDATION</a>
+      </div>
+      <p id="dipForwardRegistration" class="dip-forward-registration">Validation registration not yet available.</p>
+      <div id="dipForwardGates" class="dip-forward-gates">
+       <p class="dip-strategy-empty">Forward-only validation starts after rule registration.</p>
+      </div>
+      <p id="dipStrategyCaveat" class="dip-strategy-caveat">
+       No real money trading. Pool impact and proceeds are hypothetical.
+       No unverified sale is marked closed. Models cannot be deployed based on this panel.
       </p>
      </div>
     </details>
