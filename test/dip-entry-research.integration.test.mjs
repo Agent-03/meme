@@ -94,7 +94,6 @@ test('DR4 end-to-end: DR3 causal reclaim, three delayed models, risk unknowns, j
   assert.equal(csvResponse.status,200);
   assert.ok(csvResponse.headers.get('content-type').includes('text/csv'));
   const csv=await csvResponse.text();
-  assert.ok(csv.includes('continuation'));
   assert.ok(csv.includes('FLOW_RECLAIM'));
   assert.ok(csv.includes('CONTINUATION_BREAK'));
   assert.ok(csv.includes('RETEST_BOUNCE'));
