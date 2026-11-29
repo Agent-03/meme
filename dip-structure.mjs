@@ -412,6 +412,10 @@ export class DipStructureEngine{
     .map(r=>({
      mint:r.mint,name:r.name,symbol:r.symbol,stage:r.stage,
      sourceSegment:r.sourceSegment,lastAt:r.lastAt,
+     evidenceFresh:finite(r.lastAt)&&now>=r.lastAt&&
+      now-r.lastAt<=this.rules.maxCoveredGapMs&&
+      r.sourceSegment!==null&&r.stage!=='INTERRUPTED',
+     lastObservationAgeMs:finite(r.lastAt)&&now>=r.lastAt?now-r.lastAt:null,
      lastFdvUsd:r.lastFdvUsd,coveredSampleCount:r.coveredSampleCount,
      impulseLowFdvUsd:r.impulseLowFdvUsd,
      impulseHighFdvUsd:r.impulseHighFdvUsd,
