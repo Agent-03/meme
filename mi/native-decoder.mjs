@@ -1,6 +1,6 @@
 // MI.3A: decode Anchor event bytes, scoped to the actual executing program.
 import {PROGRAMS} from './helius-collector.mjs';
-import {NATIVE_SCHEMAS,NATIVE_VARIANTS,IDL_BLOBS} from './native-schema.mjs';
+import {NATIVE_SCHEMAS,NATIVE_VARIANTS,IDL_BLOBS,KNOWN_EVENT_DISCRIMINATORS} from './native-schema.mjs';
 export {IDL_BLOBS};
 const B58='123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const CPI=Buffer.from('e445a52e51cb9a1d','hex');
@@ -42,14 +42,25 @@ export function decodeNativeEvent(program,bytes){
   if(!schema.discriminator||!bytes.subarray(0,8).equals(Buffer.from(schema.discriminator)))continue;
   try{
    const state={i:8},fields=readFields(program,schema.fields,bytes,state);
-   if(state.i!==bytes.length)continue;
-   return {program,name,fields,schemaBlob:version.blob};
+   if(state.i===bytes.length)return {program,name,fields,schemaBlob:version.blob};
+   // Audit 2026-11-29: live AMM Buy/Sell have exactly one additional
+   // eight-byte suffix after the latest published layout. Preserve opaque
+   // bytes; do not infer a fee, reserve or supply from undocumented bytes.
+   if(program==='pumpswap'&&['BuyEvent','SellEvent'].includes(name)&&
+    version.blob===IDL_BLOBS[program]&&bytes.length-state.i===8&&
+    (name==='SellEvent'?bytes.length===449:[497,500,508,512,515].includes(bytes.length)))
+    return {program,name,fields,schemaBlob:version.blob,layout:'AUDIT_OBSERVED_OPAQUE_TAIL_8',
+     opaqueTailHex:bytes.subarray(state.i).toString('hex')};
   }catch{}
  }
  return null;
 }
+function knownNonMarket(program,bytes){
+ const name=KNOWN_EVENT_DISCRIMINATORS[program]?.[bytes.subarray(0,8).toString('hex')];
+ return !!name&&!NATIVE_SCHEMAS[program][name]&&name!=='PostCompleteBuyEvent';
+}
 export function decodeLogEvents(logs){
- const stack=[],events=[],unknown=[];let rejected=0,truncated=false,failedInvocation=false;
+ const stack=[],events=[],unknown=[];let rejected=0,ignored=0,truncated=false,failedInvocation=false;
  for(const line of Array.isArray(logs)?logs:[]){
   if(typeof line!=='string')continue;
   if(/log truncated/i.test(line)){truncated=true;continue}
@@ -74,9 +85,10 @@ export function decodeLogEvents(logs){
   if(!program||!m||m[1].length>22000)continue;
   const bytes=Buffer.from(m[1],'base64'),event=decodeNativeEvent(program,bytes);
   if(event)stack.at(-1).events.push({...event,payload:bytes.toString('hex')});
+  else if(knownNonMarket(program,bytes))ignored++;
   else {rejected++;if(unknown.length<16)unknown.push({program,payload:bytes.toString('hex')})}
  }
- return {events,rejected,unknown,failedInvocation,truncated:truncated||stack.length!==0};
+ return {events,rejected,ignored,unknown,failedInvocation,truncated:truncated||stack.length!==0};
 }
 export function decodeTransactionEvents(tx){
  if(tx?.meta?.err!==null)return {events:[],rejected:0,truncated:false};
@@ -91,7 +103,7 @@ export function decodeTransactionEvents(tx){
   const bytes=base58Decode(ix.data);
   if(!bytes||!bytes.subarray(0,8).equals(CPI))continue;
   const payload=bytes.subarray(8),event=decodeNativeEvent(program,payload);
-  if(event)inner.push({...event,payload:payload.toString('hex')});else {log.rejected++;if(log.unknown.length<16)log.unknown.push({program,payload:payload.toString('hex')})}
+  if(event)inner.push({...event,payload:payload.toString('hex')});else if(knownNonMarket(program,payload))log.ignored++;else {log.rejected++;if(log.unknown.length<16)log.unknown.push({program,payload:payload.toString('hex')})}
  }
  // Full CPI evidence takes precedence. Match log duplicates by occurrence,
  // not by a single payload set (identical trades can occur more than once).
