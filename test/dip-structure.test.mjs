@@ -222,6 +222,19 @@ test('bounded samples and event journal preserve counters without rewinding',()=
   'INTERRUPTED'
  ]);
 });
+test('quiet source is marked stale, never a live reclaim or safe active pattern',()=>{
+ const e=make();
+ play(e,base.slice(0,15),i=>({
+  side:i>=7&&i<=10?'sell':'buy'
+ }));
+ const recent=e.summary({now:T+14*240+2000}).tokens[0];
+ assert.equal(recent.evidenceFresh,true);
+ const stale=e.summary({now:T+14*240+45000}).tokens[0];
+ assert.equal(stale.evidenceFresh,false);
+ assert.ok(stale.lastObservationAgeMs>30000);
+ assert.equal(stale.stage,'RECLAIM_FLOW_OBSERVED');
+ assert.equal(e.summary({now:T+14*240+45000}).paperEntriesEnabled,false);
+});
 test('malformed receipts and configuration fail closed',()=>{
  assert.throws(()=>make({collapsePct:20}));
  assert.throws(()=>make({reclaimMinBuyers:0}));
