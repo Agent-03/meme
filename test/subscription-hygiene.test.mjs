@@ -65,3 +65,31 @@ test('cooldown stops repeated subscriptions; after cooldown policy checks eviden
  assert.equal(c.reason,'ACTIVITY_PRESENT');
  assert.equal(monitor.snapshot(now+10001).counts.noTrades,1);
 });
+
+test('severe covered source-price collapse releases optional monitoring without a rug verdict',()=>{
+ const base={...token,coverageGaps:0,capObserved:now,
+  peakCapSol:100,capSol:29,startedTrackingAt:now-45000,
+  trades:Array.from({length:7},(_,i)=>({
+   at:now-2000+i*200,side:'sell',wallet:'outsider',sol:0.1
+  }))};
+ const report=subscriptionHygieneDecision(base,{now,feedHealthy:true});
+ assert.equal(report.eligible,false);
+ assert.equal(report.reason,'OBSERVED_SEVERE_COLLAPSE');
+ assert.ok(report.dropPct===undefined);
+ const interrupted=subscriptionHygieneDecision({...base,coverageGaps:1},
+  {now,feedHealthy:true});
+ assert.ok(interrupted.reason!=='OBSERVED_SEVERE_COLLAPSE');
+});
+test('creator-sell collapse uses exact observed creator address and ignores unrelated sells',()=>{
+ const creator='11111111111111111111111111111111';
+ const sample={...token,creator,coverageGaps:0,capObserved:now,
+  peakCapSol:100,capSol:50,
+  trades:Array.from({length:6},(_,i)=>({
+   at:now-1500+i*200,side:i<2?'sell':'buy',
+   wallet:i<2?creator:'outsider'+i,sol:i<2?0.7:0.3
+  }))};
+ assert.equal(subscriptionHygieneDecision(sample,{now,feedHealthy:true}).reason,
+  'OBSERVED_CREATOR_SELL_COLLAPSE');
+ assert.equal(subscriptionHygieneDecision({...sample,creator:'unknown'},
+  {now,feedHealthy:true}).eligible,true);
+});
