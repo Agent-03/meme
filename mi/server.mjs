@@ -11,7 +11,7 @@ import {TokenIntelligence} from './token-intelligence.mjs';
 import {NativeMarket} from './native-market.mjs';
 import {NativeIdentityRecovery} from './native-identity.mjs';
 import {decodeLogEvents} from './native-decoder.mjs';
-import {SOL_ORACLE,USDC_ORACLE} from './native-oracle.mjs';
+import {configureQuoteOracles,QUOTE_ORACLES} from './native-oracle.mjs';
 
 export function readLocalEnv(path='.env',prior=process.env){
  const result={...prior};
@@ -49,6 +49,7 @@ const tokenRegistry=new TokenIntelligence({
  journal,stateFile:resolve(root,env.MI_NATIVE_TOKEN_STATE||(env.MI_OFFLINE==='1'?env.MI_TOKEN_STATE:null)||'.data/mi3/tokens.json'),
  dexEnabled:false,buyerEnabled:false,metadataEnabled:env.MI_METADATA_ENABLED!=='0'
 });
+const oracleAccounts=configureQuoteOracles(env.MI_NATIVE_QUOTE_ORACLES||'[]');
 const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
 const native=new NativeMarket({registry:tokenRegistry,journal,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
@@ -57,7 +58,7 @@ const native=new NativeMarket({registry:tokenRegistry,journal,transport:fullStre
   minBuyers5m:int(env.MI_ACTIVE_MIN_BUYERS,1,100000,3)}});
 const collector=new HeliusCollector({
  apiKey:env.MI_OFFLINE==='1'?'':env.HELIUS_API_KEY||'',journal,budget:usage,
- programStreamEnabled:true,fullStream,oracleAccounts:{SOL:SOL_ORACLE,USDC:USDC_ORACLE},
+ programStreamEnabled:true,fullStream,oracleAccounts,
  onConnection:connected=>native.setConnected(connected),
  onOracle:(account,symbol)=>native.acceptOracle(account,symbol),
  onProgramLogs:(logs,ctx)=>{
@@ -76,6 +77,7 @@ const collector=new HeliusCollector({
 });
 const recovery=new NativeIdentityRecovery({market:native,collector,journal});
 native.recovery=recovery;
+for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
 let marketTimer=null,liveTimer=null;
 const liveClients=new Set();
