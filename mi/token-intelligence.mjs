@@ -175,6 +175,13 @@ export class TokenIntelligence{
    if(data?.version!==2||!Array.isArray(data.tokens))return;
    for(const token of data.tokens.slice(0,this.maxTokens)){
     if(!validMint(token?.mint))continue;
+    // Migration from MI.2: tokens obtained via verified RPC predate the
+    // explicit verifiedOnchain flag. Do not downgrade those saved identities.
+    if(typeof token.verifiedOnchain!=='boolean')
+     token.verifiedOnchain=(token.observedRpcTransactions||0)>0&&
+      ['VERIFIED_PUMP_CREATE_INSTRUCTION',
+       'SUCCESSFUL_TARGET_PROGRAM_AND_TOKEN_BALANCE_CHANGE']
+       .includes(token.identification);
     this.tokens.set(token.mint,token);
    }
    this.counters.uniqueTokens=this.tokens.size;
@@ -266,7 +273,10 @@ export class TokenIntelligence{
   this.counters.decodedTransactions++;
   for(const evidence of decoded){
    const existing=this.tokens.get(evidence.mint);
-   if(existing?.lastSignature===evidence.signature)continue;
+   // A launch announcement and its later Helius verification legitimately
+   // share a signature. Deduplicate only ALREADY verified RPC receipts.
+   if(existing?.lastSignature===evidence.signature&&
+    existing.verifiedOnchain)continue;
    const record=existing||{
     mint:evidence.mint,seenAt:evidence.at,firstSignature:evidence.signature,
     firstBlockTime:evidence.blockTime,
