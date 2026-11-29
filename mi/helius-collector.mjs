@@ -82,6 +82,7 @@ export class HeliusCollector{
   this.subscriptions=new Map();this.programCounts={pumpfun:0,pumpswap:0};
   this.lastSlot={pumpfun:null,pumpswap:null};
   this.counters=makeCounters();this.recent=[];
+  this.minuteCounts=new Map();
   this.seenProgram=new Map();this.seenSignatures=new Map();
   this.enrichmentSeen=new Set();this.rpcQueue=[];
   this.currentDay=new Date(this.now()).toISOString().slice(0,10);
@@ -240,6 +241,10 @@ export class HeliusCollector{
   const logs=Array.isArray(value.logs)?value.logs.filter(x=>typeof x==='string'):[];
   const hints=instructionHints(logs);
   this.counters.observations++;this.programCounts[program]++;
+  const minute=Math.floor(received/60000)*60000;
+  this.minuteCounts.set(minute,(this.minuteCounts.get(minute)||0)+1);
+  if(this.minuteCounts.size>120)
+   this.minuteCounts.delete(this.minuteCounts.keys().next().value);
   this.lastSlot[program]=slot;this.lastEventAt=received;
   this.record({
    type:'program_log',source:'HELIUS_STANDARD_WSS',at:received,
@@ -371,6 +376,10 @@ export class HeliusCollector{
     rpcDailyCap:this.config.rpcDailyCap,rpcCallsToday:this.rpcToday,
     rpcQueueDepth:this.rpcQueue.length},
    journal:this.journal.status(),recent:this.recent.slice(0,70),
+   activityMinutes:Array.from({length:15},(_,i)=>{
+    const minute=(Math.floor(this.now()/60000)-14+i)*60000;
+    return {minute,count:this.minuteCounts.get(minute)||0};
+   }),
    noTrading:true,transactionsDecoded:false,
    coverageCaveat:'Program logs omit parsed trade amounts, FDV and verified wallet roles. Data is live-only with documented gaps; no historical market completeness.'
   };
