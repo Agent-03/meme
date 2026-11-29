@@ -3,6 +3,8 @@
 // mint enter the visible registry. Provider aggregates never become on-chain
 // wallet identities, executable quotes, or claimed trade profit.
 import {createHash} from 'node:crypto';
+import {request as httpsRequest} from 'node:https';
+import {resolve4} from 'node:dns/promises';
 import {readFileSync,mkdirSync,writeFileSync,renameSync,createReadStream} from 'node:fs';
 import {readdir,stat} from 'node:fs/promises';
 import {createInterface} from 'node:readline';
@@ -149,9 +151,34 @@ function metadataAlternates(uri){
  }
  return [...new Set(urls)].slice(0,5);
 }
+// Production metadata fetch pins an independently resolved public IPv4 address
+// for each HTTPS hop. TLS still verifies the original hostname. No cookies,
+// credentials, automatic redirects, localhost or private-network requests.
+export function publicMetadataAddress(ip){
+ const p=String(ip).split('.').map(Number);if(p.length!==4||p.some(x=>!Number.isInteger(x)||x<0||x>255))return false;
+ const [a,b,c]=p;return !(a===0||a===10||a===127||a>=224||a===169&&b===254||a===172&&b>=16&&b<=31||a===192&&[0,168].includes(b)||a===100&&b>=64&&b<=127||a===198&&[18,19].includes(b)||a===198&&b===51&&c===100||a===203&&b===0&&c===113);
+}
+async function pinnedMetadataFetch(url,{signal}={}){
+ const u=new URL(url);
+ const addresses=await Promise.race([resolve4(u.hostname),new Promise((_,reject)=>{if(signal?.aborted)return reject(Error('METADATA_ABORTED'));signal?.addEventListener('abort',()=>reject(Error('METADATA_ABORTED')),{once:true})})]);
+ if(!addresses.length||addresses.some(x=>!publicMetadataAddress(x)))throw Error('METADATA_NONPUBLIC_DNS');
+ return new Promise((resolve,reject)=>{
+  const req=httpsRequest(u,{method:'GET',family:4,autoSelectFamily:false,
+   lookup:(_host,_opts,cb)=>cb(null,addresses[0],4),signal,
+   headers:{Accept:'application/json','Accept-Encoding':'identity'}},res=>{
+    const status=res.statusCode||0,headers={get:k=>res.headers[String(k).toLowerCase()]||null};
+    if(status<200||status>=300){res.destroy();resolve({status,ok:false,headers,text:async()=>''});return}
+    const parts=[];let size=0;
+    res.on('data',chunk=>{size+=chunk.length;if(size>90000){res.destroy(Error('METADATA_TOO_LARGE'));return}parts.push(chunk)});
+    res.on('error',reject);res.on('end',()=>resolve({status,ok:true,headers,text:async()=>Buffer.concat(parts).toString('utf8')}));
+   });
+  req.on('error',reject);req.end();
+ });
+}
 async function fetchMetadataResponse(fetchFn,url,signal){
  for(let hop=0;hop<=2;hop++){
-  const response=await fetchFn(url,{headers:{Accept:'application/json'},
+  const transport=fetchFn===globalThis.fetch?pinnedMetadataFetch:fetchFn;
+  const response=await transport(url,{headers:{Accept:'application/json'},
    signal:signal?AbortSignal.any([signal,AbortSignal.timeout(5000)]):AbortSignal.timeout(5000),redirect:'manual'});
   if(![301,302,303,307,308].includes(response.status))return response;
   const location=response.headers?.get?.('location');
