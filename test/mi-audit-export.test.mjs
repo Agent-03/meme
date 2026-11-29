@@ -26,4 +26,13 @@ test('Helius audit ZIP captures status and all retained NDJSON, no arbitrary sec
  assert.match(script,/consistentSnapshot=\$false/);
  assert.doesNotMatch(script,/Copy-Item.*\.env/);
  assert.doesNotMatch(script,/PUMPDEV_API_KEY|HELIUS_API_KEY=/);
+ // Regression: a previous broken replacement truncated the NDJSON regex
+ // and accidentally appended a duplicate copy of the exporter's tail.
+ assert.equal((script.match(/kind='MEME_MI1_HELIUS_MARKET_INTELLIGENCE_AUDIT'/g)||[]).length,1);
+ assert.equal((script.match(/MEME RADAR MI\.1 · HELIUS AUDIT/g)||[]).length,1);
+ assert.equal((script.match(/Compress-Archive -Path/g)||[]).length,1);
+ assert.equal((script.match(/\}finally\{/g)||[]).length,1);
+ assert.match(script,/Where-Object \{ \$_\.Name -match '\^\\d\{4\}-\\d\{2\}-\\d\{2\}\\\.ndjson\
+ \} \|/);
+ assert.match(script.trimEnd(),/\n\}$/);
 });
