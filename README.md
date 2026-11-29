@@ -3,14 +3,27 @@
 ## Focused console — live pipeline + DIP RECLAIM only
 
 This branch intentionally replaces the sprawling main dashboard with a
-**compact single-purpose research screen**. Its live feed is still real:
+**focused but fully featured single-purpose research terminal**. Its live feed
+is still real, and the V2 visual redesign restores trading-grade readability:
 
 - **Live pipeline:** newest launch tokens, confirmed/requested trade
   subscriptions, and observed DR.4 DIP RECLAIM entry hypotheses.
   Launches/subscriptions update from the same feed, SSE events, and
   bounded subscription scheduler used before.
-- Pipeline token search, click-to-inspect observed 5-second buy/sell
-  volume and coverage. Entries are *research hypotheses*, not orders.
+- Token images from the existing verified-on-screen HTTPS metadata where
+  present (otherwise legible monogram avatars), with lazy loading and no-referrer.
+  No image URL or missing artwork ever becomes a trade signal.
+- Pipeline token search, click-to-inspect with 5-second buy/sell volumes,
+  buyer-wallet addresses, 30-second observed FDV change, historical-sample
+  mini price charts, and source coverage diagnostics. Entries are *research
+  hypotheses*, not buy orders.
+- Token-centric cards use stable DOM reuse so price and artwork don't repeatedly
+  blink on fast SSE updates. Only newly arriving rows, changing metric numbers,
+  and live-feed status receive restrained animations. Reduced-motion supported.
+- A monitored-feed-sample 5-second flow strip, research watchlist sparklines,
+  model completion progress toward the configured R.9 sampling threshold,
+  and readable inspector cards. No invented candles, liquidity, holder counts,
+  or executable prices.
 - DIP high-cap watchlist; Flow Reclaim, Retest Bounce and Continuation Break
   model comparison; feed/FX/journal health and research CSV exports.
 - First Alert, Selective 2.0/2.1, Runner Hold, old strategy tables,
