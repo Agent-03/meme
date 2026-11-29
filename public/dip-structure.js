@@ -37,7 +37,8 @@
  let last='';
  function tokenRow(t){
   const row=node('article','dip-pattern-row');
-  row.dataset.stage=t.stage||'OBSERVING';
+  row.dataset.stage=t.evidenceFresh===false?'STALE_OBSERVATION':
+   (t.stage||'OBSERVING');
   const identity=node('div','dip-pattern-name');
   const addr=node('a',null,t.name||t.symbol||t.mint?.slice(0,12)||'UNKNOWN');
   addr.href='/api/dip-structure?mint='+encodeURIComponent(t.mint||'');
@@ -56,7 +57,8 @@
    node('small',null,ep?'DEPTH / '+percentage(ep.reboundPct)+' BOUNCE':
     'NO ACTIVE DIP'));
   const state=node('div','dip-pattern-status');
-  state.append(node('b',null,names[t.stage]||'UNKNOWN'),
+  state.append(node('b',null,t.evidenceFresh===false?
+   'STALE / SOURCE UNKNOWN':(names[t.stage]||'UNKNOWN')),
    node('small',null,'SEGMENT '+count(t.sourceSegment)+
     ' · '+time(t.lastAt)));
   row.append(identity,price,impulse,depth,state);
