@@ -2567,7 +2567,9 @@ createServer(async(req,res)=>{
      "'"+raw:raw;
     return '"'+escaped.replaceAll('"','""')+'"';
    };
-   const rows=result.tokens.map(t=>[
+   const allObserved=dipDiscovery.summary({now:Date.now(),
+    limit:dipDiscovery.rules.maxRecords}).tokens;
+   const rows=allObserved.map(t=>[
     t.mint,t.name,t.symbol,t.latestBand,t.lastObservedFdvUsd,
     t.peakObservedFdvUsd,t.lastCoveredAt,t.coverageStatus,t.coverageGaps,
     t.eligible,t.firstAbove15kAt,
