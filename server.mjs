@@ -25,6 +25,7 @@ import {MarketObservationLedger,applyHistoricalMarketEvent,
  streamMarketObservationJournal} from './market-observations.mjs';
 import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
+import {DipStructureEngine} from './dip-structure.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
@@ -47,7 +48,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -278,6 +279,57 @@ async function refreshRugRisk(){
  }finally{
   rugRiskScanning=false;queueRugRiskSave();emit();
  }
+}
+// DR.3 strictly observed pullback research. Consumes only successful DR.1
+// covered trade receipts and has no strategy or funded-paper-account hooks.
+const dipStructurePath='.data/dip-structure.json';
+const dipStructureRules={
+ enabled:process.env.DIP_STRUCTURE_ENABLED!=='0',
+ minImpulsePct:Number(process.env.DIP_STRUCTURE_MIN_IMPULSE_PCT??20),
+ stabilizationBouncePct:Number(process.env.DIP_STRUCTURE_STABILIZATION_BOUNCE_PCT??2),
+ reclaimBouncePct:Number(process.env.DIP_STRUCTURE_RECLAIM_BOUNCE_PCT??6),
+ collapsePct:Number(process.env.DIP_STRUCTURE_COLLAPSE_PCT??50)
+};
+let dipStructure=new DipStructureEngine(dipStructureRules);
+let dipStructureWarning=null,dipStructureSaveTimer=null;
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(dipStructurePath,'utf8'));
+ dipStructure=DipStructureEngine.restore(saved,dipStructureRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipStructureWarning='DR3 pullback checkpoint unavailable: '+
+   String(error?.message||error).slice(0,130);
+  // Never replace a corrupt file or invent unobserved price structure.
+  dipStructure.rules.enabled=false;
+ }
+}
+function saveDipStructure(){
+ if(demo||dipStructureWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipStructurePath+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipStructure.serialize({
+   savedAt:Date.now()
+  })));
+  renameSync(temporary,dipStructurePath);
+ }catch(error){
+  dipStructureWarning='DR3 pullback save failed: '+
+   String(error?.message||error).slice(0,130);
+  dipStructure.rules.enabled=false;
+ }
+}
+function queueDipStructureSave(){
+ if(demo||dipStructureWarning||dipStructureSaveTimer)return;
+ dipStructureSaveTimer=setTimeout(()=>{
+  dipStructureSaveTimer=null;saveDipStructure();
+ },600);
+ dipStructureSaveTimer.unref?.();
+}
+function journalDipStructureEvents(events){
+ if(!events.length)return;
+ for(const receipt of events)record(receipt);
+ // Flush state near any transition, even when active prices are sparse.
+ saveDipStructure();
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
@@ -1154,6 +1206,7 @@ async function shutdown(){
   saveFirstAlertStudy();
   saveDipDiscovery();
   saveRugRisk();
+  saveDipStructure();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2188,8 +2241,10 @@ await recoverDipDiscoveryTail();
 marketObservations.markRestart(Date.now());
 dipDiscovery.markRestart(Date.now());
 rugRisk.markRestart(Date.now());
+dipStructure.markRestart(Date.now());
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
 if(rugRisk.rules.enabled)saveRugRisk();
+if(dipStructure.rules.enabled)saveDipStructure();
 marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
@@ -2537,6 +2592,8 @@ function state(){
   rugRisk:{...rugRisk.summary({now,discovery:dipDiscovery,limit:20,
    rpcConfigured:rugRpc.configured,rpcInvalidUrl:rugRpc.invalidConfiguredUrl}),
    storageWarning:rugRiskWarning},
+  dipStructure:{...dipStructure.summary({now,limit:20}),
+   storageWarning:dipStructureWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2636,7 +2693,8 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/terminal-theme.css','terminal-theme.css'],
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
  ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
- ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css']]);
+ ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css'],
+ ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
