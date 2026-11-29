@@ -71,9 +71,9 @@ const json=(res,code,value)=>{
  res.end(buffer);
 };
 const staticFiles=new Map([
- ['/',['index.html','text/html; charset=utf-8']],
- ['/app.js',['app.js','text/javascript; charset=utf-8']],
- ['/style.css',['style.css','text/css; charset=utf-8']]
+ ['/',['token-index.html','text/html; charset=utf-8']],
+ ['/app.js',['token-app.js','text/javascript; charset=utf-8']],
+ ['/style.css',['token-style.css','text/css; charset=utf-8']]
 ]);
 async function archiveIndex(){
  try{
