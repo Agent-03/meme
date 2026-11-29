@@ -27,6 +27,9 @@ import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
 import {DipStructureEngine} from './dip-structure.mjs';
 import {DipEntryResearchEngine} from './dip-entry-research.mjs';
+import {DipPaperEngine} from './dip-paper.mjs';
+import {analyzeDipStrategyResearch} from './dip-research-analysis.mjs';
+import {DipForwardValidator} from './dip-forward-validation.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
@@ -49,7 +52,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|DIP_PAPER_|DIP_FORWARD_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -381,6 +384,124 @@ function journalDipEntryResearchEvents(events){
  if(!events?.length)return;
  for(const receipt of events)record(receipt);
  saveDipEntryResearch();
+}
+// DR.5–DR.8 independent, read-only outcomes research. DR.5 balances are
+// hypothetical and completely isolated from all existing paper strategies.
+const dipPaperFile='.data/dip-paper-models.json';
+const dipPaperRules={
+ enabled:process.env.DIP_PAPER_ENABLED!=='0',
+ startingCashUsd:Number(process.env.DIP_PAPER_STARTING_USD??1000),
+ stakeUsd:Number(process.env.DIP_PAPER_STAKE_USD??50),
+ maxOpenPerModel:Number(process.env.DIP_PAPER_MAX_OPEN_PER_MODEL??3),
+ stopLossPct:Number(process.env.DIP_PAPER_STOP_LOSS_PCT??12),
+ firstTargetPct:Number(process.env.DIP_PAPER_TARGET_PCT??25),
+ trailingPct:Number(process.env.DIP_PAPER_TRAILING_PCT??15),
+ maxHoldMs:Number(process.env.DIP_PAPER_MAX_HOLD_MS??180000)
+};
+let dipPaper=new DipPaperEngine(dipPaperRules);
+let dipPaperWarning=null,dipPaperTimer=null;
+if(!demo)try{
+ dipPaper=DipPaperEngine.restore(
+  JSON.parse(readFileSync(dipPaperFile,'utf8')),dipPaperRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipPaperWarning='DR5 paper ledger unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipPaper.rules.enabled=false;
+ }
+}
+const dipForwardFile='.data/dip-forward-validation.json';
+const dipForwardRules={
+ enabled:process.env.DIP_FORWARD_ENABLED!=='0',
+ minClosedPerModel:Number(process.env.DIP_FORWARD_MIN_CLOSED??50),
+ minDistinctDays:Number(process.env.DIP_FORWARD_MIN_DAYS??12)
+};
+let dipForward=new DipForwardValidator(dipForwardRules);
+let dipForwardWarning=null,dipForwardTimer=null;
+if(!demo)try{
+ dipForward=DipForwardValidator.restore(
+  JSON.parse(readFileSync(dipForwardFile,'utf8')),dipForwardRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipForwardWarning='DR8 forward registration unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipForward.rules.enabled=false;
+  dipForward.quarantinedReason='CHECKPOINT_UNAVAILABLE';
+ }
+}
+// Hash the rule choices recorded BEFORE forward data is accepted.
+// A restart with changed rules quarantines the cohort, never rewrites it.
+const dipForwardRegistration={
+ paperRules:dipPaper.rules,
+ entryRules:dipEntryResearch.rules,
+ structureRules:dipStructure.rules,
+ forwardRules:dipForward.rules,
+ sourceContract:'DR1_DR3_DR4_COVERED_RECEIPTS',
+ paperExecution:'HYPOTHETICAL_CONSTANT_PRODUCT_MODEL_ONLY',
+ applicationVersion:'DR8.1'
+};
+let dipResearchCacheVersion=null,dipResearchCache=null;
+let dipForwardCacheVersion=null,dipForwardCache=null;
+function dipResearchReport(){
+ const v=dipPaper.lastEventId;
+ if(v!==dipResearchCacheVersion||!dipResearchCache){
+  dipResearchCache=analyzeDipStrategyResearch(dipPaper.summary({limit:30}));
+  dipResearchCacheVersion=v;
+ }
+ return dipResearchCache;
+}
+function dipForwardReport(){
+ const v=dipForward.lastConsumedEventId+'|'+dipForward.quarantinedReason;
+ if(v!==dipForwardCacheVersion||!dipForwardCache){
+  dipForwardCache=dipForward.summary();
+  dipForwardCacheVersion=v;
+ }
+ return dipForwardCache;
+}
+function saveDipPaper(){
+ if(demo||dipPaperWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipPaperFile+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipPaper.serialize({savedAt:Date.now()})));
+  renameSync(temporary,dipPaperFile);
+ }catch(error){
+  dipPaperWarning='DR5 paper ledger could not be persisted: '+
+   String(error?.message||error).slice(0,130);
+  dipPaper.rules.enabled=false;
+ }
+}
+function saveDipForward(){
+ if(demo||dipForwardWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipForwardFile+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipForward.serialize({savedAt:Date.now()})));
+  renameSync(temporary,dipForwardFile);
+ }catch(error){
+  dipForwardWarning='DR8 forward registration save failed: '+
+   String(error?.message||error).slice(0,130);
+  dipForward.rules.enabled=false;
+  dipForward.quarantinedReason='CHECKPOINT_WRITE_FAILED';
+ }
+}
+function queueDipPaperSave(){
+ if(demo||dipPaperWarning||dipPaperTimer)return;
+ dipPaperTimer=setTimeout(()=>{dipPaperTimer=null;saveDipPaper()},600);
+ dipPaperTimer.unref?.();
+}
+function queueDipForwardSave(){
+ if(demo||dipForwardWarning||dipForwardTimer)return;
+ dipForwardTimer=setTimeout(()=>{dipForwardTimer=null;saveDipForward()},600);
+ dipForwardTimer.unref?.();
+}
+function journalDipPaperEvents(events){
+ if(!events?.length)return;
+ for(const e of events)record(e);
+ const used=dipForward.consume(events);
+ saveDipPaper();
+ if(used||dipForward.quarantinedReason)saveDipForward();
+ dipResearchCacheVersion=null;dipForwardCacheVersion=null;
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
@@ -1259,6 +1380,8 @@ async function shutdown(){
   saveRugRisk();
   saveDipStructure();
   saveDipEntryResearch();
+  saveDipPaper();
+  saveDipForward();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2725,6 +2848,10 @@ function state(){
    storageWarning:dipStructureWarning},
   dipEntryResearch:{...dipEntryResearch.summary({now,limit:20}),
    storageWarning:dipEntryResearchWarning},
+  dipPaper:{...dipPaper.summary({now,limit:18}),
+   storageWarning:dipPaperWarning},
+  dipResearch:dipResearchReport(),
+  dipForward:{...dipForwardReport(),storageWarning:dipForwardWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2826,7 +2953,8 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
  ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css'],
  ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css'],
- ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css']]);
+ ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css'],
+ ['/dip-strategy-lab.js','dip-strategy-lab.js'],['/dip-strategy-lab.css','dip-strategy-lab.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
