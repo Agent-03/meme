@@ -14,7 +14,13 @@ export function parseLaunch(event,at=Date.now()){
   uri:typeof event.uri==='string'?event.uri.slice(0,600):null,
   source:'PUMPDEV_NEW_TOKEN_FEED',onchainVerified:false,
   quoteMint:typeof event.quoteMint==='string'&&MINT.test(event.quoteMint)?
-   event.quoteMint:null};
+   event.quoteMint:null,
+  // Native SOL launch capitalization only, never invent USD conversion.
+  launchMarketCapSol:event.quoteMint==='So11111111111111111111111111111111111111112'&&
+   event.quoteContextResolved!==false&&
+   typeof event.marketCapSol==='number'&&
+   Number.isFinite(event.marketCapSol)&&event.marketCapSol>=0?
+    event.marketCapSol:null};
 }
 export class LaunchFeed{
  constructor({journal,onLaunch=()=>{},wsFactory=url=>new WebSocket(url),
