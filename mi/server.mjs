@@ -46,7 +46,7 @@ const tokenRegistry=new TokenIntelligence({
  journal,stateFile:resolve(root,env.MI_TOKEN_STATE||'.data/mi2/tokens.json'),
  dexEnabled:env.MI_DEX_ENABLED!=='0',
  metadataEnabled:env.MI_METADATA_ENABLED!=='0',
- dexEveryMs:int(env.MI_DEX_REFRESH_MS,2000,12000,2000),
+ dexEveryMs:int(env.MI_DEX_REFRESH_MS,500,12000,500),
  buyerEnabled:env.MI_BUYER_ENABLED!=='0',
  activeSettings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
   minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
@@ -185,6 +185,7 @@ const server=createServer(async(req,res)=>{
     activeTotal:tokenRegistry.view({limit:1}).activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
      marketRequestIntervalMs:tokenRegistry.dexEveryMs,buyerRequestIntervalMs:8000,
+     maxParallelMarketBatches:3,marketBatchSize:30,buyerBatchSize:30,
      note:'Local delivery cadence; upstream observations have separate timestamps.'},
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
   if(u.pathname==='/api/mi/live'){
@@ -241,7 +242,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.2C active token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.2E active token console: http://127.0.0.1:'+server.address().port);
  console.log('Launch discovery: '+(env.MI_OFFLINE==='1'||env.MI_LAUNCH_FEED_ENABLED==='0'?'disabled':'PumpDev (connecting)')+'; Helius program stream: '+(env.MI_OFFLINE!=='1'&&env.MI_HELIUS_PROGRAM_STREAM==='1'?'enabled':'disabled')+'; no trading or strategy processes.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
@@ -260,7 +261,7 @@ server.listen(port,'127.0.0.1',()=>{
    void tokenRegistry.fetchMarket();
    void tokenRegistry.fetchMetadata();
    void tokenRegistry.fetchBuyerActivity();
-  },2000);
+  },500);
   marketTimer.unref?.();
  }
 });
