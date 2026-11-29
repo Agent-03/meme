@@ -3048,15 +3048,26 @@ function focusedDipView(now=Date.now()){
  const stages=new Map(structure.tokens.map(t=>[t.mint,t]));
  const risks=new Map(risk.records.map(t=>[t.mint,t]));
  const feed=feedHealth(now),journalStateNow=journalState();
- const compactToken=t=>({
-  mint:t.mint,name:t.name,symbol:t.symbol,launchedAt:t.launched,
-  observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
-   t.capSol*solUsd:null,
-  stage:t.stage,coveredAt:t.totals?.lastObservedAt??null,
-  tracking:!!t.tracking,confirmed:confirmed.has(t.mint),
-  requested:active.has(t.mint),rejectionReason:
-   t.stage==='REJECTED'?String(t.decisionReason||'').slice(0,110):null
- });
+ const compactToken=t=>{
+  const fiveSecond=marketActivity(Array.isArray(t.trades)?t.trades:[],now)
+   .windows['5s'];
+  return {
+   mint:t.mint,name:t.name,symbol:t.symbol,launchedAt:t.launched,
+   observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
+    t.capSol*solUsd:null,
+   stage:t.stage,coveredAt:t.totals?.lastObservedAt??null,
+   tracking:!!t.tracking,confirmed:confirmed.has(t.mint),
+   requested:active.has(t.mint),coverageGaps:t.coverageGaps,
+   fiveSecond:{
+    buys:fiveSecond.buys,sells:fiveSecond.sells,
+    buyers:fiveSecond.buyers,
+    buySol:fiveSecond.buySol,sellSol:fiveSecond.sellSol,
+    volumeComplete:fiveSecond.volumeComplete
+   },
+   rejectionReason:t.stage==='REJECTED'?
+    String(t.decisionReason||'').slice(0,110):null
+  };
+ };
  const freshLaunches=[...items.values()]
   .filter(t=>Number.isFinite(t.launched)&&t.launched<=now)
   .sort((a,b)=>b.launched-a.launched).slice(0,18).map(compactToken);
@@ -3072,7 +3083,9 @@ function focusedDipView(now=Date.now()){
    m?.status==='OBSERVED'))
   .sort((a,b)=>(b.lastAt??b.at??0)-(a.lastAt??a.at??0))
   .slice(0,18).map(g=>({
-   mint:g.mint,at:g.lastAt??g.at??null,
+   mint:g.mint,name:items.get(g.mint)?.name??null,
+   symbol:items.get(g.mint)?.symbol??null,
+   at:g.lastAt??g.at??null,
    observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
     g.lastFdvUsd:g.reclaimFdvUsd,
    structuralScreen:g.structuralScreen,
