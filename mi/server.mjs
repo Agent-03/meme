@@ -9,6 +9,7 @@ import {HeliusCollector} from './helius-collector.mjs';
 import {DailyUsageBudget} from './daily-budget.mjs';
 import {TokenIntelligence} from './token-intelligence.mjs';
 import {NativeMarket} from './native-market.mjs';
+import {NativeIdentityRecovery} from './native-identity.mjs';
 import {decodeLogEvents} from './native-decoder.mjs';
 import {SOL_ORACLE,USDC_ORACLE} from './native-oracle.mjs';
 
@@ -73,6 +74,8 @@ const collector=new HeliusCollector({
   wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
  }
 });
+const recovery=new NativeIdentityRecovery({market:native,collector,journal});
+native.recovery=recovery;
 const startTime=Date.now();
 let marketTimer=null,liveTimer=null;
 const liveClients=new Set();
@@ -171,7 +174,7 @@ const server=createServer(async(req,res)=>{
   if(u.pathname==='/api/mi/status')
    return json(res,200,{...collector.status(),transactionsDecoded:native.counters.trades>0||native.counters.launches>0,
     native:native.view({limit:1}).coverage,
-    tokens:native.view({limit:1}).counters,activeTotal:native.view({limit:1}).activeTotal,
+    tokens:native.view({limit:1}).counters,identityRecovery:recovery.status(),activeTotal:native.view({limit:1}).activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
      note:'Native event-driven observations; local delivery at 100ms.'},
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
@@ -229,7 +232,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.3 native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.3R native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
@@ -237,7 +240,9 @@ server.listen(port,'127.0.0.1',()=>{
  collector.start();
  liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
  if(env.MI_OFFLINE!=='1'){
-  marketTimer=setInterval(()=>{void tokenRegistry.fetchMetadata()},500);
+  marketTimer=setInterval(()=>{
+   void tokenRegistry.fetchMetadata();void recovery.tick();
+  },500);
   marketTimer.unref?.();
  }
 });
