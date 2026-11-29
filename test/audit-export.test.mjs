@@ -9,7 +9,7 @@ test('one-command audit exporter is present and excludes secret-bearing source t
  const packageJson=JSON.parse(await readFile(new URL('package.json',root),'utf8'));
  const ignore=await readFile(new URL('.gitignore',root),'utf8');
 
- assert.match(packageJson.scripts['audit:export'],/scripts\/export-audit\.ps1/);
+ assert.match(packageJson.scripts['legacy:audit:export'],/scripts\/export-audit\.ps1/);
  assert.match(ignore,/^audit-exports\/$/m);
  assert.match(script,/\$secretPattern=/);
  assert.match(script,/Test-SafeTextFile/);
