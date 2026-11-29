@@ -211,7 +211,7 @@ function pipelineRow(t,row,first,rowKey,type,data){
    el('span','pipeline-volume'));
   const flowbar=flowMeter(t.fiveSecond);
   flowbar.classList.add('pipeline-flow');
-  const trend=trace(t.pricePath||[],'capSol',true);
+  const trend=trace(t.pricePath||[],type==='entry'?'fdvUsd':'capSol',true);
   trend.classList.add('pipeline-trace');
   bottom.append(flowbar,trend);
   row.append(top,bottom);
@@ -246,7 +246,8 @@ function pipelineRow(t,row,first,rowKey,type,data){
  row.querySelector('.pipeline-volume').textContent=flow&&flow.volumeComplete?
   (formatSol(flow.buySol)+' buy'):'Flow unverified';
  setMeter(row.querySelector('.pipeline-flow'),flow);
- updateTrace(row.querySelector('.pipeline-trace'),t.pricePath||[],'capSol');
+ updateTrace(row.querySelector('.pipeline-trace'),t.pricePath||[],
+  type==='entry'?'fdvUsd':'capSol');
  return row;
 }
 function renderPipeline(data){
@@ -282,7 +283,8 @@ function renderPipeline(data){
  summary.append(el('strong',null,picked.symbol||picked.name||'TOKEN'),
   el('small',null,picked.name||picked.mint));
  head.append(summary,stateChip(stageText(picked.stage||picked.status),'chip-neutral'));
- const chart=trace(picked.pricePath||[],'capSol',false);
+ const chart=trace(picked.pricePath||[],
+  lane==='entry'?'fdvUsd':'capSol',false);
  chart.setAttribute('role','img');chart.setAttribute('aria-hidden','false');
  const stats=el('div','inspect-stats');
  for(const [label,value]of [
