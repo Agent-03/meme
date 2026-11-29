@@ -1,5 +1,135 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## CURRENT — DR.5–DR.8 Complete High-Cap Dip Reclaim Shadow Research
+
+This update adds an independent **MODEL_ONLY** research pipeline.
+No real transactions, signing, wallets, buy/sell recommendations,
+verified fills, or genuine paper execution quotes are created.
+
+### DR.5 — Model-Only Paper Execution & Exit Intelligence
+
+Each DR.4 structural hypothesis has a separate hypothetical $1,000
+research ledger and $50 stake. A confirmation is never treated as a fill
+on that event. An entry scenario is attempted only on the NEXT
+distinct, covered, healthy trade, within 20 seconds and the same
+uninterrupted DR.1/DR.3 source segment. The existing execution.mjs
+requires same-trade provider-reported canonical pool reserves and
+fresh SOL/USD. If the evidence is absent, the entry is BLOCKED rather
+than assigned a fabricated price.
+
+Any modeled scenario is explicitly marked MODEL_ONLY; real execution
+and sellability remain UNVERIFIED. The paper exit rules are:
+- -12% observed FDV stop relative to the entry observation
+- +25% FDV first target (hypothetical half-position exit)
+- 15% trailing stop after that half exit
+- 180-second max hold time, acted on only when later covered trades arrive
+- Immediate modeled exit *attempt* after a critical observed rug-risk
+  escalation, never a claim that the dangerous token is sellable
+
+Exits must pass a fresh model quote using the SAME canonical pool as
+the entry, with the same provider-reported reserve semantics. Missing
+evidence never closes a position or creates "profit." Interruption,
+restart or source drift makes an open position UNRESOLVED and leaves
+its simulated cash stake inaccessible; no synthetic recovery occurs.
+Stress scenarios model 50% of reported reserve and an additional
+300 bps per side. No capital is shared with the baseline strategies.
+
+To preserve scientific outcome denominators, the full DR.5 paper
+ledger is capped. Once full, NEW scenarios are blocked instead of
+silently deleting older closed outcomes. The atomic checkpoint is
+.data/dip-paper-models.json, separate from all baseline accounts.
+
+### DR.6 — Independent Trading Research Dashboard
+
+The DIP RECLAIM panel now includes:
+- Three independently tracked hypothetical accounts with cash,
+  blocked, open, completed, and unresolved positions
+- Latest model-only positions and exact source closure reasons
+- DR.7 complete-entry-plus-exit modeled research comparisons
+- DR.8 locked forward validation, sample gate failures and drift
+- Read-only JSON/CSV exports, compact dark single-screen layout
+
+There are NO trade-entry buttons or execution permissions.
+
+### DR.7 — Comparative Strategy Research
+
+For each separate entry model, DR.7 reports:
+- Complete MODEL_ONLY closed subset count, mean/median modeled P&L,
+  stress net, win rate, profit factor and modeled drawdown
+- Deterministic bootstrap ranges, maximum-winner dependence,
+  exclusion counts and three chronological folds
+- Model-to-model episode-matched comparisons, labeled selection-biased
+
+Unresolved, unverified, open or blocked positions are excluded from
+profit calculations and shown as exclusions; modeled results are NOT
+a validated strategy, verified profits, or an unbiased sample. No
+claim of statistical independence or real-market execution.
+
+### DR.8 — Prospective Forward Validation
+
+A registration fingerprint freezes DR.5 paper/exit rules, DR.4
+entry-model rules, source rules and validation gates at the moment
+DR.8 begins. ONLY subsequent events count. Restarts preserve the
+same fingerprint and audit cursor; altered rules or a missing audit
+event quarantine the entire cohort. There is NO backfill of past
+closed wins into the new validation period.
+
+Per model, gate requirements include:
+- At least 50 fully modeled CLOSED positions
+- At least 12 distinct UTC entry dates
+- At least 70% hypothetical model-entry evidence coverage
+- At most 5% of model entries unresolved
+- At most 15% drawdown in the hypothetical account
+- Positive stress mean, positive lower stress bootstrap bound,
+  and positive mean outcomes across all three chronological folds
+
+Until gates pass, the status is COLLECTING_FORWARD_DATA or
+NO_PROFITABLE_MODEL_EDGE_ESTABLISHED. Even if they pass, the highest
+status is RESEARCH_QUALIFIED_MODEL_ONLY, NEVER LIVE TRADING APPROVED.
+
+On any corrupted or irreconcilable DR.5 checkpoint, DR.8 is
+QUARANTINED. Neither evidence gaps nor hypothetical models can
+guarantee an actual sell, rug safety, execution costs, or live profits.
+
+### Setup, tests, and exports
+
+After pulling new code:
+    npm.cmd test
+    npm.cmd start
+
+For the independent status APIs:
+    GET /api/dip-paper
+    GET /api/dip-paper?format=csv
+    GET /api/dip-research-analysis
+    GET /api/dip-research-analysis?format=csv
+    GET /api/dip-forward-validation
+    GET /api/dip-forward-validation?format=csv
+
+PowerShell:
+    $p = Invoke-RestMethod http://127.0.0.1:8787/api/dip-paper
+    $r = Invoke-RestMethod http://127.0.0.1:8787/api/dip-research-analysis
+    $v = Invoke-RestMethod http://127.0.0.1:8787/api/dip-forward-validation
+    $p.metrics
+    $r.models | Select-Object model,closed,meanNetUsd,meanStressNetUsd
+    $v.models.FLOW_RECLAIM.gates
+
+Configuration:
+    DIP_PAPER_ENABLED=1
+    DIP_PAPER_STARTING_USD=1000
+    DIP_PAPER_STAKE_USD=50
+    DIP_PAPER_STOP_LOSS_PCT=12
+    DIP_PAPER_TARGET_PCT=25
+    DIP_PAPER_TRAILING_PCT=15
+    DIP_FORWARD_ENABLED=1
+    DIP_FORWARD_MIN_CLOSED=50
+    DIP_FORWARD_MIN_DAYS=12
+
+These are predefined research assumptions, NOT proven optimized
+values. Read-only review is safe; full regression tests must pass
+before trusting any numerical research output. Real-money
+execution requires a separate security, ownership, quoting,
+routing, fill verification and compliance review.
+
 ## CURRENT — DR.4 Advanced Entry Confirmation Research
 
 **DR.4 is IMPLEMENTED as an independent read-only confirmation LAB.**
