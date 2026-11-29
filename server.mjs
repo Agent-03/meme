@@ -29,6 +29,7 @@ import {DipStructureEngine} from './dip-structure.mjs';
 import {DipEntryResearchEngine} from './dip-entry-research.mjs';
 import {DipPaperEngine} from './dip-paper.mjs';
 import {analyzeDipStrategyResearch} from './dip-research-analysis.mjs';
+import {buildProfitabilitySurvival} from './profitability-survival.mjs';
 import {DipForwardValidator} from './dip-forward-validation.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
@@ -449,6 +450,22 @@ function dipResearchReport(){
   dipResearchCacheVersion=v;
  }
  return dipResearchCache;
+}
+let survivalCacheKey=null,survivalCache=null;
+function survivalReport(now=Date.now()){
+ const health=feedHealth(now),disk=journalState();
+ const key=[dipPaper.lastEventId,dipForward.lastConsumedEventId,
+  dipForward.quarantinedReason,health.status,disk.healthy,
+  disk.fullyFlushed,disk.hasKnownGaps].join('|');
+ if(!survivalCache||survivalCacheKey!==key){
+  survivalCache=buildProfitabilitySurvival({
+   paper:dipPaper,discovery:dipDiscovery,
+   entryResearch:dipEntryResearch,forward:dipForwardReport(),
+   feedStatus:health.status,journalStatus:disk,now
+  });
+  survivalCacheKey=key;
+ }
+ return survivalCache;
 }
 function dipForwardReport(){
  const v=dipForward.lastConsumedEventId+'|'+dipForward.quarantinedReason;
@@ -2911,6 +2928,7 @@ function state(){
    storageWarning:dipPaperWarning},
   dipResearch:dipResearchReport(),
   dipForward:{...dipForwardReport(),storageWarning:dipForwardWarning},
+  profitabilitySurvival:survivalReport(now),
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -3104,6 +3122,29 @@ createServer(async(req,res)=>{
   if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
    return reply(res,400,{error:'Unsupported format'});
   return reply(res,200,{...report,storageWarning:rugRiskWarning});
+ }
+ // R.9 independent, read-only survival audit. Never authorizes orders.
+ if(req.method==='GET'&&u.pathname==='/api/profitability-survival'){
+  const format=u.searchParams.get('format')||'json';
+  if(format!=='json'&&format!=='csv')
+   return reply(res,400,{error:'Unsupported format'});
+  const report=survivalReport();
+  if(format==='csv')
+   return dipCsvReply(res,'meme-profitability-survival-r9.csv',
+    ['model','status','attempted','blocked','pending','modeled_entries',
+     'modeled_closed','unresolved','open','modeled_entry_coverage_pct',
+     'distinct_days','closed_stress_net_usd',
+     'pessimistic_writeoff_scenario_usd','day_block_lower_95_usd',
+     'verified_round_trips','live_approved'],
+    report.models.map(x=>[
+     x.model,x.status,x.attemptedModelCandidates,x.blocked,x.pending,
+     x.modeledEntries,x.modeledCompleted,x.unresolved,x.open,
+     x.modeledEntryCoveragePct,x.distinctUtcDays,
+     x.modeledClosedStressNetUsd,x.pessimisticWriteoffScenarioUsd,
+     x.dailyStressResampling.lower95UsdPerDay,
+     x.verifiedExecutableRoundTrips,false
+    ]));
+  return reply(res,200,report);
  }
  // Independent DR.5–DR.8 read-only data; no action or order endpoints.
  if(req.method==='GET'&&u.pathname==='/api/dip-paper'){

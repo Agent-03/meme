@@ -1,5 +1,79 @@
 # MEME RADAR · Fast Entry / Exit + Automatic Paper Trading
 
+## R.9 — Profitability survival audit (read-only)
+
+**No real-money execution and no profitable trading edge has been proven.**
+This release starts a profitability-first research sequence, not another
+entry strategy. All existing First Alert / Selective 2.1 / DR.1–DR.8
+behavior and saved accounts remain separate and unchanged.
+
+The new `profitability-survival.mjs` audits the complete in-memory,
+checkpoint-recovered DR.5 model-only ledger, not the dashboard's truncated
+latest-position list. Each of the three models receives:
+
+- Explicit denominator: modeled entries + blocked candidates + pending models.
+- Completed modeled net/stress P&L, distinct UTC dates, unresolved and open
+  exposure, and modeled fill coverage.
+- A **pessimistic write-off scenario**: open/unresolved stakes lose all
+  unreturned capital, crediting only *hypothetical* partial exits. This is
+  NOT a worst-case real-money guarantee, not realized P&L, and not an
+  executable mark-to-market valuation.
+- Descriptive UTC-day resampling (minimum 10 days) rather than counting
+  correlated intraday positions as independent samples. It still does not
+  establish actual strategy profitability.
+- Conservative research gates: at least 100 model closes, 20 distinct days,
+  >=70% model entry coverage, <=5% unresolved exposure, positive modeled
+  stress write-off and positive day-block lower quantile, intact DR.8
+  prospective qualification, healthy feed and gap-free journal.
+- **Hard fail-closed real execution gate:** zero independently verified
+  executable buy+sell quote/fill pairs; no live approval, ever, in R.9.
+
+### New interface and endpoint
+
+Inside the existing DIP RECLAIM panel, the **R.9 SURVIVAL &
+PROFITABILITY GATES** section shows what is missing for each model. It
+does not present model profits as money earned. Export full read-only
+research summaries:
+
+```powershell
+npm.cmd test
+npm.cmd start
+Invoke-RestMethod http://127.0.0.1:8787/api/profitability-survival
+Invoke-WebRequest 'http://127.0.0.1:8787/api/profitability-survival?format=csv' -OutFile profitability-survival-r9.csv
+```
+
+JSON: `GET /api/profitability-survival`; CSV: `?format=csv`.
+The audit is also present as `state.profitabilitySurvival`.
+Unknown format returns HTTP 400. Neither endpoint submits an order.
+
+### Next required releases (NOT implemented by R.9)
+
+- **R.10 Complete opportunity census:** a durable, forward-only account
+  of eligible and rejected high-cap opportunities, with explicit source
+  coverage and unknown outcomes. Prevent survivorship/selection bias.
+- **R.11 Quote-verifiable economics:** capture independent, timestamped
+  executable buy/sell route quotes across venue and curve migrations,
+  including tokens whose quotes fail; never call a quote a filled order.
+- **R.12 Probability calibration:** calculate time-ordered +target/-stop
+  outcomes with missed/censored cases and regime grouping, on independent
+  holdouts, including quote costs and partial exits.
+- **R.13 Frozen model selection:** lock the best existing hypothesis,
+  measure added value over benchmark entries, forbid retrospective tuning
+  on forward windows.
+- **R.14 Capital and tail-risk guardrails:** quantify simultaneous token
+  exposure, shared-launch correlation, liquidity gaps, sell failures,
+  modeled tail loss, and immutable kill switches.
+- **R.15 Independent prospective validation:** require evidence that net
+  quote-backed expectancy survives unseen regimes and stress scenarios.
+- **R.16 Separate security and live order qualification:** independent
+  review and opt-in approval only after executable quotes, transaction
+  reconciliation and stop controls are validated.
+
+Never use essential living-expense funds as trading research capital.
+A red/unknown gate is grounds to collect evidence or stop a hypothesis,
+not to scale up its position size.
+
+
 ## CURRENT — DR.5–DR.8 Complete High-Cap Dip Reclaim Shadow Research
 
 This update adds an independent **MODEL_ONLY** research pipeline.
