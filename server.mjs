@@ -2850,6 +2850,7 @@ else{
  },270).unref?.();
 }
 setInterval(()=>{
+ if(organic.expire(Date.now()))queueOrganicSave();
  observeFeedState();sync();writeDiagnosticSummary();writeOutcomeCheckpoints();
  recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
 },1000).unref?.();
