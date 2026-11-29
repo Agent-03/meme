@@ -84,7 +84,13 @@ test('market snapshots select exact Solana mint primary pair, do not invent uniq
  assert.equal(pair.pairsObserved,2);
  assert.ok(!('uniqueBuyers' in pair));
  assert.ok(!('wallets' in pair));
- assert.equal(parseDexPair(raw,OTHER),null);
+ // OTHER actually has an exact Solana base-mint match in this fixture.
+ assert.equal(parseDexPair(raw,OTHER).marketCapUsd,8000000);
+ assert.equal(parseDexPair(raw,OTHER).pair,'8'.repeat(44));
+ assert.equal(parseDexPair(raw,'B'.repeat(44)),null);
+ // A mint appearing only on the wrong chain or as a quote is not a match.
+ assert.equal(parseDexPair([raw[0]],MINT),null);
+ assert.equal(parseDexPair([{...raw[1],quoteToken:{address:MINT}}],MINT),null);
  assert.equal(safeHttps('http://127.0.0.1/private'),null);
  assert.equal(safeHttps('https://127.0.0.1/private'),null);
  assert.equal(safeHttps('https://example.com/x',{metadata:true}),null);
