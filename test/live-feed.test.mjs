@@ -13,7 +13,7 @@ const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 test('focused live server: First Alert / Selective / Runner Hold, no retired Early Cap', {timeout:25000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-focused-integration-'));
  const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
-  cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'test-key',
+  cwd,env:{...process.env,LEGACY_NEW_ENTRIES_ENABLED:'1',PORT:'0',PUMPDEV_API_KEY:'test-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
    TEST_MOCK_FOCUSED:'1',FOCUS_MODE:'1',FOCUS_ENTRY_MIN_USD:'4000',
    FOCUS_ENTRY_MAX_USD:'5500',MAX_TRACKED_TOKENS:'8',
