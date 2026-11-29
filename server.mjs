@@ -2349,7 +2349,7 @@ setInterval(()=>updateMarketSentiment(Date.now()),2500).unref?.();
 setInterval(()=>{void refreshRugRisk().catch(error=>{
   rugRiskWarning=rugRiskWarning||
    'DR2 risk refresh interrupted: '+String(error?.message||error).slice(0,90);
-})},12000).unref?.();
+})},2500).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
