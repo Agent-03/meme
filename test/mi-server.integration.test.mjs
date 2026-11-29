@@ -44,12 +44,16 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   const page=await(await fetch(base+'/')).text();
   assert.match(page,/TOKEN INTELLIGENCE/);
   assert.match(page,/OBSERVATION ONLY/);
-  assert.match(page,/Decoded/);
+  assert.match(page,/Live <span>tokens/);
   assert.doesNotMatch(page,/BUY NOW|PAPER P\/L|FIRST ALERT/i);
   const tokens=await(await fetch(base+'/api/mi/tokens')).json();
   assert.equal(tokens.total,0);
   assert.deepEqual(tokens.tokens,[]);
   assert.equal(tokens.readOnly,true);
+  assert.equal((await fetch(base+'/api/mi/watch',{
+   method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({mint:'5'.repeat(44),watching:true})
+  })).status,404,'Watch is only allowed for a known token');
   assert.equal((await fetch(base+'/api/dip-paper')).status,404);
   assert.equal((await fetch(base+'/api/mi/export?day=..%2F.env')).status,400);
   const archives=await(await fetch(base+'/api/mi/archives')).json();
