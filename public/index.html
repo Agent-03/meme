@@ -11,12 +11,14 @@
 <link rel="stylesheet" href="/dip-discovery.css">
 <link rel="stylesheet" href="/rug-risk.css">
 <link rel="stylesheet" href="/dip-structure.css">
+<link rel="stylesheet" href="/dip-entry-research.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
 <script src="/sentiment-study.js" defer></script>
 <script src="/dip-discovery.js" defer></script>
 <script src="/rug-risk.js" defer></script>
 <script src="/dip-structure.js" defer></script>
+<script src="/dip-entry-research.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -252,6 +254,42 @@
        Structural patterns use only covered received trades. Reclaim is
        observational, not a buy signal; seller exhaustion, rug safety,
        executable exits, and profitability remain unproven.
+      </p>
+     </div>
+    </details>
+    <details class="dip-entry-lab" id="dipEntryResearchPanel" open>
+     <summary class="dip-entry-title">
+      <span><small>DR.4 · THREE INDEPENDENT OBSERVATION MODELS</small>
+       <strong>ADVANCED ENTRY CONFIRMATION LAB</strong></span>
+      <span class="dip-entry-state">RESEARCH ONLY · NO TRADE AUTHORIZATION</span>
+     </summary>
+     <div class="dip-entry-body">
+      <div class="dip-entry-metrics">
+       <div><small>RECLAIM CANDIDATES</small><strong id="dipEntryCandidates">—</strong></div>
+       <div><small>WITHIN STRUCTURAL RANGE</small><strong id="dipEntryQualified">—</strong></div>
+       <div><small>CRITICAL RISK AT RECLAIM</small><strong id="dipEntryHazards">—</strong></div>
+       <div><small>INCOMPLETE RISK</small><strong id="dipEntryUnknown">—</strong></div>
+      </div>
+      <div class="dip-entry-cohorts" aria-label="Independent structure observation cohorts">
+       <div><span>FLOW RECLAIM</span><strong id="dipEntryFlowCount">—</strong></div>
+       <div><span>RETEST BOUNCE</span><strong id="dipEntryRetestCount">—</strong></div>
+       <div><span>CONTINUATION</span><strong id="dipEntryContinuationCount">—</strong></div>
+      </div>
+      <div class="dip-entry-head">
+       <strong>RESEARCH CANDIDATES</strong>
+       <a href="/api/dip-entry-research?format=csv" download="dip-entry-models-dr4.csv">EXPORT OBSERVATION RECEIPTS</a>
+      </div>
+      <div id="dipEntryResearchGroups" class="dip-entry-list">
+       <p class="dip-entry-empty">Waiting for independently observed DR.3 flow reclaims.</p>
+      </div>
+      <div class="dip-entry-head"><strong>LATEST MODEL TRANSITIONS</strong></div>
+      <div id="dipEntryResearchEvents" class="dip-entry-events">
+       <p class="dip-entry-empty">No entry-model research observations yet.</p>
+      </div>
+      <p id="dipEntryResearchWarning" class="dip-entry-disclosure">
+       These are structural hypotheses, not trade signals. Missing on-chain
+       ownership and executable sell-route evidence remains unresolved.
+       No real orders, paper entries, or profit claims.
       </p>
      </div>
     </details>
