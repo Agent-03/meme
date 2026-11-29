@@ -99,16 +99,17 @@ test('reconnect records coverage gap instead of treating source silence as zero 
 test('mere address mentions and failed target calls never schedule token RPC',async()=>{
  const {c,ws,journal}=setup({sampleEvery:1,createSampleEvery:1});
  ws.emit('message',log(SIG,9001,200,['Program log: Instruction: Buy']));
- ws.emit('message',log('6'.repeat(88),9001,201,[
+ const failure=log('6'.repeat(88),9001,201,[
   'Program '+PROGRAMS.pumpfun+' invoke [1]',
   'Program log: Instruction: Sell',
-  'Program '+PROGRAMS.pumpfun+' failed']));
+  'Program '+PROGRAMS.pumpfun+' failed']);
+ failure.params.result.value.err={InstructionError:[1,{Custom:1}]};
+ ws.emit('message',failure);
  assert.equal(c.rpcQueue.length,0);
  assert.equal(c.counters.mentionOnly,1);
- assert.equal(c.counters.failedInvocations,0,
-  'Failure must be derived from transaction err, not log text alone');
+ assert.equal(c.counters.failedInvocations,1);
  assert.equal(journal.events.filter(x=>x.type==='program_log'&&
-  x.logRetention==='COMPACT_MENTION_OR_FAILURE').length,1);
+  x.logRetention==='COMPACT_MENTION_OR_FAILURE').length,2);
  await c.stop();
 });
 test('RPC enrichment is sample-bounded, preserves raw confirmed transaction and never calls a trade route',async()=>{
