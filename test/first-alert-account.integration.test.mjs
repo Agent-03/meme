@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
@@ -39,7 +39,7 @@ test('First Alert account survives full server restart: only tagged $50 entries 
    proxyPnlUsd:40}]};
  await writeFile(join(cwd,'.data','first-alert-positions.json'),
   JSON.stringify({version:1,positions:[open,unresolved,legacy]}));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',MAX_TRACKED_TOKENS:'8',FOCUS_MODE:'0',
    JOURNAL_DIR:join(cwd,'.data','journal')},
