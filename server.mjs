@@ -3046,12 +3046,54 @@ function focusedDipView(now=Date.now()){
  const stages=new Map(structure.tokens.map(t=>[t.mint,t]));
  const risks=new Map(risk.records.map(t=>[t.mint,t]));
  const feed=feedHealth(now),journalStateNow=journalState();
+ const compactToken=t=>({
+  mint:t.mint,name:t.name,symbol:t.symbol,launchedAt:t.launched,
+  observedFdvUsd:Number.isFinite(t.capSol)&&Number.isFinite(solUsd)&&solUsd>0?
+   t.capSol*solUsd:null,
+  stage:t.stage,coveredAt:t.totals?.lastObservedAt??null,
+  tracking:!!t.tracking,confirmed:confirmed.has(t.mint),
+  requested:active.has(t.mint),rejectionReason:
+   t.stage==='REJECTED'?String(t.decisionReason||'').slice(0,110):null
+ });
+ const freshLaunches=[...items.values()]
+  .filter(t=>Number.isFinite(t.launched)&&t.launched<=now)
+  .sort((a,b)=>b.launched-a.launched).slice(0,18).map(compactToken);
+ const monitoring=[...items.values()]
+  .filter(t=>confirmed.has(t.mint)||active.has(t.mint)||t.tracking)
+  .sort((a,b)=>Number(b.tracking)-Number(a.tracking)||
+   (b.totals?.lastObservedAt??0)-(a.totals?.lastObservedAt??0))
+  .slice(0,18).map(compactToken);
+ // "Entries" are DR.4 observed candidate hypotheses, NOT buy orders.
+ // Do not reintroduce losing First Alert/Selective legacy signals.
+ const researchEntries=entry.groups.filter(g=>
+  g.status==='ACTIVE'||Object.values(g.models||{}).some(m=>
+   m?.status==='OBSERVED'))
+  .sort((a,b)=>(b.lastAt??b.at??0)-(a.lastAt??a.at??0))
+  .slice(0,18).map(g=>({
+   mint:g.mint,at:g.lastAt??g.at??null,
+   observedFdvUsd:Number.isFinite(g.lastFdvUsd)?
+    g.lastFdvUsd:g.reclaimFdvUsd,
+   structuralScreen:g.structuralScreen,
+   status:g.status,depthPct:g.depthPct,
+   modelEvidence:Object.values(g.models||{})
+    .filter(m=>m?.status==='OBSERVED').map(m=>m.model)
+  }));
  const fxAgeMs=Number.isFinite(solUsdTime)?Math.max(0,now-solUsdTime):null;
  return {
   version:1,view:'DIP_RECLAIM_ONLY',at:now,
   mode:demo?'SYNTHETIC_DEMO':'RESEARCH',
   realOrdersEnabled:false,verifiedRealFills:0,
   legacyNewEntriesEnabled,
+  pipeline:{
+   totalLaunches:launches,
+   activeSubscriptions:confirmed.size,
+   requestedSubscriptions:active.size,
+   researchEntriesTotal:entry.counts.currentActive,
+   launches:freshLaunches,
+   subscriptions:monitoring,
+   entries:researchEntries,
+   note:'Entries represent observational DIP RECLAIM hypotheses, not orders. Launches and subscriptions are live provider observations.'
+  },
   feed:{status:feed.status,reason:feed.reason,confirmed:confirmed.size,
    tracking:active.size,capacity:maxSubscriptions,
    lastTradeAt:feed.lastTradeAt,
