@@ -12,16 +12,19 @@ test('token-only dashboard keeps existing cards mounted and never replaces full 
  assert.doesNotMatch(app,/grid\.replaceChildren\(fragment\)/);
  assert.match(app,/if\(key===f\.imageKey&&/);
  assert.match(app,/img\.onerror=\(\)=>tryImageFallback\(f\)/);
- assert.match(app,/setInterval\(\(\)=>void refresh\(\),3500\)/);
+ assert.match(app,/setInterval\(\(\)=>void refresh\(\),2000\)/);
  assert.match(html,/Live <span>tokens\.<\/span>/);
  assert.doesNotMatch(html,/market activity timeline|PROGRAM-WIDE OBSERVATION|Paper P\/L/i);
 });
 test('compact cards and source-verified labels do not fabricate images or USD valuation',()=>{
  assert.match(css,/grid-template-columns:repeat\(auto-fill,minmax\(255px,1fr\)\)/);
  assert.match(css,/\.avatar\{width:44px;height:44px/);
- assert.match(app,/LAUNCH CAP \(SOL\)/);
+ assert.doesNotMatch(app,/LAUNCH CAP \(SOL\)/);
+ assert.match(app,/MARKET CAP \(USD\)/);
  assert.match(app,/PROVIDER ANNOUNCED/);
- assert.match(app,/OBSERVED WATCH TRADES 5M/);
+ assert.match(app,/DISTINCT BUYERS \/ SELLERS 5M/);
+ assert.match(app,/active=1&limit=150/);
+ assert.match(css,/\.token-card\[hidden\]\{display:none!important\}/);
  assert.match(app,/imageAlternates/);
  assert.match(app,/fmtUsd\(m.marketCapUsd\)/);
 });
@@ -52,6 +55,6 @@ test('real card image error advances through candidates and retries without repl
  imageFor(card,{imageUrl:initial,marketImageUrl:'https://cdn.dexscreener.com/cat.png'});
  if(f.imageIndex!==0||f.img.src!==initial)throw Error('failed image did not retry');
  f.img.naturalWidth=44;f.img.onload();
- if(f.img.hidden||!f.fallback.hidden)throw Error('successful image hidden');
+ if(card.hidden||f.img.hidden||!f.fallback.hidden)throw Error('successful image hidden');
  `,context);
 });
