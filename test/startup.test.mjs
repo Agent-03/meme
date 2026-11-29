@@ -6,7 +6,8 @@ import {fileURLToPath} from 'node:url';
 test('demo server starts and its three-list UI retains cumulative trade counts',async()=>{
  const cwd=fileURLToPath(new URL('../',import.meta.url));
  const child=spawn(process.execPath,['server.mjs','--demo'],{
-  cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:''},
+  cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'',
+   LEGACY_NEW_ENTRIES_ENABLED:'0'},
   stdio:['ignore','pipe','pipe']
  });
  try {
