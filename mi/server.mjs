@@ -169,7 +169,8 @@ const server=createServer(async(req,res)=>{
   }
   if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_EXCEPT_LOCAL_WATCH_PREFERENCES'});
   if(u.pathname==='/api/mi/status')
-   return json(res,200,{...collector.status(),native:native.view({limit:1}).coverage,
+   return json(res,200,{...collector.status(),transactionsDecoded:native.counters.trades>0||native.counters.launches>0,
+    native:native.view({limit:1}).coverage,
     tokens:native.view({limit:1}).counters,activeTotal:native.view({limit:1}).activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
      note:'Native event-driven observations; local delivery at 100ms.'},
