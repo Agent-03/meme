@@ -45,13 +45,13 @@ function imageFor(box,token){
  const key=sources.join('|');
  if(key===f.imageKey&&(!f.imageRetryAt||Date.now()<f.imageRetryAt))return;
  f.imageKey=key;f.candidates=sources;f.imageIndex=0;f.imageRetryAt=0;
- f.img.hidden=true;f.fallback.hidden=false;f.img.removeAttribute('src');
+ box.hidden=true;f.img.hidden=true;f.fallback.hidden=false;f.img.removeAttribute('src');
  if(!sources.length)return;
  f.img.alt=(token.name||token.symbol||'Token')+' image';
  f.img.src=sources[0];
 }
 function tryImageFallback(f){
- f.imageIndex++;
+ f.card.hidden=true;f.imageIndex++;
  if(f.imageIndex<f.candidates.length){
   f.img.hidden=true;f.fallback.hidden=false;
   f.img.src=f.candidates[f.imageIndex];
@@ -61,14 +61,14 @@ function tryImageFallback(f){
  }
 }
 function makeCard(t){
- const card=el('article','token-card');card.dataset.mint=t.mint;
+ const card=el('article','token-card');card.dataset.mint=t.mint;card.hidden=true;
  const header=el('div','token-head'),avatar=el('div','avatar'),
   fallback=el('span','avatar-letter','◈'),img=el('img','token-image');
  img.loading='eager';img.decoding='async';img.referrerPolicy='no-referrer';
  img.hidden=true;
- const f={fallback,img,candidates:[],imageIndex:0,imageKey:null};
+ const f={fallback,img,card,candidates:[],imageIndex:0,imageKey:null};
  img.onload=()=>{
-  if(img.naturalWidth>0){f.imageRetryAt=0;img.hidden=false;fallback.hidden=true}
+  if(img.naturalWidth>0){f.imageRetryAt=0;img.hidden=false;fallback.hidden=true;card.hidden=false}
   else tryImageFallback(f);
  };
  img.onerror=()=>tryImageFallback(f);
@@ -94,7 +94,7 @@ function makeCard(t){
   sells=el('strong','sell','—'),bar=el('div','ratio'),
   buyBar=el('span','ratio-buy'),sellBar=el('span','ratio-sell');
  bar.append(buyBar,sellBar);
- const buy=el('span','', 'BUYS '),sell=el('span','','SELLS ');
+ const buy=el('span','', 'BUYERS '),sell=el('span','','SELLERS ');
  buy.append(buys);sell.append(sells);activity.append(buy,bar,sell);
  const footer=el('div','mini-footer'),
   seen=el('span','seen','—'),watch=el('button','watch','☆ Watch'),
@@ -122,7 +122,7 @@ function makeCard(t){
   finally{watch.disabled=false}
  });
  footer.append(seen,watch,link);
- const flowNote=el('p','flow-note compact-flow-note','5M PAIR BUY/SELL TRANSACTIONS');
+ const flowNote=el('p','flow-note compact-flow-note','5M DISTINCT PARTICIPANTS');
  const provider=el('p','source-note','MARKET DATA UNKNOWN');
  card.append(header,primary,meta,activity,flowNote,footer,provider);
  card._refs=Object.assign(f,{symbol,name,mint,verified,capKey,cap,change,liq,vol,fdv,
@@ -144,25 +144,18 @@ function patchCard(card,t){
   t.identification==='VERIFIED_PUMP_CREATE_INSTRUCTION';
  text(f.verified,isVerified?'✓ VERIFIED':'REPORTED');
  f.verified.classList.toggle('new',isVerified);
- const nativeCap=Number.isFinite(t.launchMarketCapSol)?
-  t.launchMarketCapSol:null;
- text(f.capKey,Number.isFinite(m.marketCapUsd)?'MARKET CAP (USD)':
-  nativeCap!==null?'LAUNCH CAP (SOL)':'MARKET CAP');
- text(f.cap,Number.isFinite(m.marketCapUsd)?fmtUsd(m.marketCapUsd):
-  nativeCap!==null?nativeCap.toFixed(nativeCap<10?2:1)+' SOL':'—');
+ text(f.capKey,'MARKET CAP (USD)');
+ text(f.cap,fmtUsd(m.marketCapUsd));
  text(f.change,pct(m.change5mPct));
  f.change.className='change'+(Number.isFinite(m.change5mPct)?
   m.change5mPct>0?' up':m.change5mPct<0?' down':'':'');
  text(f.liq,fmtUsd(m.liquidityUsd));
  text(f.vol,fmtUsd(m.volume5mUsd));
  text(f.fdv,fmtUsd(m.fdvUsd));
- const watchFlow=t.watchFlow5m;
- const flow=watchFlow?.source==='PUMPDEV_WATCHED_TOKEN_FEED'?watchFlow:m;
- const buy=Number.isSafeInteger(flow.buys5m)?flow.buys5m:null,
-  sell=Number.isSafeInteger(flow.sells5m)?flow.sells5m:null;
- text(f.flowNote,watchFlow?
-  'OBSERVED WATCH TRADES 5M · PARTIAL COVERAGE':
-  'DEX PAIR BUY/SELL TRANSACTIONS 5M');
+ const flow=t.buyerSnapshot||{};
+ const buy=Number.isSafeInteger(flow.buyers5m)?flow.buyers5m:null,
+  sell=Number.isSafeInteger(flow.sellers5m)?flow.sellers5m:null;
+ text(f.flowNote,'DISTINCT BUYERS / SELLERS 5M · GECKOTERMINAL');
  text(f.buys,number(buy));text(f.sells,number(sell));
  const n=buy!==null&&sell!==null?buy+sell:0;
  f.buyBar.style.width=n?(buy/n*100)+'%':'0%';
@@ -174,10 +167,10 @@ function patchCard(card,t){
  f.link.href=m.pair?'https://dexscreener.com/solana/'+m.pair:
   'https://solscan.io/token/'+t.mint;
  f.link.title='Open token in '+(m.pair?'DEX Screener':'Solscan');
- const stale=Number.isFinite(m.at)&&Date.now()-m.at>5*60000;
+ const stale=Number.isFinite(m.at)&&Date.now()-m.at>30000;
  text(f.provider,(isVerified?'ON-CHAIN VERIFIED':'PROVIDER ANNOUNCED')+
   ' · '+(m.source?(stale?'STALE DEX SNAPSHOT':'DEX PAIR SNAPSHOT'):
-   'MARKET DATA UNAVAILABLE')+' · BUYS/SELLS = TX COUNTS');
+   'MARKET DATA UNAVAILABLE')+' · UPDATED '+age(m.at)+' AGO');
  imageFor(card,t);
 }
 function matches(t,query){
@@ -192,7 +185,7 @@ function render(){
  if(!latest||paused)return;
  const grid=$('tokenGrid'),query=$('search').value,
   sort=$('sort').value;
- const tokens=latest.tokens.filter(t=>matches(t,query));
+ const tokens=latest.tokens.filter(t=>t.activity?.eligible&&matches(t,query));
  tokens.sort((a,b)=>sort==='marketcap'?
   (b.market?.marketCapUsd??-1)-(a.market?.marketCapUsd??-1):
   sort==='volume'?(b.market?.volume5mUsd??-1)-(a.market?.volume5mUsd??-1):
@@ -204,7 +197,7 @@ function render(){
    const placeholder=el('div','empty');
    placeholder.append(el('div','radar-symbol','◎'),
     el('h2','','No tokens in this view'),
-    el('p','','Waiting for free Pump.fun launch announcements or matching filters. Provider figures are shown only when available.'));
+    el('p','','Waiting for moving tokens with USD market cap, volume, artwork and distinct buyer evidence.'));
    grid.replaceChildren(placeholder);
    cards.clear();
   }return;
@@ -228,25 +221,23 @@ async function refresh(){
  if(fetchBusy)return;fetchBusy=true;
  try{
   const [a,b]=await Promise.all([
-   fetch('/api/mi/tokens?limit=150',{cache:'no-store'}),
+   fetch('/api/mi/tokens?active=1&limit=150',{cache:'no-store'}),
    fetch('/api/mi/status',{cache:'no-store'})
   ]);
   if(!a.ok||!b.ok)throw Error('LOCAL_FEED_UNAVAILABLE');
   const [t,s]=await Promise.all([a.json(),b.json()]);
   latest=t;
-  text($('totalTokens'),number(t.total));
+  text($('totalTokens'),number(t.activeTotal));
   const announced=s.launchFeed?.state==='SUBSCRIBED';
   const verified=s.connectionState==='ACTIVE'||s.connectionState==='RPC_VERIFICATION_ONLY';
   $('captureState').className='capture'+(announced?' online':' offline');
   text($('captureState'),announced?'● LAUNCH FEED LIVE':
    s.launchFeed?.state||'LAUNCH SOURCE OFFLINE');
-  text($('summary'),number(t.total)+' OBSERVED TOKENS · '+
-   number(t.tokens.filter(x=>x.verifiedOnchain).length)+
-   ' HELIUS VERIFIED IN VIEW · '+
+  text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' DISCOVERED · '+
    number(t.tokens.filter(x=>x.watching).length)+' WATCHED');
   text($('snapshotTime'),s.quota?.dailyBudget?.paused?
    'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
-   'MARKET SNAPSHOTS ARE SOURCE-ATTRIBUTED · '+new Date().toLocaleTimeString());
+   'DEX SNAPSHOTS / BUYER EVIDENCE · '+new Date().toLocaleTimeString());
   lastError=false;render();
  }catch{
   if(!lastError){text($('captureState'),'○ LOCAL FEED OFFLINE');lastError=true}
@@ -269,4 +260,4 @@ $('pause').addEventListener('click',()=>{
  text($('pause'),paused?'▶ Resume':'⏸ Pause');
  if(!paused)render()
 });
-void refresh();setInterval(()=>void refresh(),3500);
+void refresh();setInterval(()=>void refresh(),2000);
