@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,readFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
@@ -12,7 +12,7 @@ const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 test('Early Cap remains retired even when stale .env enables it',
  {timeout:20000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-retired-early-cap-'));
- const child=spawn(process.execPath,['--import',provider,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(provider).href,server],{
   cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    JOURNAL_DIR:join(cwd,'.data/journal'),SOL_USD_PRICE:'100',
    MAX_TRACKED_TOKENS:'8',EARLY_CAP_ENABLED:'1'},
