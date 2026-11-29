@@ -168,7 +168,7 @@ test('restart preserves all 4 OPEN positions and exit intents, then dismissal re
    });
    const data=(await Promise.all(files.filter(n=>n.endsWith('.ndjson'))
     .map(n=>readFile(join(journalDirectory,n),'utf8')))).join('');
-   const observed=data.split('\\n').filter(Boolean).map(x=>JSON.parse(x));
+   const observed=data.split('\n').filter(Boolean).map(x=>JSON.parse(x));
    if(['paper_trade','shadow_trade','first_alert_trade','runner_hold_trade']
     .every(type=>observed.some(e=>e.type===type&&e.action==='UNRESOLVED'))){
     journalDurable=true;break;
