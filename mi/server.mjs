@@ -182,11 +182,11 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.2 decoded-token console: http://127.0.0.1:'+server.address().port);
- console.log('Provider: Helius standard program logs; no trading or strategy processes.');
+ console.log('Meme Radar MI.2B live token console: http://127.0.0.1:'+server.address().port);
+ console.log('Launch discovery: '+(env.MI_OFFLINE==='1'||env.MI_LAUNCH_FEED_ENABLED==='0'?'disabled':'PumpDev (connecting)')+'; Helius program stream: '+(env.MI_OFFLINE!=='1'&&env.MI_HELIUS_PROGRAM_STREAM==='1'?'enabled':'disabled')+'; no trading or strategy processes.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
-  'HELIUS_API_KEY missing: console is offline; set it in the local .env.');
+  env.MI_OFFLINE==='1'?'Offline mode enabled.':'HELIUS_API_KEY missing: on-chain verification unavailable; launch discovery is independent.');
  collector.start();
  // Preserve user-selected watch windows across restarts; source acknowledgments
  // are still required before counting any live token-trade activity.
