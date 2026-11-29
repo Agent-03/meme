@@ -2536,6 +2536,11 @@ if(dipPaperWarning){
  dipForward.quarantinedReason='DR5_PAPER_LEDGER_CHECKPOINT_UNAVAILABLE';
  dipForward.rules.enabled=false;
 }
+if(dipForward.registeredAt!==null&&
+ dipForward.lastConsumedEventId>dipPaper.lastEventId){
+ dipForward.quarantinedReason='DR5_CHECKPOINT_BEHIND_FORWARD_CURSOR';
+ dipForward.rules.enabled=false;
+}
 if(dipForward.rules.enabled){
  dipForward.register({config:dipForwardRegistration,now:Date.now(),
   paperEventCursor:dipPaper.lastEventId});
