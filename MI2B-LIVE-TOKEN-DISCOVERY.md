@@ -188,3 +188,10 @@ the prior 60,000-message local default. Trade-message budgets are unchanged.
 Pipeline diagnostics and filteredCounts distinguish market availability,
 buyer evidence, artwork and movement. This still does not implement a
 complete pre-indexing bonding-curve trade stream.
+
+## Superseded by MI.3A-D
+
+The default npm start now runs the native engine; DEX Screener,
+GeckoTerminal and PumpDev are not started. See MI3-NATIVE-INTELLIGENCE.md.
+MI.2 implementation and its stored research data remain for regression
+and audit, not as a hidden market-data fallback.
