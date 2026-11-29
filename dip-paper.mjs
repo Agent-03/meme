@@ -288,7 +288,7 @@ export class DipPaperEngine{
   // at capacity; snapshots remain complete and auditable.
   return this.positions.size<this.rules.maxPositions;
  }
- summary({now=Date.now(),limit=30}={}){
+ summary({now=Date.now(),limit=30,includeClosedHistory=true}={}){
   const positions=[...this.positions.values()];
   const open=positions.filter(x=>x.status==='OPEN');
   const unresolved=positions.filter(x=>x.status==='UNRESOLVED');
@@ -313,7 +313,7 @@ export class DipPaperEngine{
     .slice(0,Math.max(1,limit)).map(copy),
    pendingCandidates:[...this.pending.values()].slice(0,30).map(copy),
    recentEvents:this.events.slice(-50).map(copy),
-   modelClosedPositions:closed.map(x=>({
+   modelClosedPositions:(includeClosedHistory?closed:[]).map(x=>({
     id:x.id,groupId:x.groupId,model:x.model,mint:x.mint,
     stakeUsd:x.stakeUsd,entryAt:x.entryAt,terminalAt:x.terminalAt,
     modeledNetUsd:x.modeledNetUsd,stressNetUsd:x.stressNetUsd,
