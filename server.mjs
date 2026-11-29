@@ -1,6 +1,7 @@
 import {createServer} from 'node:http';
 import {readFileSync,writeFileSync,mkdirSync,renameSync} from 'node:fs';
 import {scoreEvidence} from './signals.mjs';
+import {SubscriptionHygiene,hasLegacyOpenExposure} from './subscription-hygiene.mjs';
 import {normalizeMarketCap,normalizeTrade,appendTrade,marketActivity,rollup,TradeDeduplicator} from './market.mjs';
 import {loadTokenMetadata,metadataUriAllowed} from './metadata.mjs';
 import {analyzeToken,chooseSubscriptionPlan,DEFAULT_RULES} from './decision.mjs';
@@ -600,6 +601,16 @@ function journalState(){return journal?journal.status():{
  // and pre-existing positions still follow saved exit rules; new legacy
  // research entries are paused unless explicitly opted back in.
 const legacyNewEntriesEnabled=process.env.LEGACY_NEW_ENTRIES_ENABLED==='1';
+const subscriptionHygiene=new SubscriptionHygiene({
+ enabled:!demo&&process.env.SUBSCRIPTION_HYGIENE_ENABLED!=='0',
+ initialGraceMs:Number(process.env.HYGIENE_INITIAL_GRACE_MS??35000),
+ zeroVolumeMs:Number(process.env.HYGIENE_ZERO_VOLUME_MS??40000),
+ lowVolumeWindowMs:Number(process.env.HYGIENE_LOW_VOLUME_WINDOW_MS??30000),
+ minWindowTrades:Number(process.env.HYGIENE_MIN_WINDOW_TRADES??3),
+ minBuySol:Number(process.env.HYGIENE_MIN_BUY_SOL??0.18),
+ cooldownMs:Number(process.env.HYGIENE_RETRY_COOLDOWN_MS??120000),
+ maxAgeMs:Number(process.env.HYGIENE_MAX_MONITOR_MS??300000)
+});
 const apiKey=process.env.PUMPDEV_API_KEY||'';
 const port=Number(process.env.PORT||8787);
 const maxSubscriptions=Math.max(0,Math.min(1000,Number(process.env.MAX_TRACKED_TOKENS||8)));
@@ -2190,9 +2201,17 @@ function desiredPlan(now=Date.now()){
   t.dipResearchEligible=dipDiscovery.candidate(t.mint,now);
   t.dipResearchLastCoveredAt=entry?.lastCoveredAt??null;
  }
- // A timed-out pinned subscription is not immediately hammered again.
+ // A healthy *global* feed is required before diagnosing per-token silence.
+ // Preserve exposure monitoring even when there is little/no token volume.
+ const streamHealthy=feedHealth(now).status==='HEALTHY';
  const eligible=[...items.values()]
   .filter(t=>!t.retryAfter||t.retryAfter<=now)
+  .filter(t=>{
+   const risk=rugRisk.records.has(t.mint)?
+    rugRisk.assess(t.mint,{now,discovery:dipDiscovery.records.get(t.mint)}):null;
+   return subscriptionHygiene.evaluate(t,{now,feedHealthy:streamHealthy,
+    risk,protectedOpen:hasLegacyOpenExposure(t)}).eligible;
+  })
   .map(t=>{
    if(legacyNewEntriesEnabled)return t;
    // The live pipeline should not reserve provider capacity for old
@@ -2278,6 +2297,12 @@ function sync(){
   for(const mint of important)if(!selection.includes(mint)&&selection.length<maxSubscriptions)
    selection.push(mint);
  }
+ // Quota/stale recovery selectors must not bypass the risk/quiet-token
+ // exclusion policy; genuinely OPEN exposure keeps its coverage.
+ selection=selection.filter(mint=>{
+  const entry=subscriptionHygiene.excluded.get(mint);
+  return !entry||entry.until<=now||hasLegacyOpenExposure(items.get(mint));
+ });
  const want=new Set(selection);
  const remove=[...active].filter(m=>!want.has(m));
  const add=[...want].filter(m=>!active.has(m));
@@ -2291,9 +2316,12 @@ function sync(){
    dipDiscovery.coverage({mint,at:now,kind:'CLOSED',reason:'subscription_rotation'});
    queueDipDiscoverySave();
   }
+  const excluded=subscriptionHygiene.excluded.get(mint);
   record({type:'subscription_closed',mint,at:now,
-   reason:t?.entryDismissed?'manually_dismissed':
+   reason:excluded&&excluded.until>now?
+    'hygiene_'+excluded.reason:t?.entryDismissed?'manually_dismissed':
     isPinned(t||{mint})?'capacity_rotation_for_fresh_launch':'rotation_or_expiration',
+   evidence:excluded?.evidence??null,
    wasConfirmed:confirmed.has(mint)});
   if(t?.tracking&&!t.entryDismissed)coverageGap(t,now,'subscription_unsubscribed');
   active.delete(mint);confirmed.delete(mint);requestedAt.delete(mint);
@@ -3166,6 +3194,7 @@ function focusedDipView(now=Date.now()){
   mode:demo?'SYNTHETIC_DEMO':'RESEARCH',
   realOrdersEnabled:false,verifiedRealFills:0,
   legacyNewEntriesEnabled,
+  subscriptionHygiene:subscriptionHygiene.snapshot(now,15),
   pipeline:{
    totalLaunches:launches,
    activeSubscriptions:confirmed.size,
