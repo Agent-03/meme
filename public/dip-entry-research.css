@@ -1,0 +1,79 @@
+/* DR.4 observational research only; neutral risk-aware terminal presentation. */
+.dip-entry-lab{margin-top:9px;border:1px solid #3e4f66;border-radius:6px;
+ background:#0a121c;overflow:hidden}
+.dip-entry-title{list-style:none;cursor:pointer;display:flex;align-items:center;
+ justify-content:space-between;gap:9px;flex-wrap:wrap;padding:11px 12px;
+ background:#101a28}
+.dip-entry-title::-webkit-details-marker{display:none}
+.dip-entry-title>span:first-child{display:flex;flex-direction:column;gap:3px}
+.dip-entry-title small{font-size:9px;color:#92b5f8;letter-spacing:.8px}
+.dip-entry-title strong{font-size:13px;font-weight:900;color:#eaf4ff}
+.dip-entry-state{font-size:9px;color:#ddd0ac;border:1px solid #705c46;
+ padding:5px 7px;border-radius:4px;background:#27251f}
+.dip-entry-body{display:flex;flex-direction:column;gap:8px;padding:10px}
+.dip-entry-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.dip-entry-metrics>div{display:flex;flex-direction:column;gap:5px;
+ padding:9px;background:#101c29;border:1px solid #263d4f;border-radius:5px}
+.dip-entry-metrics small{font-size:9px;color:#95aabb}
+.dip-entry-metrics strong{font-size:19px;color:#edf9ff;font-variant-numeric:tabular-nums}
+#dipEntryHazards{color:#f29da9}
+#dipEntryUnknown{color:#e3c496}
+.dip-entry-cohorts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.dip-entry-cohorts>div{background:#111c2b;border:1px solid #315063;
+ padding:7px 9px;border-radius:5px;display:flex;justify-content:space-between;
+ align-items:center;gap:5px}
+.dip-entry-cohorts span{font-size:9px;color:#adc5d9}
+.dip-entry-cohorts strong{font-size:16px;font-variant-numeric:tabular-nums;
+ color:#c2dcff}
+.dip-entry-head{display:flex;justify-content:space-between;align-items:center;
+ flex-wrap:wrap;gap:8px;border-bottom:1px solid #294154;padding:8px 1px}
+.dip-entry-head strong{font-size:10px;color:#cde5f5;letter-spacing:.3px}
+.dip-entry-head a{font-size:9px;text-decoration:none;color:#74e6e3;
+ border:1px solid #297d8b;border-radius:5px;padding:6px 8px}
+.dip-entry-list{max-height:320px;overflow-y:auto;scrollbar-width:thin}
+.dip-entry-row{display:grid;grid-template-columns:minmax(105px,1fr)
+ minmax(95px,.8fr) minmax(165px,1.8fr) minmax(130px,1.1fr);
+ gap:8px;align-items:center;padding:10px 6px;
+ border-bottom:1px solid #283b4d}
+.dip-entry-row:last-child{border-bottom:0}
+.dip-entry-identity,.dip-entry-valuation,.dip-entry-risk{display:flex;
+ flex-direction:column;gap:3px;min-width:0}
+.dip-entry-identity a{color:#e7f6ff;font-weight:800;font-size:11px;
+ white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-decoration:none}
+.dip-entry-valuation strong{font-size:12px;color:#f4f9ff;font-variant-numeric:tabular-nums}
+.dip-entry-risk strong{font-size:9px;color:#e5c59b}
+.dip-entry-row[data-risk="CRITICAL_FLAGS_OBSERVED"] .dip-entry-risk strong{
+ color:#ff839a}
+.dip-entry-row small{font-size:9px;color:#8da9ba;overflow:hidden;
+ text-overflow:ellipsis}
+.dip-entry-models{display:flex;gap:4px;flex-wrap:wrap}
+.dip-entry-model{font-size:8px;color:#b8bfd8;padding:4px 5px;
+ border:1px solid #445165;border-radius:4px;background:#19202d}
+.dip-entry-model[data-status="OBSERVED"]{color:#9be7d7;
+ background:#17322e;border-color:#3c776b}
+.dip-entry-model[data-status="INVALIDATED"],
+.dip-entry-model[data-status="INTERRUPTED"]{
+ color:#f3a1b5;background:#301f2a;border-color:#814e62}
+.dip-entry-age{grid-column:1/-1}
+.dip-entry-events{max-height:210px;overflow-y:auto;scrollbar-width:thin;
+ border:1px solid #294358;border-radius:5px}
+.dip-entry-event{display:grid;grid-template-columns:1.1fr 1.3fr 1fr;
+ gap:8px;padding:8px;border-bottom:1px solid #263d4f;align-items:center}
+.dip-entry-event:last-child{border-bottom:0}
+.dip-entry-event span{font-size:9px;color:#d5e9ff;font-weight:800}
+.dip-entry-event small{font-size:9px;color:#9eb6c8}
+.dip-entry-disclosure{margin:2px 0 0;font-size:9px;line-height:1.5;color:#94a9b9}
+.dip-entry-empty{font-size:10px;color:#94b0bf;padding:10px}
+@media(max-width:1050px){
+ .dip-entry-row{grid-template-columns:minmax(110px,1fr) minmax(90px,.8fr)
+ minmax(165px,1.3fr)}
+ .dip-entry-risk{grid-column:1/-1}
+ .dip-entry-event{grid-template-columns:1fr 1fr}
+}
+@media(max-width:640px){
+ .dip-entry-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .dip-entry-cohorts{grid-template-columns:1fr}
+ .dip-entry-row{grid-template-columns:1fr 1fr}
+ .dip-entry-models{grid-column:1/-1}
+ .dip-entry-event{grid-template-columns:1fr}
+}
