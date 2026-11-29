@@ -26,6 +26,7 @@ import {MarketObservationLedger,applyHistoricalMarketEvent,
 import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
 import {DipStructureEngine} from './dip-structure.mjs';
+import {DipEntryResearchEngine} from './dip-entry-research.mjs';
 import {RugRiskEngine} from './rug-risk-intelligence.mjs';
 import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
@@ -48,7 +49,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|DIP_STRUCTURE_|DIP_ENTRY_RESEARCH_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -330,6 +331,56 @@ function journalDipStructureEvents(events){
  for(const receipt of events)record(receipt);
  // Flush state near any transition, even when active prices are sparse.
  saveDipStructure();
+}
+// DR.4 research-only frozen entry-model observations; no paper orders,
+// real orders, accounts or entry signals. One independent atomic checkpoint.
+const dipEntryResearchPath='.data/dip-entry-research.json';
+const dipEntryResearchRules={
+ enabled:process.env.DIP_ENTRY_RESEARCH_ENABLED!=='0',
+ minDepthPct:Number(process.env.DIP_ENTRY_RESEARCH_MIN_DEPTH_PCT??10),
+ maxDepthPct:Number(process.env.DIP_ENTRY_RESEARCH_MAX_DEPTH_PCT??30),
+ maxCandidateAgeMs:Number(process.env.DIP_ENTRY_RESEARCH_WINDOW_MS??90000),
+ continuationThresholdPct:Number(process.env.DIP_ENTRY_RESEARCH_BREAKOUT_PCT??5),
+ continuationMaxChasePct:Number(process.env.DIP_ENTRY_RESEARCH_MAX_CHASE_PCT??12)
+};
+let dipEntryResearch=new DipEntryResearchEngine(dipEntryResearchRules);
+let dipEntryResearchWarning=null,dipEntryResearchSaveTimer=null;
+if(!demo)try{
+ const saved=JSON.parse(readFileSync(dipEntryResearchPath,'utf8'));
+ dipEntryResearch=DipEntryResearchEngine.restore(saved,dipEntryResearchRules);
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  dipEntryResearchWarning='DR4 confirmation checkpoint unavailable: '+
+   String(error?.message||error).slice(0,130);
+  dipEntryResearch.rules.enabled=false;
+ }
+}
+function saveDipEntryResearch(){
+ if(demo||dipEntryResearchWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const temporary=dipEntryResearchPath+'.tmp';
+  writeFileSync(temporary,JSON.stringify(dipEntryResearch.serialize({
+   savedAt:Date.now()
+  })));
+  renameSync(temporary,dipEntryResearchPath);
+ }catch(error){
+  dipEntryResearchWarning='DR4 confirmation persistence failed: '+
+   String(error?.message||error).slice(0,130);
+  dipEntryResearch.rules.enabled=false;
+ }
+}
+function queueDipEntryResearchSave(){
+ if(demo||dipEntryResearchWarning||dipEntryResearchSaveTimer)return;
+ dipEntryResearchSaveTimer=setTimeout(()=>{
+  dipEntryResearchSaveTimer=null;saveDipEntryResearch();
+ },650);
+ dipEntryResearchSaveTimer.unref?.();
+}
+function journalDipEntryResearchEvents(events){
+ if(!events?.length)return;
+ for(const receipt of events)record(receipt);
+ saveDipEntryResearch();
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
 const sentimentPath='.data/market-sentiment.json';
@@ -1207,6 +1258,7 @@ async function shutdown(){
   saveDipDiscovery();
   saveRugRisk();
   saveDipStructure();
+  saveDipEntryResearch();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -1919,6 +1971,11 @@ function coverageGap(t,at,reason){
   journalDipStructureEvents(dipStructure.interrupt(t.mint,at,reason));
   queueDipStructureSave();
  }
+ if(dipEntryResearch.rules.enabled){
+  journalDipEntryResearchEvents(
+   dipEntryResearch.invalidateMint(t.mint,at,'DR1_COVERAGE_GAP_'+reason));
+  queueDipEntryResearchSave();
+ }
  if(dipDiscovery.rules.enabled){
   dipDiscovery.coverage({mint:t.mint,at,kind:'GAP',reason});queueDipDiscoverySave();
  }
@@ -2202,15 +2259,21 @@ function handleMessage(raw){
     // so a later fresh quote MUST NOT bridge the rejected observation.
     if(dipStructure.rules.enabled&&highCap&&!highCap.accepted&&
      highCap.reason!=='OUT_OF_ORDER_OR_DUPLICATE'){
-     journalDipStructureEvents(dipStructure.interrupt(t.mint,now,
-      'DR1_UNVERIFIED_OBSERVATION_'+(highCap.reason||'UNKNOWN')));
+     const failedReason='DR1_UNVERIFIED_OBSERVATION_'+(highCap.reason||'UNKNOWN');
+     journalDipStructureEvents(dipStructure.interrupt(t.mint,now,failedReason));
      queueDipStructureSave();
+     if(dipEntryResearch.rules.enabled){
+      journalDipEntryResearchEvents(
+       dipEntryResearch.invalidateMint(t.mint,now,failedReason));
+      queueDipEntryResearchSave();
+     }
     }
     // DR.3 only consumes accepted DR.1 price receipts. No historical
     // backfill, inferred candles, entries, or interaction with existing
     // account ledgers. Risk context is frozen at the exact transition.
     if(dipStructure.rules.enabled&&highCap?.accepted){
      const source=dipDiscovery.records.get(t.mint);
+     const riskAtReceipt=rugRisk.assess(t.mint,{now,discovery:source});
      const result=dipStructure.observe({
       mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
       sourceSegment:source?.segment,sequence:t.paperSeq,
@@ -2219,10 +2282,41 @@ function handleMessage(raw){
       feedHealthy:healthyTrade,
       side:trade.side,sol:trade.sol,wallet:trade.wallet,
       name:t.name,symbol:t.symbol,creator:t.creator,
-      risk:rugRisk.assess(t.mint,{now,discovery:source})
+      risk:riskAtReceipt
      });
      if(result.accepted)queueDipStructureSave();
      journalDipStructureEvents(result.events);
+     if(dipEntryResearch.rules.enabled){
+      // DR.3's bounded record cache can evict ANOTHER mint on this
+      // receipt. Revoke that mint's pending DR.4 confirmation rather
+      // than leaving an orphaned model with unknown price coverage.
+      for(const receipt of result.events)if(
+       receipt.mint!==t.mint&&
+       (receipt.type==='dip_price_segment_interrupted'||
+        receipt.type==='dip_episode_closed')){
+       journalDipEntryResearchEvents(
+        dipEntryResearch.invalidateMint(receipt.mint,now,
+         'DR3_OTHER_MINT_RESEARCH_EVICTED'));
+      }
+      if(result.accepted){
+       const confirmation=dipEntryResearch.observe({
+        mint:t.mint,at:now,fdvUsd:highCap.fdvUsd,
+        sourceSegment:source?.segment,sequence:t.paperSeq,
+        sourceAccepted:result.accepted,feedHealthy:healthyTrade,
+        side:trade.side,wallet:trade.wallet,
+        structureRecord:dipStructure.records.get(t.mint),
+        structureEvents:result.events,
+        risk:riskAtReceipt
+       });
+       if(confirmation.accepted)queueDipEntryResearchSave();
+       journalDipEntryResearchEvents(confirmation.events);
+      }else{
+       journalDipEntryResearchEvents(
+        dipEntryResearch.invalidateMint(t.mint,now,
+         'DR3_REJECTED_CAUSAL_PRICE_RECEIPT'));
+       queueDipEntryResearchSave();
+      }
+     }
     }
     const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
@@ -2275,9 +2369,11 @@ marketObservations.markRestart(Date.now());
 dipDiscovery.markRestart(Date.now());
 rugRisk.markRestart(Date.now());
 dipStructure.markRestart(Date.now());
+journalDipEntryResearchEvents(dipEntryResearch.markRestart(Date.now()));
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
 if(rugRisk.rules.enabled)saveRugRisk();
 if(dipStructure.rules.enabled)saveDipStructure();
+if(dipEntryResearch.rules.enabled)saveDipEntryResearch();
 marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
@@ -2627,6 +2723,8 @@ function state(){
    storageWarning:rugRiskWarning},
   dipStructure:{...dipStructure.summary({now,limit:20}),
    storageWarning:dipStructureWarning},
+  dipEntryResearch:{...dipEntryResearch.summary({now,limit:20}),
+   storageWarning:dipEntryResearchWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2727,7 +2825,8 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
  ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
  ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css'],
- ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css']]);
+ ['/dip-structure.js','dip-structure.js'],['/dip-structure.css','dip-structure.css'],
+ ['/dip-entry-research.js','dip-entry-research.js'],['/dip-entry-research.css','dip-entry-research.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -2805,6 +2904,49 @@ createServer(async(req,res)=>{
   if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
    return reply(res,400,{error:'Unsupported format'});
   return reply(res,200,{...report,storageWarning:rugRiskWarning});
+ }
+ if(req.method==='GET'&&u.pathname==='/api/dip-entry-research'){
+  const now=Date.now(),mint=u.searchParams.get('mint');
+  if(mint!==null){
+   if(!isValidMint(mint))return reply(res,400,{error:'Valid mint required'});
+   const found=[...dipEntryResearch.groups.values()]
+    .filter(x=>x.mint===mint).sort((a,b)=>b.at-a.at);
+   if(!found.length)return reply(res,404,{error:'No DR4 research evidence for mint'});
+   return reply(res,200,{mint,researchOnly:true,controlsTrading:false,
+    entryApproved:false,groups:found.slice(0,40),
+    events:dipEntryResearch.events.filter(e=>e.mint===mint).slice(-60)});
+  }
+  const result=dipEntryResearch.summary({now,limit:50});
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['event_id','at','mint','event_type','episode_id',
+    'source_segment','structural_screen','depth_pct','reclaim_fdv_usd',
+    'reclaim_low_fdv_usd','reclaim_peak_fdv_usd','model',
+    'model_status','model_observed_fdv_usd','group_status',
+    'risk_at_reclaim','risk_at_event','critical_risk_flags',
+    'risk_unknowns','action','paper_entry','entry_approved'];
+   const csvCell=x=>{
+    const v=x==null?'':String(x);
+    const safe=/^\s*[=+@\-]/.test(v)&&
+     !/^\s*-?\d+(?:\.\d+)?$/.test(v)?"'"+v:v;
+    return '"'+safe.replaceAll('"','""')+'"';
+   };
+   const rows=dipEntryResearch.events.map(e=>[
+    e.id,e.at,e.mint,e.type,e.episodeId,e.sourceSegment,
+    e.structuralScreen,e.depthPct,e.reclaimFdvUsd,e.lowFdvUsd,
+    e.peakFdvUsd,e.model,e.modelStatus,e.observedFdvUsd,
+    e.status,e.riskAtReclaim?.classification,
+    e.riskAtObservation?.classification,
+    e.riskAtObservation?.riskFlags?.join('|'),
+    e.riskAtObservation?.unknowns?.join('|'),
+    e.action,e.paperEntry,e.entryApproved].map(csvCell).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="dip-entry-models-dr4.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(csvCell).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,{...result,storageWarning:dipEntryResearchWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-structure'){
   const now=Date.now(),mint=u.searchParams.get('mint');
