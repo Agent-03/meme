@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtemp,rm,readFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {spawn} from 'node:child_process';
 
 const preload=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
@@ -13,7 +13,7 @@ const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 test('DR3 real-server integration: covered impulse, 29% dip, stabilization, flow reclaim, receipts, original accounts untouched',
  {timeout:29000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-dr3-'));
- const child=spawn(process.execPath,['--import',preload,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(preload).href,server],{
   cwd,env:{...process.env,PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',FOCUS_MODE:'1',
    TEST_MOCK_DIP_PULLBACK:'1',DIP_DISCOVERY_ENABLED:'1',
