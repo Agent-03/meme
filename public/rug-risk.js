@@ -34,7 +34,7 @@
    'RESEARCH STORAGE ERROR · '+data.storageWarning:
    data.rpc?.invalidUrl?'RPC CONFIGURATION INVALID · no on-chain scans':
    data.rpc?.configured?
-    'Solana RPC connected by configuration · '+count(c.scansCompleted)+
+    'Solana RPC configured (connection not guaranteed) · '+count(c.scansCompleted)+
     ' scans completed · '+count(c.scansFailed)+' failed':
     'Solana RPC not configured · mint authorities and concentration UNKNOWN; '+
     'observed exact-creator selling and provider pool models can still be researched.';
