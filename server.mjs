@@ -1708,7 +1708,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
  const prior=paperPositions.get(t.mint)||null;
  const capacityBlocked=!prior&&paperStats().active>=maxPaperPositions;
  if(!prior&&feedHealth(now).newEntriesPaused)return false;
- if(!prior&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!isNewTrade&&!isPinned(t))return false;
  const lastTrade=t.totals?.lastObservedAt??null;
  // Require a cap from the SAME observed trade for a paper fill.
@@ -1789,7 +1789,7 @@ function updatePaper(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSo
 function updateFirstAlert(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!firstAlertRules.enabled)return false;
  const prior=firstAlertPositions.get(t.mint)||null;
- if(!prior&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1867,7 +1867,7 @@ function updateSelectiveFirstAlert(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null){
  if(!selectiveRules.enabled)return false;
  const prior=selectivePositions.get(t.mint)||null;
- if(!prior&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1896,7 +1896,7 @@ function updateSelectiveV21(t,now=Date.now(),isNewTrade=false,
  tradeSide=null,tradeCapSol=null,newAlert=false,executionEvidence=null,tradeSol=null){
  if(!v21Rules.enabled)return false;
  const prior=v21Positions.get(t.mint)||null;
- if(!prior&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!newAlert&&!isNewTrade)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
  const fdvUsd=Number.isFinite(cap)&&Number.isFinite(solUsd)&&solUsd>0?cap*solUsd:null;
@@ -1957,7 +1957,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
  if(!runnerHoldRules.enabled)return false;
  const firstAlert=firstAlertPositions.get(t.mint)||null;
  const prior=runnerHoldPositions.get(t.mint)||null;
- if(!prior&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&prior?.status!=='OPEN')return false;
  if(!prior&&!(isNewTrade&&firstAlert?.status==='OPEN'&&
   firstAlert.entrySequence===(t.paperSeq??0)&&firstAlert.openedAt===now))return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
@@ -1988,7 +1988,7 @@ function updateRunnerHold(t,now=Date.now(),isNewTrade=false,tradeSide=null,trade
 function updateFirstRunner(t,now=Date.now(),isNewTrade=false,tradeSide=null,tradeCapSol=null,executionEvidence=null){
  if(!firstRunnerRules.enabled)return false;
  const previous=firstRunnerPositions.get(t.mint)||null;
- if(!previous&&!legacyNewEntriesEnabled)return false;
+ if(!legacyNewEntriesEnabled&&previous?.status!=='OPEN')return false;
  const signal=t.pendingFirstRunnerSignal??null;
  if(!previous&&!signal)return false;
  const cap=isNewTrade?tradeCapSol:t.capSol;
