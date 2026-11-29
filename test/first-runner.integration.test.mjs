@@ -4,7 +4,7 @@ import {mkdtemp,rm,readFile,mkdir,writeFile} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 const MINT='AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAApump';
 const server=fileURLToPath(new URL('../server.mjs',import.meta.url));
 const mock=fileURLToPath(new URL('./mock-provider.mjs',import.meta.url));
@@ -12,7 +12,7 @@ const wait=t=>new Promise(resolve=>setTimeout(resolve,t));
 test('confirmed runner signal triggers earlier independent paper entry without an Entries pin or backfill',
  {timeout:25000},async()=>{
  const cwd=await mkdtemp(join(tmpdir(),'meme-first-runner-'));
- const child=spawn(process.execPath,['--import',mock,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(mock).href,server],{
   cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
    MAX_TRACKED_TOKENS:'8',PAPER_TRADING_ENABLED:'0',
@@ -113,7 +113,7 @@ test('first-runner-only open state restores without inventing Entries pin or ret
  };
  await writeFile(join(cwd,'.data/first-runner-positions.json'),
   JSON.stringify({version:1,positions:[historical]}));
- const child=spawn(process.execPath,['--import',paused,server],{
+ const child=spawn(process.execPath,['--import',pathToFileURL(paused).href,server],{
   cwd,env:{...process.env,FOCUS_MODE:'0',PORT:'0',PUMPDEV_API_KEY:'fixture-key',
    SOL_USD_PRICE:'100',JOURNAL_DIR:join(cwd,'.data/journal'),
    FIRST_RUNNER_ENABLED:'1'},
