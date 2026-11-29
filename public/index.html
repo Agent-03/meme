@@ -9,10 +9,12 @@
 <link rel="stylesheet" href="/terminal-theme.css">
 <link rel="stylesheet" href="/sentiment-study.css">
 <link rel="stylesheet" href="/dip-discovery.css">
+<link rel="stylesheet" href="/rug-risk.css">
 <script src="/sentiment-timeline.js" defer></script>
 <script src="/terminal-dashboard.js" defer></script>
 <script src="/sentiment-study.js" defer></script>
 <script src="/dip-discovery.js" defer></script>
+<script src="/rug-risk.js" defer></script>
 <script src="/app.js" defer></script>
 </head>
 <body>
@@ -195,6 +197,24 @@
     <div class="dip-discovery-list" id="dipDiscoveryList">
      <p class="dip-empty">Waiting for confirmed, FX-valid high-cap observations…</p>
     </div>
+    <section class="rug-risk-research" aria-labelledby="rugRiskPanelTitle">
+     <div class="dip-risk-head">
+      <div><span>DR.2 · OBSERVATIONAL SAFETY INTELLIGENCE</span>
+       <h3 id="rugRiskPanelTitle">RUG RISK INTELLIGENCE</h3></div>
+      <a href="/api/rug-risk?format=csv" download="rug-risk-dr2.csv">EXPORT RISK RECEIPTS</a>
+     </div>
+     <div class="rug-risk-metrics">
+      <div><span>HIGH-RISK FLAGS</span><strong id="rugRiskHigh">—</strong></div>
+      <div><span>CAUTION</span><strong id="rugRiskCaution">—</strong></div>
+      <div><span>INCOMPLETE</span><strong id="rugRiskUnknown">—</strong></div>
+      <div><span>NO CRITICAL FLAGS OBSERVED</span><strong id="rugRiskNoFlags">—</strong></div>
+     </div>
+     <p id="rugRiskRpcStatus" class="rug-risk-source">On-chain RPC: checking configuration…</p>
+     <div id="rugRiskRecords" class="rug-risk-list" aria-label="Mint authority, creator, holder and reserve evidence">
+      <p class="rug-risk-empty">No high-cap trade-flow evidence collected yet.</p>
+     </div>
+     <p id="rugRiskCaveat" class="rug-risk-caveat">All clear is never assumed. Holder wallets, pool ownership, transfer restrictions and executable exits may remain unknown. Dip Reclaim entries are DISABLED.</p>
+    </section>
     <p class="dip-discovery-warning" id="dipDiscoveryWarning">
      Candidate monitoring only. No verified holder, authority, or exit-liquidity checks yet. A market-cap observation does not prove a safe entry or executable sale.
     </p>

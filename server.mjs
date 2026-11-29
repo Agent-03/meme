@@ -25,6 +25,8 @@ import {MarketObservationLedger,applyHistoricalMarketEvent,
  streamMarketObservationJournal} from './market-observations.mjs';
 import {MarketSentimentEngine} from './market-sentiment.mjs';
 import {DipDiscoveryEngine,applyDipHistoricalEvent} from './dip-discovery.mjs';
+import {RugRiskEngine} from './rug-risk-intelligence.mjs';
+import {SolanaRugRpcProvider} from './onchain-risk-provider.mjs';
 import {captureSentimentAtSignal,stampSentimentOnNewPosition,
  buildSentimentStrategyReport,sentimentStudyCsv,sentimentDecisionCsv} from './sentiment-strategy-study.mjs';
 import {advanceRunnerHoldLedger,runnerHoldSummary,summarizeRunnerHold,DEFAULT_RUNNER_HOLD_RULES} from './runner-hold.mjs';
@@ -45,7 +47,7 @@ try{
   const key=m[1],value=m[2].trim();
   // Local .env is authoritative for the experiment modes: a stale shell
   // variable previously caused FOCUS_MODE=1 to run as false. Do not expose keys.
-  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
+  const experimentConfig=/^(FOCUS_|FIRST_ALERT_PAPER_ENABLED$|FIRST_ALERT_ACCOUNT_|FIRST_ALERT_STUDY_|DIP_DISCOVERY_|RUG_RISK_|SELECTIVE_FIRST_ALERT_ENABLED$|SELECTIVE_V21_|PAPER_ACCOUNT_|RUNNER_HOLD_ENABLED$)/.test(key);
   if(experimentConfig){
    if(process.env[key]!==undefined&&process.env[key]!==value)envOverrides.push(key);
    process.env[key]=value;
@@ -68,7 +70,8 @@ let dashboardActivitySequence=0;
 const DASHBOARD_ACTIVITY_TYPES=new Set([
  'launch','trade','entry_signal','research_signal',
  'first_alert_trade','first_alert_study_trade','selective_first_alert_trade','selective_v21_trade',
- 'coverage_gap','feed_health_transition','market_sentiment_transition'
+ 'coverage_gap','feed_health_transition','market_sentiment_transition',
+ 'rug_risk_snapshot'
 ]);
 function record(event){
  if(!shuttingDown&&event&&DASHBOARD_ACTIVITY_TYPES.has(event.type)){
@@ -184,6 +187,96 @@ async function recoverDipDiscoveryTail(){
   dipDiscoveryWarning='DR1 tail recovery failed (no fabricated data): '+
    String(error?.message||error).slice(0,100);
   dipDiscovery.rules.enabled=false;
+ }
+}
+// DR.2 independent, strictly read-only rug-risk intelligence.
+// Unknown on-chain, related-wallet, and sell-route evidence NEVER means safe.
+const rugRiskPath='.data/rug-risk-intelligence.json';
+const rugRiskRules={
+ enabled:process.env.RUG_RISK_ENABLED!=='0',
+ maxScansPerHour:Number(process.env.RUG_RISK_RPC_MAX_SCANS_PER_HOUR??90),
+ rpcRecheckMs:Number(process.env.RUG_RISK_RPC_RECHECK_MS??180000),
+ rpcErrorRetryMs:Number(process.env.RUG_RISK_RPC_ERROR_RETRY_MS??60000),
+ creatorCautionSellSol:Number(process.env.RUG_RISK_CREATOR_SELL_CAUTION_SOL??1.25),
+ creatorHighRiskSellSol:Number(process.env.RUG_RISK_CREATOR_SELL_HIGH_SOL??5)
+};
+let rugRisk=new RugRiskEngine(rugRiskRules);
+let rugRiskCheckpoint=null,rugRiskWarning=null,rugRiskSaveTimer=null;
+if(!demo)try{
+ const checkpoint=JSON.parse(readFileSync(rugRiskPath,'utf8'));
+ rugRisk=RugRiskEngine.restore(checkpoint,rugRiskRules);
+ rugRiskCheckpoint=checkpoint;
+}catch(error){
+ if(error?.code!=='ENOENT'){
+  rugRiskWarning='DR2 rug risk checkpoint unavailable: '+
+   String(error?.message||error).slice(0,130);
+  rugRisk.rules.enabled=false;
+ }
+}
+const rugRpc=new SolanaRugRpcProvider({
+ rpcUrl:process.env.RUG_RISK_RPC_URL||process.env.SOLANA_RPC_URL||null,
+ timeoutMs:Number(process.env.RUG_RISK_RPC_TIMEOUT_MS??4500)
+});
+let rugRiskScanning=false;
+function saveRugRisk(){
+ if(demo||rugRiskWarning)return;
+ try{
+  mkdirSync('.data',{recursive:true});
+  const file=rugRiskPath+'.tmp';
+  writeFileSync(file,JSON.stringify(rugRisk.serialize({savedAt:Date.now()})));
+  renameSync(file,rugRiskPath);
+ }catch(error){
+  rugRiskWarning='DR2 rug risk persistence failed: '+
+   String(error?.message||error).slice(0,130);
+  rugRisk.rules.enabled=false;
+ }
+}
+function queueRugRiskSave(){
+ if(demo||rugRiskWarning||rugRiskSaveTimer)return;
+ rugRiskSaveTimer=setTimeout(()=>{rugRiskSaveTimer=null;saveRugRisk()},600);
+ rugRiskSaveTimer.unref?.();
+}
+// All three RPC methods are read-only; calls only occur for real monitored
+// high-cap tokens, with no full-wallet scan or fabricated historical data.
+async function refreshRugRisk(){
+ if(demo||!rugRisk.rules.enabled||!rugRpc.configured||rugRiskScanning)return;
+ const now=Date.now();
+ if(feedHealth(now).status!=='HEALTHY')return;
+ const candidates=[...dipDiscovery.records.values()].filter(t=>
+  Number.isFinite(t.firstAbove15kAt)&&t.coverageStatus==='CONFIRMED'&&
+  dipDiscovery.candidate(t.mint,now)&&
+  items.has(t.mint)&&confirmed.has(t.mint));
+ candidates.sort((a,b)=>
+  (rugRisk.records.get(a.mint)?.onchainAt??0)-
+  (rugRisk.records.get(b.mint)?.onchainAt??0)||
+  (b.lastCoveredAt??0)-(a.lastCoveredAt??0)||
+  a.mint.localeCompare(b.mint));
+ const selected=candidates.find(t=>now>=
+  (rugRisk.records.get(t.mint)?.nextScanAt??0));
+ if(!selected||!rugRisk.markScanStarted(selected.mint,now))return;
+ rugRiskScanning=true;queueRugRiskSave();
+ try{
+  const receipt=await rugRpc.scanMint(selected.mint,{now});
+  rugRisk.acceptOnchain(selected.mint,receipt,Date.now());
+  const summary=rugRisk.assess(selected.mint,{
+   now:Date.now(),discovery:dipDiscovery.records.get(selected.mint)
+  });
+  record({type:'rug_risk_snapshot',mint:selected.mint,at:Date.now(),
+   source:'READONLY_SOLANA_RPC',
+   status:summary.riskStatus,flags:summary.riskFlags,
+   unknowns:summary.unknowns,
+   sourceSlot:receipt.authority?.slot??null,
+   partialErrors:receipt.partialErrors??[],researchOnly:true});
+ }catch(error){
+  const message=String(error?.message||'RPC_UNAVAILABLE');
+  rugRisk.markScanFailure(selected.mint,Date.now(),
+   message.startsWith('RPC_')?message:'RPC_FAILED');
+  record({type:'rug_risk_snapshot',mint:selected.mint,at:Date.now(),
+   source:'READONLY_SOLANA_RPC',status:'INCOMPLETE',
+   reason:message.startsWith('RPC_')?message:'RPC_FAILED',
+   researchOnly:true});
+ }finally{
+  rugRiskScanning=false;queueRugRiskSave();emit();
  }
 }
 // Phase B observes Phase A only; no strategy or funded-account path reads this.
@@ -1060,6 +1153,7 @@ async function shutdown(){
   saveMarketSentiment();
   saveFirstAlertStudy();
   saveDipDiscovery();
+  saveRugRisk();
   if(ws&&ws.readyState===1)ws.close();
   shuttingDown=true;
   const finalJournal=journal?await journal.close():null;
@@ -2029,6 +2123,21 @@ function handleMessage(raw){
      updateObservedCrossing(t,now,trade.capSol*solUsd);
     t.paperSeq=(t.paperSeq??0)+1;
     const executionEvidence=captureExecutionEvidence(e,trade,solUsd,now);
+    // DR.2 observes the same already-deduplicated received trade; it never
+    // alters the First Alert / Selective signal or cash/account paths.
+    if(rugRisk.rules.enabled&&
+     Number.isFinite(dipDiscovery.records.get(t.mint)?.firstAbove15kAt)){
+     const accepted=rugRisk.observeTrade({
+      mint:t.mint,at:now,side:trade.side,wallet:trade.wallet,
+      sol:trade.sol,creator:t.creator,
+      confirmed:confirmed.has(t.mint)&&t.tracking,
+      feedHealthy:healthyTrade,
+      // DR.2 does not convert stale SOL/USD to a fresh liquidity estimate.
+      executionEvidence:Number.isFinite(solUsdTime)&&solUsdTime<=now&&
+       now-solUsdTime<=90000?executionEvidence:null
+     });
+     if(accepted)queueRugRiskSave();
+    }
     const changed=assess(t,now,true,trade.side,trade.capSol,executionEvidence,trade.sol);
     if(t.stage==='REJECTED'||t.stage==='EXPIRED'||changed)sync();
    }
@@ -2078,7 +2187,9 @@ await recoverMarketObservationTail();
 await recoverDipDiscoveryTail();
 marketObservations.markRestart(Date.now());
 dipDiscovery.markRestart(Date.now());
+rugRisk.markRestart(Date.now());
 if(dipDiscovery.rules.enabled)saveDipDiscovery();
+if(rugRisk.rules.enabled)saveRugRisk();
 marketSentiment.startSession(Date.now());
 // Create the initial durable checkpoint BEFORE receiving live data, so a
 // crash in the first five seconds still has a cursor for journal-tail replay.
@@ -2237,6 +2348,11 @@ setInterval(()=>{
  recordMarketEvents(marketObservations.checkpoints(Date.now()));emit();
 },1000).unref?.();
 setInterval(()=>updateMarketSentiment(Date.now()),2500).unref?.();
+// DR.2 background reads ONLY; throttle each candidate and honor provider health.
+setInterval(()=>{void refreshRugRisk().catch(error=>{
+  rugRiskWarning=rugRiskWarning||
+   'DR2 risk refresh interrupted: '+String(error?.message||error).slice(0,90);
+})},2500).unref?.();
 function state(){
  const now=Date.now(),health=feedHealth(now);
  const plan=desiredPlan(now),desired=new Set(plan.mints);
@@ -2418,6 +2534,9 @@ function state(){
   dipDiscovery:{...dipDiscovery.summary({now,limit:20}),
    subscription:plan.highCapResearch,
    storageWarning:dipDiscoveryWarning},
+  rugRisk:{...rugRisk.summary({now,discovery:dipDiscovery,limit:20,
+   rpcConfigured:rugRpc.configured,rpcInvalidUrl:rugRpc.invalidConfiguredUrl}),
+   storageWarning:rugRiskWarning},
   paperAccountFirstAlert:firstAlertPaperAccount(firstAlertPositions,firstAlertAccountRules),
   selectiveFirstAlert:summarizeSelectiveFirstAlert(selectivePositions,firstAlertPositions,selectiveRules.enabled),
   selectiveV21:summarizeSelectiveV21(v21Positions,firstAlertPositions,v21Rules.enabled),
@@ -2516,7 +2635,8 @@ const assets=new Map([['/','index.html'],['/app.js','app.js'],['/app.css','app.c
  ['/sentiment-timeline.js','sentiment-timeline.js'],['/terminal-dashboard.js','terminal-dashboard.js'],
  ['/terminal-theme.css','terminal-theme.css'],
  ['/sentiment-study.js','sentiment-study.js'],['/sentiment-study.css','sentiment-study.css'],
- ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css']]);
+ ['/dip-discovery.js','dip-discovery.js'],['/dip-discovery.css','dip-discovery.css'],
+ ['/rug-risk.js','rug-risk.js'],['/rug-risk.css','rug-risk.css']]);
 const headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'};
 createServer(async(req,res)=>{
  const u=new URL(req.url,'http://localhost');
@@ -2552,6 +2672,48 @@ createServer(async(req,res)=>{
   if(format!==null&&format!=='json')
    return reply(res,400,{error:'format must be json or csv'});
   return reply(res,200,buildSentimentStrategyReport(maps));
+ }
+ if(req.method==='GET'&&u.pathname==='/api/rug-risk'){
+  const now=Date.now(),mint=u.searchParams.get('mint');
+  const report=rugRisk.summary({now,discovery:dipDiscovery,
+   limit:rugRisk.rules.maxRecords,
+   rpcConfigured:rugRpc.configured,rpcInvalidUrl:rugRpc.invalidConfiguredUrl});
+  if(mint!==null){
+   if(!isValidMint(mint))return reply(res,400,{error:'Valid mint required'});
+   const result=rugRisk.records.has(mint)?
+    rugRisk.assess(mint,{now,discovery:dipDiscovery.records.get(mint)}):null;
+   if(!result)return reply(res,404,{error:'No DR2 risk evidence for this mint'});
+   return reply(res,200,result);
+  }
+  if(u.searchParams.get('format')==='csv'){
+   const headings=['mint','risk_status','risk_flags','cautions','unknowns',
+    'rpc_at','token_program','mint_authority_active','freeze_authority_active',
+    'token_extensions','top1_account_pct','top10_account_pct',
+    'creator_sells_60s_sol','creator_sell_share',
+    'provider_reserve_usd','modelled_50_usd_sell_impact_pct',
+    'entry_approved','exit_verified'];
+   const cell=v=>{
+    const raw=v==null?'':String(v);
+    const safe=/^\s*[=+@\-]/.test(raw)&&!/^-[0-9.]+$/.test(raw)?
+     "'"+raw:raw;
+    return '"'+safe.replaceAll('"','""')+'"';
+   };
+   const rows=report.records.map(t=>[
+    t.mint,t.riskStatus,t.riskFlags.join('|'),t.cautions.join('|'),
+    t.unknowns.join('|'),t.latestChainScanAt,t.authority?.tokenProgram,
+    !!t.authority?.mintAuthority,!!t.authority?.freezeAuthority,
+    (t.authority?.extensions||[]).join('|'),t.holders?.top1Pct,
+    t.holders?.top10Pct,t.flow?.creatorSellSol,t.flow?.creatorSellShare,
+    t.liquidity?.reserveQuoteUsd,t.liquidity?.modeledSellImpactPct,
+    t.entryApproved,t.exitVerified].map(cell).join(','));
+   res.writeHead(200,{'Content-Type':'text/csv; charset=utf-8',
+    'Content-Disposition':'attachment; filename="rug-risk-dr2.csv"',
+    'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'});
+   return res.end([headings.map(cell).join(','),...rows].join('\n'));
+  }
+  if(u.searchParams.has('format')&&u.searchParams.get('format')!=='json')
+   return reply(res,400,{error:'Unsupported format'});
+  return reply(res,200,{...report,storageWarning:rugRiskWarning});
  }
  if(req.method==='GET'&&u.pathname==='/api/dip-discovery'){
   const result={...dipDiscovery.summary({now:Date.now(),limit:100}),

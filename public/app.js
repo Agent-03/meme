@@ -876,6 +876,7 @@ function render(){
  renderMarketSentiment();
  window.MemeSentimentStudy?.render(state.sentimentResearch);
  window.MemeDipDiscovery?.render(state.dipDiscovery);
+ window.MemeRugRisk?.render(state.rugRisk);
  renderFocusPortfolio();
  const online=!!state.connected&&!offline;
  $('connection').classList.toggle('connected',online);
