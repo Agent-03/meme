@@ -24,7 +24,6 @@ const models={FLOW_RECLAIM:'Flow reclaim',RETEST_BOUNCE:'Retest bounce',
  CONTINUATION_BREAK:'Continuation break'};
 const activeStage=new Set(['IMPULSE_OBSERVED','PULLBACK_OBSERVED',
  'STABILIZING_PRICE','RECLAIM_FLOW_OBSERVED']);
-const modelTarget=100; // R.9 default gate; this is NOT a profitable trade threshold.
 let current=null,filter='all',selected=null,inflight=false,rerun=false,down=false;
 let pipelineSearch='',pipelineSelected=null,lastRefresh=0;
 function stageText(s){
@@ -51,7 +50,8 @@ function safeImage(url){
   const u=new URL(url);
   if(u.protocol!=='https:'||u.username||u.password)return null;
   const host=u.hostname.toLowerCase();
-  if(['localhost','127.0.0.1','::1'].includes(host)||host.endsWith('.local'))return null;
+  if(['localhost','127.0.0.1','::1'].includes(host)||host.endsWith('.local')||
+     host.startsWith('[')||/^(?:10|127|0|192\.168|169\.254|172\.(?:1[6-9]|2\d|3[01]))\./.test(host))return null;
   return u.href;
  }catch{return null}
 }
@@ -60,6 +60,8 @@ function avatar(token,size='normal'){
  const fallback=el('span','avatar-fallback',abbreviate(token.symbol||token.name));
  wrap.append(fallback);
  const src=safeImage(token.imageUrl);
+ wrap.dataset.src=src||'';
+ wrap.dataset.symbol=String(token.symbol||token.name||'');
  if(src){
   const img=document.createElement('img');
   img.alt='';
@@ -392,6 +394,9 @@ function renderCandidates(data){
 }
 function renderModels(data){
  const rows=Array.isArray(data.models)?data.models:[];
+ const modelTarget=Number.isSafeInteger(data.researchControls?.minModeledCloses)&&
+  data.researchControls.minModeledCloses>0?
+  data.researchControls.minModeledCloses:null;
  const frag=document.createDocumentFragment();
  for(const m of rows){
   const card=el('article','model-row');
@@ -414,10 +419,11 @@ function renderModels(data){
   const progress=el('div','model-progress');
   const label=el('div','progress-label');
   label.append(el('span',null,'MODELED SAMPLE COLLECTION'),
-   el('b',null,fmt(m.completed)+' / '+modelTarget));
+   el('b',null,fmt(m.completed)+' / '+(modelTarget===null?'—':fmt(modelTarget))));
   const track=el('div','progress-track');
   const fill=el('span','progress-fill');
-  fill.style.width=Math.max(0,Math.min(100,100*(m.completed||0)/modelTarget))+'%';
+  fill.style.width=modelTarget===null?'0%':
+   Math.max(0,Math.min(100,100*(m.completed||0)/modelTarget))+'%';
   track.append(fill);progress.append(label,track);
   const line=el('div','model-note',
    fmt(m.attempts)+' candidate attempts · '+fmt(m.blocked)+' blocked · '+
