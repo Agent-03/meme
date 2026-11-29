@@ -160,3 +160,14 @@ buyer enrichment does not bypass the buyer admission requirement.
 
 Inspect activeTotal, activeSettings, filteredCounts, imageCoverage and
 counters from /api/mi/tokens?active=1. No destructive data reset required.
+
+## MI.2D — 100 ms local live delivery
+
+The browser uses /api/mi/live (server-sent events). A shared 100 ms
+sampler publishes changed registry snapshots, with heartbeat, bounded
+clients and backpressure handling. Browser card age/expiry checks run
+at 100 ms; the fallback HTTP poll runs every second when disconnected.
+External DEX and buyer request intervals and quotas remain unchanged.
+Market/buyer receipt timestamps are displayed separately and are not
+advanced by the local transport. This is not a 100 ms exchange feed:
+actual market data can only change when a provider supplies observations.
