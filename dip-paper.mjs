@@ -47,8 +47,9 @@ export class DipPaperEngine{
   this.unresolved=0;this.closed=0;this.exitAttempts=0;
  }
  event(type,at,extra={}){
-  const e={version:DIP_PAPER_VERSION,id:++this.lastEventId,
-   type,at,...extra,system:'DR5_HYPOTHETICAL_PAPER',
+  const e={version:DIP_PAPER_VERSION,
+   type,at,...extra,id:++this.lastEventId,
+   system:'DR5_HYPOTHETICAL_PAPER',
    source:'RECEIVED_COVERED_PRICE_WITH_PROVIDER_RESERVES',
    controlsTrading:false,realOrder:false,
    entryApproved:false,executionVerified:false};
@@ -82,7 +83,7 @@ export class DipPaperEngine{
     }
     this.pending.set(id,proposal);
     result.push(this.event('dip_paper_candidate_created',e.at,{
-     id,model:e.model,mint:e.mint,groupId:e.groupId,
+     candidateId:id,model:e.model,mint:e.mint,groupId:e.groupId,
      nextTradeRequired:true,neverSameEventFill:true
     }));
    }
@@ -100,7 +101,7 @@ export class DipPaperEngine{
  block(p,at,reason){
   this.blocked++;this.accounts[p.model].blocked++;
   return this.event('dip_paper_entry_blocked',at,{
-   id:p.id,model:p.model,mint:p.mint,groupId:p.groupId,
+   candidateId:p.id,model:p.model,mint:p.mint,groupId:p.groupId,
    reason,modeledFill:false,verifiedFill:false
   });
  }
