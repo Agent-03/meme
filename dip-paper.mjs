@@ -237,9 +237,11 @@ export class DipPaperEngine{
    const open=[...this.positions.values()].filter(x=>
     x.model===p.model&&x.status==='OPEN').length;
    if(open>=this.rules.maxOpenPerModel||
-    account.cashUsd+1e-7<this.rules.stakeUsd){
+    account.cashUsd+1e-7<this.rules.stakeUsd||
+    this.positions.size>=this.rules.maxPositions){
     this.pending.delete(p.id);
-    events.push(this.block(p,at,'ACCOUNT_CAPACITY_OR_CASH'));
+    events.push(this.block(p,at,this.positions.size>=this.rules.maxPositions?
+     'DURABLE_PAPER_LEDGER_CAPACITY_REACHED':'ACCOUNT_CAPACITY_OR_CASH'));
     continue;
    }
    const assessment=assessEntryExecution({
@@ -281,15 +283,10 @@ export class DipPaperEngine{
   this.prune(at);return events;
  }
  prune(at=Date.now()){
-  if(this.positions.size<=this.rules.maxPositions)return;
-  const safe=[...this.positions.values()].filter(p=>p.status==='CLOSED')
-   .sort((a,b)=>a.terminalAt-b.terminalAt);
-  for(const p of safe){
-   if(this.positions.size<=this.rules.maxPositions)break;
-   this.positions.delete(p.id);
-  }
-  // Open/unresolved positions are intentionally never evicted: doing so
-  // would falsely erase exposure. Safe-limit status is surfaced instead.
+  // DO NOT silently delete older CLOSED outcomes. They are the scientific
+  // denominator for DR7 and DR8. The next modeled paper entry is BLOCKED
+  // at capacity; snapshots remain complete and auditable.
+  return this.positions.size<this.rules.maxPositions;
  }
  summary({now=Date.now(),limit=30}={}){
   const positions=[...this.positions.values()];
@@ -301,7 +298,7 @@ export class DipPaperEngine{
    unresolved:this.unresolved,exitAttempts:this.exitAttempts,
    open:open.length,pending:this.pending.size,
    retainedPositions:positions.length,
-   retentionCapacityExceeded:positions.length>this.rules.maxPositions};
+   retentionCapacityReached:positions.length>=this.rules.maxPositions};
   return {version:DIP_PAPER_VERSION,phase:'DR5_PAPER_EXECUTION_AND_EXITS',
    enabled:this.rules.enabled,researchOnly:true,realOrdersEnabled:false,
    verifiedFills:0,modeledFillsOnly:true,entryApproval:false,
