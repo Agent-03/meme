@@ -38,6 +38,8 @@ export function marketContext(e){
   vSolInBondingCurve:finite(e?.vSolInBondingCurve),
   poolBaseReservesUi:finite(e?.poolBaseReservesUi),
   poolQuoteReservesUi:finite(e?.poolQuoteReservesUi),
+  poolEffectiveQuoteReservesUi:finite(e?.poolEffectiveQuoteReservesUi),
+  virtualQuoteReserves:finite(e?.virtualQuoteReserves),
   feePayer:bounded(e?.feePayer||e?.txSigner,80)
  };
 }
