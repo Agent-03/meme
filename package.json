@@ -7,12 +7,15 @@
     "node": ">=22"
   },
   "scripts": {
-    "start": "node server.mjs",
+    "start": "node mi/server.mjs",
     "demo": "node server.mjs --demo",
     "test": "node --test",
     "replay": "node scripts/replay.mjs",
     "validate": "node scripts/validate-run.mjs",
     "sentiment:replay": "node scripts/sentiment-replay.mjs",
-    "audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-audit.ps1 -Port 8788"
+    "audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-audit.ps1 -Port 8788",
+    "mi:start": "node mi/server.mjs",
+    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs",
+    "legacy:start": "node server.mjs"
   }
 }
