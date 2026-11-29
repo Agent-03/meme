@@ -55,7 +55,7 @@ export function decodePumpCreate(transaction){
   const symbol=borshString(data,off,24);if(!symbol)continue;off=symbol.offset;
   const uri=borshString(data,off,400);if(!uri)continue;
   found.push({mint:ix.accounts[0],name:tiny(name.value),
-   symbol:tiny(symbol.value),metadataUri:tiny(uri.value),
+   symbol:tiny(symbol.value),metadataUri:uri.value.slice(0,650),
    method,source:'VERIFIED_PUMP_CREATE_INSTRUCTION',kind:'LAUNCH'});
  }
  return found;
@@ -104,24 +104,54 @@ export function extractTokenIdentities(transaction,{signature,program,at=Date.no
    directionalTradeVerified:false,verifiedBuyer:null,verifiedSeller:null};
  });
 }
+const IPFS_HOSTS=new Set(['ipfs.io','gateway.pinata.cloud','pump.mypinata.cloud',
+ 'nftstorage.link','cf-ipfs.com','ipfs.filebase.io','dweb.link','w3s.link']);
+const METADATA_HOSTS=new Set([...IPFS_HOSTS,'arweave.net','gateway.irys.xyz']);
 export function safeHttps(input,{metadata=false}={}){
  if(typeof input!=='string'||input.length>650)return null;
+ input=input.trim();
  if(input.startsWith('ipfs://')){
-  const key=input.slice(7);
-  if(!/^[A-Za-z0-9]{40,110}$/.test(key))return null;
+  const key=input.slice(7).replace(/^ipfs\//,'');
+  if(!/^[A-Za-z0-9]{40,110}(?:\/[A-Za-z0-9._~%/-]+)?$/.test(key))return null;
   input='https://ipfs.io/ipfs/'+key;
+ }
+ if(input.startsWith('ar://')){
+  const key=input.slice(5);
+  if(!/^[A-Za-z0-9_-]{43}$/.test(key))return null;
+  input='https://arweave.net/'+key;
  }
  try{
   const u=new URL(input);if(u.protocol!=='https:'||u.username||u.password||
    u.port||u.hash||!u.hostname.includes('.')||/^\d+\.\d+\.\d+\.\d+$/.test(u.hostname)||
    /(^|\.)localhost$/i.test(u.hostname))return null;
-  if(metadata&&![
-   'ipfs.io','gateway.pinata.cloud','pump.mypinata.cloud',
-   'arweave.net','gateway.irys.xyz','nftstorage.link',
-   'cf-ipfs.com','ipfs.filebase.io'
-  ].includes(u.hostname.toLowerCase()))return null;
+  // Convert content-addressed gateway subdomains to an allowlisted path.
+  const sub=u.hostname.match(/^([a-z0-9]{40,110})\.ipfs\.(dweb\.link|w3s\.link|nftstorage\.link|ipfs\.io)$/);
+  if(sub)return 'https://ipfs.io/ipfs/'+sub[1]+u.pathname+u.search;
+  if(metadata&&!METADATA_HOSTS.has(u.hostname.toLowerCase()))return null;
   return u.href;
  }catch{return null}
+}
+function metadataAlternates(uri){
+ const safe=safeHttps(uri,{metadata:true});if(!safe)return [];
+ const u=new URL(safe),urls=[safe];
+ if(IPFS_HOSTS.has(u.hostname)&&/^\/ipfs\/[A-Za-z0-9]{40,110}(?:\/|$)/.test(u.pathname)){
+  for(const host of ['ipfs.io','gateway.pinata.cloud','dweb.link']){
+   if(host!==u.hostname){const alt=new URL(safe);alt.hostname=host;urls.push(alt.href)}
+  }
+ }
+ return [...new Set(urls)].slice(0,3);
+}
+async function fetchMetadataResponse(fetchFn,url){
+ for(let hop=0;hop<=2;hop++){
+  const response=await fetchFn(url,{headers:{Accept:'application/json'},
+   signal:AbortSignal.timeout(4000),redirect:'manual'});
+  if(![301,302,303,307,308].includes(response.status))return response;
+  const location=response.headers?.get?.('location');
+  if(!location)throw Error('METADATA_REDIRECT_MISSING');
+  url=safeHttps(new URL(location,url).href,{metadata:true});
+  if(!url)throw Error('METADATA_REDIRECT_BLOCKED');
+ }
+ throw Error('METADATA_REDIRECT_LIMIT');
 }
 export function parseDexPair(raw,mint,at=Date.now()){
  if(!Array.isArray(raw)||!validMint(mint))return null;
@@ -182,6 +212,11 @@ export class TokenIntelligence{
       ['VERIFIED_PUMP_CREATE_INSTRUCTION',
        'SUCCESSFUL_TARGET_PROGRAM_AND_TOKEN_BALANCE_CHANGE']
        .includes(token.identification);
+    // One-time retry migration for records exhausted by the old resolver.
+    if(token.imageResolverVersion!==3){
+     token.metadataTryCount=0;token.metadataNextTryAt=0;
+     token.imageResolverVersion=3;
+    }
     this.tokens.set(token.mint,token);
    }
    this.counters.uniqueTokens=this.tokens.size;
@@ -204,7 +239,10 @@ export class TokenIntelligence{
   if(existing){
    if(!existing.name&&launch.name)existing.name=launch.name;
    if(!existing.symbol&&launch.symbol)existing.symbol=launch.symbol;
-   if(!existing.metadataUri)existing.metadataUri=safeHttps(launch.uri,{metadata:true});
+   if(!existing.metadataUri){
+    existing.metadataUri=safeHttps(launch.uri,{metadata:true});
+    if(existing.metadataUri){existing.metadataTryCount=0;existing.metadataNextTryAt=0;this.persistSoon()}
+   }
    if(existing.launchMarketCapSol==null)existing.launchMarketCapSol=launch.launchMarketCapSol??null;
    return false;
   }
@@ -293,7 +331,10 @@ export class TokenIntelligence{
    if(evidence.kind==='LAUNCH'){
     record.launchObserved=true;
     record.creationMethod=evidence.creationMethod;
-    record.metadataUri=safeHttps(evidence.metadataUri,{metadata:true});
+    const metadataUri=safeHttps(evidence.metadataUri,{metadata:true});
+    if(metadataUri&&metadataUri!==record.metadataUri){
+     record.metadataUri=metadataUri;record.metadataTryCount=0;record.metadataNextTryAt=0;
+    }
     record.name=evidence.name||record.name;
     record.symbol=evidence.symbol||record.symbol;
     record.metadataSource='ONCHAIN_CREATE_INSTRUCTION';
@@ -371,39 +412,29 @@ export class TokenIntelligence{
   // PumpDev launches are metadata-eligible *before* a Helius sampled
   // transaction confirms them. Never mistake metadata for verification.
   const now=this.now();
+  this.metadataInFlight??=new Set();
+  const slots=8-this.metadataInFlight.size;if(slots<=0)return;
   const candidates=[...this.tokens.values()].filter(x=>
    x.metadataUri&&(!x.imageUrl||x.imageSource!=='PUMP_TOKEN_METADATA')&&
-   (x.metadataTryCount||0)<4&&
    (x.metadataNextTryAt||0)<=now&&
    !this.metadataInFlight?.has(x.mint))
    .sort((a,b)=>Number(!!b.watching)-Number(!!a.watching)||
-    (b.lastSeenAt||0)-(a.lastSeenAt||0))
-   .slice(0,4);
+    (a.metadataNextTryAt||0)-(b.metadataNextTryAt||0)||
+    (a.seenAt||0)-(b.seenAt||0))
+   .slice(0,slots);
   if(!candidates.length)return;
-  this.metadataInFlight??=new Set();
-  if(this.metadataBusy)return;
-  this.metadataBusy=true;
   await Promise.all(candidates.map(async token=>{
    this.metadataInFlight.add(token.mint);
    this.counters.metadataRequests++;
    const attempt=(token.metadataTryCount||0)+1;
-   token.metadataTryCount=attempt;
+   token.metadataTryCount=attempt;token.imageResolverVersion=3;
    let resolved=false;
    const uri=token.metadataUri;
-   const urls=[uri];
+   const urls=metadataAlternates(uri);
    try{
-    const parsed=new URL(uri);
-    if(parsed.pathname.startsWith('/ipfs/')&&
-      ['ipfs.io','gateway.pinata.cloud','nftstorage.link'].includes(parsed.hostname)){
-     const alternate=parsed.hostname==='ipfs.io'?'gateway.pinata.cloud':'ipfs.io';
-     urls.push('https://'+alternate+parsed.pathname);
-    }
-   }catch{}
    for(const url of urls){
     try{
-     const response=await this.fetchFn(url,{
-      headers:{Accept:'application/json'},
-      signal:AbortSignal.timeout(5000),redirect:'error'});
+     const response=await fetchMetadataResponse(this.fetchFn,url);
      if(!response.ok)throw Error('METADATA_HTTP_'+response.status);
      const contentType=response.headers?.get?.('content-type')||'';
      if(contentType&&!/json|text\/plain|octet-stream/i.test(contentType))
@@ -429,14 +460,13 @@ export class TokenIntelligence{
    if(!resolved){
     this.counters.metadataFailures++;
     token.metadataNextTryAt=this.now()+
-     Math.min(3600000,30000*Math.pow(4,attempt-1));
+     Math.min(3600000,30000*Math.pow(4,Math.min(attempt-1,4)));
     this.journal.append({type:'mi2_metadata_unavailable',at:this.now(),
      mint:token.mint,source:'PUMP_URI_JSON',attempt,
      note:'Metadata/image unavailable; retry with bounded backoff.'});
    }
-   this.metadataInFlight.delete(token.mint);
+   }finally{this.metadataInFlight.delete(token.mint)}
   }));
-  this.metadataBusy=false;
   this.persist();
  }
  view({query='',limit=100,sort='recent'}={}){
