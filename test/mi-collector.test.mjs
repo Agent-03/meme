@@ -146,9 +146,17 @@ test('journal survives restart, records true loss and retries write failure',asy
   assert.equal(j.status().lost,1);
   await j.close();
   const text=await readFile(join(dir,'2026-11-29.ndjson'),'utf8');
-  assert.equal(text.trim().split('\n').length,2);
+  const rows=text.trim().split('\n').map(JSON.parse);
+  assert.equal(rows.filter(x=>x.type!=='storage_loss').length,2);
   const files=await (await import('node:fs/promises')).readdir(dir);
   assert.ok(files.includes('2026-11-29.ndjson'));
+  const receipts=[];
+  for(const name of files.filter(x=>x.endsWith('.ndjson'))){
+   const lines=(await readFile(join(dir,name),'utf8')).trim().split('\n');
+   receipts.push(...lines.filter(Boolean).map(JSON.parse));
+  }
+  assert.equal(receipts.filter(x=>x.type==='storage_loss')
+   .reduce((a,x)=>a+x.lostEvents,0),1);
   assert.equal(safeDay('2026-11-29'),true);
   assert.equal(safeDay('../../.env'),false);
  }finally{await rm(dir,{recursive:true,force:true})}
