@@ -62,8 +62,9 @@ export class LaunchFeed{
  activate(){
   if(this.activated||!this.running)return;
   this.activated=true;this.authPending=false;clearTimeout(this.authTimer);
-  this.send({method:'subscribeNewToken'});
-  this.state='SUBSCRIBED';this.attempt=0;
+  this.state=this.send({method:'subscribeNewToken'})?
+   'SUBSCRIBING':'SOURCE_SUBSCRIBE_FAILED';
+  this.attempt=0;
   if(this.tradeEnabled&&!this.tradePaused&&this.canTrade()){
    for(const mint of [...this.desired].slice(0,this.maxTradeSubscriptions))
     this.subscribeMint(mint);
@@ -142,6 +143,9 @@ export class LaunchFeed{
    if(event?.type==='auth'){
     if(this.authPending)this.activate();
     return;
+   }
+   if(event?.type==='subscribed'&&event.method==='subscribeNewToken'){
+    this.state='SUBSCRIBED';return;
    }
    if(event?.type==='subscribed'&&event.method==='subscribeTokenTrade'){
     for(const mint of Array.isArray(event.keys)?event.keys:[]){
