@@ -101,6 +101,23 @@ test('explicit provider true is preserved; only a reserve MODEL, never a verifie
  assert.equal(sell.executableQuoteVerified,false);
  assert.equal(sell.evidenceAudit.checks.executableSwapRoute,false);
 });
+test('virtual quote reserves require matching provider-reported effective UI liquidity',()=>{
+ const partial={...sameReceipt,virtualQuoteReserves:25000000000};
+ const invalid=entry(partial);
+ assert.equal(invalid.status,'UNVERIFIED');
+ assert.ok(invalid.evidenceAudit.failedChecks.includes(
+  'EFFECTIVE_POOL_RESERVES_MISSING_WITH_VIRTUAL'));
+ assert.ok(invalid.evidenceAudit.corroborationFailures.includes(
+  'virtualReservesResolvable'));
+ const valid={...partial,poolEffectiveQuoteReservesUi:73};
+ const modeled=entry(valid);
+ assert.equal(modeled.status,'MODEL_ONLY');
+ assert.equal(modeled.reserveQuoteSol,73);
+ const reserve=reserveAssessment(evidence(valid));
+ assert.equal(reserve.quoteReserveBasis,'SOURCE_REPORTED_EFFECTIVE_RESERVE_UI');
+ assert.equal(reserve.quoteReserveSol,73);
+ assert.equal(modeled.executableQuoteVerified,false);
+});
 test('unattributed bonding curve reserves are not silently upgraded',()=>{
  const raw={...sameReceipt,source:undefined,pool:undefined,canonicalPool:null,
   isCanonicalPool:false,poolQuoteReservesUi:null,poolBaseReservesUi:null,
