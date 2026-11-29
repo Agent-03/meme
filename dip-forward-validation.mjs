@@ -211,6 +211,9 @@ export class DipForwardValidator{
    !finite(raw.registeredAt)||typeof raw.configHash!=='string'||
    !whole(raw.lastConsumedEventId)||!raw.records)
    throw Error('Invalid DR8 immutable registration checkpoint');
+  if(!raw.lockedConfig||
+   registrationDigest(raw.lockedConfig)!==raw.configHash)
+   throw Error('DR8_CONFIG_FINGERPRINT_MISMATCH');
   const e=new DipForwardValidator(rules);
   for(const model of DIP_ENTRY_MODELS){
    const x=raw.records[model];
