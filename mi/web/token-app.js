@@ -3,11 +3,14 @@
 const $=id=>document.getElementById(id);
 const cards=new Map();
 let latest=null,source='all',paused=false,fetchBusy=false,lastError=false;
+let liveSource=null,liveConnected=false,lastLiveReceipt=0;
+const LIVE_REFRESH_MS=100;
 const number=x=>Number.isFinite(x)?new Intl.NumberFormat('en-US').format(x):'—';
 const fmtUsd=x=>Number.isFinite(x)?'$'+new Intl.NumberFormat('en-US',{
  notation:Math.abs(x)>=1000?'compact':'standard',
  maximumFractionDigits:Math.abs(x)>=1000?1:2}).format(x):'—';
 const pct=x=>Number.isFinite(x)?(x>0?'+':'')+x.toFixed(1)+'%':'—';
+const freshness=ms=>Number.isFinite(ms)?Math.max(0,(Date.now()-ms)/1000).toFixed(1)+'s':'—';
 const age=ms=>{
  if(!Number.isFinite(ms))return '—';
  const sec=Math.max(0,Math.floor((Date.now()-ms)/1000));
@@ -170,7 +173,7 @@ function patchCard(card,t){
  const stale=Number.isFinite(m.at)&&Date.now()-m.at>30000;
  text(f.provider,(isVerified?'ON-CHAIN VERIFIED':'PROVIDER ANNOUNCED')+
   ' · '+(m.source?(stale?'STALE DEX SNAPSHOT':'DEX PAIR SNAPSHOT'):
-   'MARKET DATA UNAVAILABLE')+' · UPDATED '+age(m.at)+' AGO');
+   'MARKET DATA UNAVAILABLE')+' · MARKET '+freshness(m.at)+' · BUYERS '+freshness(t.buyerSnapshot?.at));
  imageFor(card,t);
 }
 function matches(t,query){
@@ -221,8 +224,22 @@ function render(){
  }
  for(const mint of cards.keys())if(!valid.has(mint))cards.delete(mint);
 }
+function acceptFrame(t,s){
+ latest=t;lastLiveReceipt=Date.now();lastError=false;
+ text($('totalTokens'),number(t.activeTotal));
+ const announced=s.launchFeed?.state==='SUBSCRIBED';
+ $('captureState').className='capture'+(announced?' online':' offline');
+ text($('captureState'),announced?'● LAUNCH FEED LIVE':
+  s.launchFeed?.state||'LAUNCH SOURCE OFFLINE');
+ text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' DISCOVERED · '+
+  number(t.tokens.filter(x=>x.watching).length)+' WATCHED');
+ text($('snapshotTime'),s.quota?.dailyBudget?.paused?
+  'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
+  (liveConnected?'100MS LOCAL STREAM':'LOCAL SNAPSHOT FALLBACK')+' · SOURCE AGES ON CARDS');
+ render();
+}
 async function refresh(){
- if(fetchBusy)return;fetchBusy=true;
+ if(fetchBusy||liveConnected)return;fetchBusy=true;
  try{
   const [a,b]=await Promise.all([
    fetch('/api/mi/tokens?active=1&limit=150',{cache:'no-store'}),
@@ -230,23 +247,33 @@ async function refresh(){
   ]);
   if(!a.ok||!b.ok)throw Error('LOCAL_FEED_UNAVAILABLE');
   const [t,s]=await Promise.all([a.json(),b.json()]);
-  latest=t;
-  text($('totalTokens'),number(t.activeTotal));
-  const announced=s.launchFeed?.state==='SUBSCRIBED';
-  const verified=s.connectionState==='ACTIVE'||s.connectionState==='RPC_VERIFICATION_ONLY';
-  $('captureState').className='capture'+(announced?' online':' offline');
-  text($('captureState'),announced?'● LAUNCH FEED LIVE':
-   s.launchFeed?.state||'LAUNCH SOURCE OFFLINE');
-  text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' DISCOVERED · '+
-   number(t.tokens.filter(x=>x.watching).length)+' WATCHED');
-  text($('snapshotTime'),s.quota?.dailyBudget?.paused?
-   'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
-   'DEX SNAPSHOTS / BUYER EVIDENCE · '+new Date().toLocaleTimeString());
-  lastError=false;render();
+  if(!liveConnected)acceptFrame(t,s);
  }catch{
-  if(!lastError){text($('captureState'),'○ LOCAL FEED OFFLINE');lastError=true}
-  render();
+  if(!liveConnected&&!lastError){text($('captureState'),'○ LOCAL FEED OFFLINE');lastError=true}
  }finally{fetchBusy=false}
+}
+function connectLive(){
+ if(typeof EventSource!=='function')return;
+ liveSource=new EventSource('/api/mi/live');
+ liveSource.onopen=()=>{liveConnected=true};
+ liveSource.onmessage=e=>{
+  try{
+   const frame=JSON.parse(e.data);
+   if(!Array.isArray(frame.tokens?.tokens)||!frame.status)return;
+   liveConnected=true;acceptFrame(frame.tokens,frame.status);
+  }catch{}
+ };
+ liveSource.onerror=()=>{
+  liveConnected=false;
+  text($('snapshotTime'),'LOCAL STREAM RECONNECTING · SOURCE AGES ON CARDS');
+  void refresh();
+ };
+}
+function localTick(){
+ if(!latest||paused)return;
+ // Expiry and age labels keep moving even if no fresh provider values arrive.
+ // Render patches existing cards only, and never substitutes invented ticks.
+ render();
 }
 for(const button of document.querySelectorAll('[data-source]')){
  button.addEventListener('click',()=>{
@@ -265,4 +292,6 @@ $('pause').addEventListener('click',()=>{
  text($('pause'),paused?'▶ Resume':'⏸ Pause');
  if(!paused)render()
 });
-void refresh();setInterval(()=>void refresh(),2000);
+connectLive();void refresh();
+setInterval(localTick,LIVE_REFRESH_MS);
+setInterval(()=>void refresh(),1000);
