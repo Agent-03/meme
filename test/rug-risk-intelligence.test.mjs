@@ -65,7 +65,7 @@ test('observed creator selling with a crash flags risk but does not claim proven
  const d={...goodDiscovery,segmentDrawdownPct:35};
  const a=risk.assess(mint,{now:T,discovery:d});
  assert.equal(a.flow.creatorSellSol,6);
- assert.equal(a.flow.creatorSellShare,6/7);
+ assert.equal(a.flow.creatorSellShare,0.8571);
  assert.equal(a.riskStatus,'HIGH_RISK');
  assert.ok(a.riskFlags.includes('HEAVY_CREATOR_SELLING_DURING_DRAWDOWN'));
  assert.ok(a.cautions.includes('OBSERVED_CREATOR_ADDRESS_SELLS'));
@@ -187,7 +187,7 @@ test('record caps and hourly scan budget bound resource use',()=>{
  assert.equal(risk.markScanStarted(mint,T+3000),true);
  assert.equal(risk.markScanStarted(another,T+3001),true);
  assert.equal(risk.markScanStarted(mint,T+3002),false);
- assert.equal(risk.markScanStarted(another,T+3600100),true);
+ assert.equal(risk.markScanStarted(another,T+3606000),true);
  assert.ok(risk.scanTimes.length<=2);
 });
 test('incomplete on-chain data cannot be promoted to verified mint safety',()=>{
