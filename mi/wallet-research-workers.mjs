@@ -3,13 +3,15 @@ import {availableParallelism} from 'node:os';
 export class ResearchWorkers{
  constructor({file,db,version,save,workers=Math.max(1,Math.min(4,availableParallelism()-1)),now=Date.now}){
   this.file=file;this.db=db;this.version=version;this.save=save;this.now=now;this.closed=false;this.seq=0;this.slots=[];this.inflight=new Set();this.retry=new Map();this.cluster=null;this.clusterAt=0;this.nextCluster=0;this.startedAt=this.now();
-  this.metrics={completed:0,stale:0,errors:0,incrementalReads:0,receiptsRead:0,restarts:0,batches:0,lastBatchMs:null};
+  this.metrics={hotSnapshots:0,completed:0,stale:0,errors:0,incrementalReads:0,receiptsRead:0,restarts:0,batches:0,lastBatchMs:null};
   db.exec("CREATE TABLE IF NOT EXISTS wallet_research_dirty(wallet TEXT PRIMARY KEY,queued INTEGER NOT NULL);"+
    "CREATE INDEX IF NOT EXISTS wallet_research_dirty_age ON wallet_research_dirty(queued,wallet);"+
    "CREATE TRIGGER IF NOT EXISTS wallet_research_dirty_insert AFTER INSERT ON wallet_receipts BEGIN INSERT OR IGNORE INTO wallet_research_dirty VALUES(NEW.wallet,NEW.received_at); END;");
   db.prepare("INSERT OR IGNORE INTO wallet_research_dirty SELECT p.wallet,p.first_seen FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>?").run(version);
   db.exec('CREATE TABLE IF NOT EXISTS wallet_research_cluster_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL,record TEXT NOT NULL)');
   this.saveCluster=db.prepare('INSERT OR REPLACE INTO wallet_research_cluster_snapshot VALUES(1,?,?)');
+  db.prepare("DELETE FROM wallet_research_dirty WHERE wallet IN (SELECT p.wallet FROM wallet_profiles p JOIN wallet_research r ON r.wallet=p.wallet WHERE r.version=? AND r.observations=p.buys+p.sells)").run(version);
+  this.indexed=db.prepare('SELECT observations FROM wallet_research WHERE wallet=? AND version=?');
   this.pending=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued,wallet LIMIT 512');
   this.recent=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued DESC,wallet LIMIT 512');
   this.remove=db.prepare('DELETE FROM wallet_research_dirty WHERE wallet=?');
@@ -35,8 +37,17 @@ export class ResearchWorkers{
     if(x.error||!x.result){this.metrics.errors++;this.retry.set(x.wallet,this.now()+5000);continue}
     try{
      const current=this.profile.get(x.wallet)?.n;
-     if(current!==x.result.observations){this.metrics.stale++;this.retry.set(x.wallet,this.now()+1000);continue}
-     this.save(x.result);this.remove.run(x.wallet);this.metrics.completed++;
+     if(current<x.result.observations||current===undefined)throw Error('RECEIPT_COUNT_REGRESSION');
+     const isCurrent=current===x.result.observations;
+     const indexed=this.indexed.get(x.wallet,this.version)?.observations??-1;
+     this.db.exec('BEGIN IMMEDIATE');
+     try{
+      if(isCurrent||x.result.observations>indexed)this.save(x.result,{current:isCurrent});
+      if(isCurrent)this.remove.run(x.wallet);
+      this.db.exec('COMMIT');
+     }catch(e){this.db.exec('ROLLBACK');throw e}
+     if(!isCurrent){this.metrics.stale++;this.metrics.hotSnapshots++;this.retry.set(x.wallet,this.now()+250);continue}
+     this.metrics.completed++;
      this.metrics.incrementalReads+=Number(!!x.result.compute?.incrementalRead);this.metrics.receiptsRead+=x.result.compute?.receiptsRead||0;
      this.retry.delete(x.wallet);
     }catch{this.metrics.errors++;this.retry.set(x.wallet,this.now()+5000)}
@@ -62,7 +73,7 @@ export class ResearchWorkers{
   const old=this.pending.all(),recent=this.recent.all();const ordered=[];for(let i=0;i<Math.max(old.length,recent.length);i++){if(old[i])ordered.push(old[i].wallet);if(recent[i])ordered.push(recent[i].wallet)}
   const candidates=[...new Set(ordered)].filter(w=>!this.inflight.has(w)&&!this.retry.has(w));
   for(const slot of free){
-   const wallets=candidates.splice(0,32);if(!wallets.length)break;
+   const wallets=candidates.splice(0,slot===free[0]&&candidates.length>0&&this.profile.get(candidates[0])?.n>=1000?1:32);if(!wallets.length)break;
    for(const w of wallets)this.inflight.add(w);
    this.dispatch(slot,{type:'analyze',wallets});
   }
