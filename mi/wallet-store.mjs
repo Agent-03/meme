@@ -6,6 +6,7 @@ import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {accountObservedTrades} from './wallet-accounting.mjs';
 import {fingerprint,compareFingerprints,FINGERPRINT_VERSION} from './wallet-fingerprint.mjs';
+import {researchSummary} from './wallet-discovery.mjs';
 const key=s=>typeof s==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 const uint=s=>typeof s==='string'&&/^[0-9]{1,20}$/.test(s)&&BigInt(s)<=18446744073709551615n;
 const amount=s=>uint(s)&&BigInt(s)>0n;
@@ -90,8 +91,9 @@ export class WalletStore{
   const behavior=fingerprint(receipts,accounting);
   // Holding-time samples are internal; publish their aggregates only.
   const {matchedHoldingSeconds,matchedOutcomes,...summary}=accounting;
+  const {behavior:_,...research}=researchSummary(wallet,receipts,behavior,accounting);
   return {wallet,firstSeen:p.first_seen,lastSeen:p.last_seen,observations:receipts.length,
-   ...summary,behavior,positions:accounting.positions.slice(0,100),positionsTotal:accounting.positions.length,
+   ...summary,behavior,research,positions:accounting.positions.slice(0,100),positionsTotal:accounting.positions.length,
    recentReceipts:receipts.slice(-20).reverse()};
  }
  similar(wallet){
