@@ -1,5 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';
 import {PROGRAMS,HeliusCollector} from '../mi/helius-collector.mjs';
 import {NATIVE_SCHEMAS} from '../mi/native-schema.mjs';
 import {base58Encode,base58Decode} from '../mi/native-decoder.mjs';
@@ -157,4 +161,43 @@ test('full pages commit canonical positions, owned accounts, raw evidence and no
   assert.equal(p.matchedCashFlowPnlLamports,'199990000');assert.equal(p.matchedSales,1);assert.equal(p.netProfitVerified,false);
   assert.equal(p.analysisMode,'SQLITE_STREAMING_SLOT_GROUPS');
  }finally{await h.close();await research.close();store.close()}
+});
+
+test('standard owned-account fallback admits only contemporaneously proven participants',async()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now}),research=new WalletResearch({store,now:()=>now});
+ const h=new WalletHistory({store,research,now:()=>now,autoLimit:0,recoveryOptions:{focusWallet:wallet,fullPages:false}});
+ try{
+  h.track(wallet);const r=h.fastRecovery,o=r.ownedRecovery,program='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+  o.plan();const snapshot=o.st.snapshotReady.all(now).find(x=>x.program===program);
+  o.applySnapshot(snapshot,{context:{slot:102},value:[{pubkey:token,account:{owner:program,data:{parsed:{info:{owner:wallet,mint}}}}}]});
+  const scan=o.st.scanReady.all(now)[0];
+  o.applyPage(scan,[{signature:sig(2),slot:102,blockTime:NOW/1000+2,err:null},{signature:sig(1),slot:101,blockTime:NOW/1000+1,err:null}],100);
+  assert.equal(h.st.totals.get().addressSignatures,0);
+  assert.equal(r.st.jobsFallback.all(now,10).length,2);
+  const ownedTx=tx(1,'buy');ownedTx.transaction.message.accountKeys[0]={pubkey:pk(11),signer:true};ownedTx.transaction.message.instructions=[];ownedTx.meta.logMessages=[];
+  const otherTx=tx(2,'sell');otherTx.transaction.message.accountKeys[0]={pubkey:pk(11),signer:true};otherTx.transaction.message.instructions=[];otherTx.meta.logMessages=[];
+  for(const x of [...otherTx.meta.preTokenBalances,...otherTx.meta.postTokenBalances])x.owner=pk(11);
+  h.atomic(()=>r.storeTx(ownedTx,sig(1),101));h.atomic(()=>r.storeTx(otherTx,sig(2),102));
+  assert.equal(h.st.totals.get().addressSignatures,1);assert.equal(h.st.totals.get().evidenceRecords,1);
+  assert.equal(o.snapshot().verified,1);assert.equal(o.snapshot().candidates,2);
+  assert.equal(store.db.prepare("SELECT status FROM wallet_history_account_candidates WHERE signature=?").get(sig(2)).status,'OTHER_OWNER_AT_TRANSACTION');
+  h.track(wallet,{enabled:false});assert.equal(r.st.jobsFallback.all(now,10).length,0);
+ }finally{await h.close();await research.close();store.close()}
+});
+test('nonempty historical evidence export reproduces canonical order and matched cash flow',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'mi4-recovery-export-')),file=join(dir,'wallet.sqlite'),out=join(dir,'audit.ndjson'),report=join(dir,'verify.json');
+ let store,research,h;
+ try{
+  store=new WalletStore({file,now:()=>NOW});research=new WalletResearch({store,now:()=>NOW});
+  h=new WalletHistory({store,research,now:()=>NOW,autoLimit:0,recoveryOptions:{focusWallet:wallet}});
+  h.track(wallet);const r=h.fastRecovery;r.st.rangeAdd.run(wallet,101,102,'OBSERVED');
+  r.applyFullPage(r.st.rangeReady.all(NOW)[0],{data:[{...tx(1,'buy'),transactionIndex:2},{...tx(2,'sell'),transactionIndex:3}],paginationToken:null});
+  h.analyze();
+  const e=spawnSync(process.execPath,['scripts/export-mi4-wallet.mjs','--db',file,'--out',out,'--no-live'],{encoding:'utf8',timeout:30000});
+  assert.equal(e.status,0,e.stderr);
+  const v=spawnSync(process.execPath,['scripts/verify-mi4-history.mjs',out,report],{encoding:'utf8',timeout:30000});
+  assert.equal(v.status,0,v.stderr);
+  const j=JSON.parse(readFileSync(report,'utf8'));
+  assert.equal(j.acceptance.status,'NONEMPTY_REPLAY_PASSED');assert.equal(j.historicalEvidence.reproduced,2);assert.equal(j.historicalEvidence.orderedChecks,2);assert.equal(j.historicalEvidence.rangeChecks,2);assert.equal(j.historicalEvidence.matchedSales,1);assert.equal(j.acceptance.netProfitVerified,false);
+ }finally{await h?.close();await research?.close();store?.close();rmSync(dir,{recursive:true,force:true})}
 });
