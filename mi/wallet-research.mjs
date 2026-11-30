@@ -4,7 +4,7 @@ import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
 import {reconcileTransaction,compareObservedFlows} from './wallet-reconcile.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
-const VERSION='MI4C-DISC-1',MAX=50000;
+const VERSION='MI4C-DISC-2',MAX=50000;
 export class WalletResearch{
  constructor({store,now=()=>Date.now()}){
   this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
@@ -20,18 +20,21 @@ export class WalletResearch{
    "CREATE INDEX IF NOT EXISTS wallet_reconciliations_wallet ON wallet_reconciliations(wallet,at DESC);"
   );
   const q=s=>this.db.prepare(s);
+  const current=" FROM wallet_research r JOIN wallet_profiles p ON p.wallet=r.wallet WHERE r.version='"+VERSION+"' AND r.observations=p.buys+p.sells";
   this.st={
    dirtyRecent:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY p.last_seen DESC,p.wallet LIMIT 8"),
    dirty:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY CASE WHEN r.wallet IS NULL THEN 0 ELSE 1 END,p.last_seen ASC,p.wallet LIMIT 8"),
    save:q('INSERT OR REPLACE INTO wallet_research VALUES(?,?,?,?,?,?,?,?,?,?)'),
-   whale:q('SELECT record FROM wallet_research WHERE whale IS NOT NULL ORDER BY whale DESC,wallet LIMIT 50'),
-   systematic:q('SELECT record FROM wallet_research WHERE systematic=1 ORDER BY last_seen DESC,wallet LIMIT 50'),
-   fast:q('SELECT record FROM wallet_research WHERE fast=1 ORDER BY last_seen DESC,wallet LIMIT 50'),
-   leaderboard:q('SELECT record FROM wallet_research WHERE qualified=1 ORDER BY pnl DESC,wallet LIMIT 50'),
-   cluster:q('SELECT record FROM wallet_research WHERE observations BETWEEN 10 AND 2000 ORDER BY last_seen DESC,wallet LIMIT 40'),
-   count:q('SELECT COUNT(*) AS n FROM wallet_research'),
-   qualified:q('SELECT COUNT(*) AS n FROM wallet_research WHERE qualified=1'),
-   watch:q('SELECT w.wallet,w.added,p.last_seen AS lastSeen,p.buys,p.sells,r.record FROM wallet_watch w LEFT JOIN wallet_profiles p ON p.wallet=w.wallet LEFT JOIN wallet_research r ON r.wallet=w.wallet ORDER BY w.added DESC,w.wallet'),
+   whale:q('SELECT r.record'+current+' AND r.whale IS NOT NULL ORDER BY r.whale DESC,r.wallet LIMIT 50'),
+   systematic:q('SELECT r.record'+current+' AND r.systematic=1 ORDER BY r.last_seen DESC,r.wallet LIMIT 50'),
+   fast:q('SELECT r.record'+current+' AND r.fast=1 ORDER BY r.last_seen DESC,r.wallet LIMIT 50'),
+   leaderboard:q('SELECT r.record'+current+' AND r.qualified=1 ORDER BY r.pnl DESC,r.wallet LIMIT 50'),
+   cluster:q('SELECT r.record'+current+' AND r.observations BETWEEN 10 AND 2000 ORDER BY r.last_seen DESC,r.wallet LIMIT 40'),
+   count:q('SELECT COUNT(*) AS n'+current),
+   indexedEver:q('SELECT COUNT(*) AS n FROM wallet_research'),
+   excluded:q("SELECT COUNT(*) AS n"+current+" AND r.observations>50000"),
+   qualified:q('SELECT COUNT(*) AS n'+current+' AND r.qualified=1'),
+   watch:q("SELECT w.wallet,w.added,p.last_seen AS lastSeen,p.buys,p.sells,r.record FROM wallet_watch w LEFT JOIN wallet_profiles p ON p.wallet=w.wallet LEFT JOIN wallet_research r ON r.wallet=w.wallet AND r.version='"+VERSION+"' AND r.observations=p.buys+p.sells ORDER BY w.added DESC,w.wallet"),
    watched:q('SELECT wallet FROM wallet_watch WHERE wallet=?'),
    addWatch:q('INSERT OR IGNORE INTO wallet_watch VALUES(?,?)'),
    removeWatch:q('DELETE FROM wallet_watch WHERE wallet=?'),
@@ -40,6 +43,7 @@ export class WalletResearch{
    reconExists:q('SELECT 1 AS present FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
    receipts:q("SELECT record FROM wallet_receipts WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
    enqueue:q("INSERT INTO wallet_reconcile_jobs(signature,slot,requested,next_at,status,priority) VALUES(?,?,?,?,'PENDING',?) ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
+   job:q('SELECT status FROM wallet_reconcile_jobs WHERE signature=?'),
    ready:q("SELECT * FROM wallet_reconcile_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,requested LIMIT 1"),
    finish:q("UPDATE wallet_reconcile_jobs SET status=?,attempts=?,next_at=? WHERE signature=?"),
    counts:q('SELECT status,COUNT(*) AS n FROM wallet_reconcile_jobs GROUP BY status'),
@@ -125,7 +129,8 @@ export class WalletResearch{
    }
    if(accepted){
     const complete=accepted===wallets.size&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
-    this.st.finish.run(complete?'CONFIRMED':'PARTIAL',0,this.now(),ctx.signature);
+    if(complete)this.st.finish.run('CONFIRMED',0,this.now(),ctx.signature);
+    else this.st.finish.run('PARTIAL',0,this.now(),ctx.signature);
     this.counters.reconciled+=accepted;return true;
    }
   }catch{this.counters.errors++}
@@ -138,7 +143,11 @@ export class WalletResearch{
   try{
    const tx=await collector.nativeTransaction(task.signature);
    if(this.closed||collector.stopped)return true;
-   if(tx&&this.acceptTransaction(tx,{signature:task.signature,slot:task.slot}))return true;
+   if(tx&&this.acceptTransaction(tx,{signature:task.signature,slot:task.slot})){
+    const state=this.st.job.get(task.signature)?.status;
+    if(state==='PARTIAL'){const n=task.attempts+1;this.st.finish.run(n>=3?'PARTIAL':'PENDING',n,this.now()+30000*n,task.signature)}
+    return true;
+   }
    this.counters.rpcFailures++;
    const n=task.attempts+1;this.st.finish.run(n>=3?'UNAVAILABLE':'PENDING',n,this.now()+30000*n,task.signature);
    return true;
@@ -154,9 +163,11 @@ export class WalletResearch{
    fixedSize:behavior?.fixedSizing?.byQuote?.find(x=>x.quote===r.systematicQuote&&x.fixedSizeEvidence)??null,rate:behavior?.frequency?.transactionsPerMinute??null,
    mints:behavior?.diversification?.distinctMints??null}};
   const watch=this.st.watch.all().map(({record,...w})=>({...w,research:record?strip(JSON.parse(record)):null}));
-  if(!this.clusterCache||this.now()-this.clusterAt>=10000){this.clusterAt=this.now();this.clusterCache=clusterProfiles(read(this.st.cluster).filter(x=>x.behavior))}
+  const clusterRows=read(this.st.cluster).filter(x=>x.behavior);
+  const clusterKey=JSON.stringify(clusterRows.map(x=>[x.wallet,x.observations]));
+  if(this.clusterKey!==clusterKey){this.clusterKey=clusterKey;this.clusterCache=clusterProfiles(clusterRows)}
   return {version:VERSION,coverageComplete:false,scannedWallets:this.st.count.get().n,totalWallets:this.store.st.count.get().n,
-   qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
+   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:this.clusterCache,watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
