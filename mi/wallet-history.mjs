@@ -58,7 +58,7 @@ export class WalletHistory{
    targetList:q('SELECT t.*,(SELECT COUNT(*) FROM wallet_history_signatures s WHERE s.wallet=t.wallet) AS signatures,(SELECT COUNT(*) FROM wallet_history_evidence e WHERE e.wallet=t.wallet) AS evidence FROM wallet_history_targets t ORDER BY enabled DESC,priority DESC,added LIMIT 100'),
    counts:q('SELECT status,COUNT(*) AS n FROM wallet_history_jobs GROUP BY status'),
    totals:q('SELECT (SELECT COUNT(*) FROM wallet_history_targets WHERE enabled=1) AS tracked,(SELECT COUNT(*) FROM wallet_history_signatures) AS addressSignatures,(SELECT COUNT(*) FROM wallet_history_raw) AS rawTransactions,(SELECT COUNT(*) FROM wallet_history_evidence) AS evidenceRecords'),
-   ledger:q('SELECT s.signature,s.slot,e.record FROM wallet_history_signatures s LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.wallet=? ORDER BY s.slot,s.signature LIMIT 20001')
+   currentEvidence:q('SELECT COUNT(*) AS n FROM wallet_history_evidence WHERE version=?')
   };
   this.counters={pages:0,signatureRows:0,transactions:0,errors:0,unavailable:0};this.lastAuto=0;
   // Order evidence tables also exist in offline tests; native recovery is only
@@ -210,6 +210,6 @@ export class WalletHistory{
   return saved?{...JSON.parse(saved.record),target,analysisCurrent:saved.revision===revision,computedAt:saved.computed_at,coverageComplete:false,netProfitVerified:false,...(saved.revision!==revision?{validation:null,staleValidationWithheld:true}:{})}
    :{target,status:'AWAITING_HISTORY_ANALYSIS',analysisCurrent:false,coverageComplete:false,netProfitVerified:false};
  }
- snapshot(){return {version:HISTORY_VERSION,scope:this.fastRecovery?'FINALIZED_WALLET_AND_INDEXED_TOKEN_ACCOUNTS':'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
+ snapshot(){return {version:HISTORY_VERSION,scope:this.fastRecovery?'FINALIZED_WALLET_AND_INDEXED_TOKEN_ACCOUNTS':'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),currentEvidenceRecords:this.st.currentEvidence.get(HISTORY_VERSION).n,jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
  async close(){this.closed=true;await Promise.allSettled([this.fastRecovery?.close(),this.analysisWorker?.terminate()])}
 }
