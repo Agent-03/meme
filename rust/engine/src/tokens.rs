@@ -33,6 +33,14 @@ CREATE TABLE counters(name TEXT PRIMARY KEY,n INTEGER NOT NULL);
 PRAGMA application_id=1297241397;
 PRAGMA user_version=1;
 "#;
+const MIGRATION_2:&str=r#"
+ALTER TABLE token ADD COLUMN supply_read_at INTEGER;
+ALTER TABLE token ADD COLUMN supply_read_slot INTEGER;
+CREATE TABLE vault_snapshot(pool TEXT PRIMARY KEY,base_raw TEXT NOT NULL,quote_raw TEXT NOT NULL,slot INTEGER NOT NULL,received INTEGER NOT NULL);
+CREATE INDEX pending_recent ON event(state,dependency,chain_at);
+CREATE INDEX recovery_priority ON recovery(kind,priority DESC,next_at);
+PRAGMA user_version=2;
+"#;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 pub fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64}
 #[derive(Clone,Debug,Serialize)]
@@ -49,6 +57,7 @@ pub struct Token {
     pub launch_at:Option<i64>,pub last_seen_at:i64,pub identity_source:Option<String>,pub quote_symbol:String,
     pub launch_supply_raw:Option<String>,pub mint_supply_raw:Option<String>,
     pub price_usd:Option<f64>,pub fdv_usd:Option<f64>,pub market_cap_usd:Option<f64>,
+    pub current_supply_value_usd:Option<f64>,pub supply_read_at_ms:Option<i64>,pub liquidity_source:Option<&'static str>,pub liquidity_read_at_ms:Option<i64>,pub rejection_reasons:Vec<&'static str>,
     pub liquidity_usd:Option<f64>,pub quote_reserve_usd:Option<f64>,pub price_kind:String,
     pub price_stale:bool,pub windows:HashMap<&'static str,Window>,pub active:bool,pub change_5m_pct:Option<f64>,
     pub coverage_complete:bool,pub rug_safety_verified:bool,
@@ -59,6 +68,7 @@ pub struct Status {
     pub healthy:bool,pub cursor:i64,pub source_high_water:i64,pub lag_receipts:i64,pub indexed_tokens:u64,pub indexed_trades:u64,
     pub pending_events:u64,pub recovery_jobs:u64,pub visible_tokens:usize,pub qualified_tokens:usize,pub counters:HashMap<String,u64>,
     pub snapshot_at_ms:i64,pub last_error:Option<&'static str>,pub coverage_complete:bool,
+    pub rejection_counts:HashMap<String,u64>,pub recovery_by_kind:HashMap<String,u64>,pub snapshot_ms:f64,pub event_states:HashMap<String,u64>,
 }
 #[derive(Clone,Debug)]
 pub struct Job{pub kind:String,pub key:String,pub uri:Option<String>}
@@ -111,7 +121,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
     if exists{
-        if id!=APP||v!=1{return Err(sql_err("foreign token index"));}
+        if id!=APP||!(1..=2).contains(&v){return Err(sql_err("foreign token index"));}
     }else{
         let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO checkpoint VALUES(1,0,NULL,?1)",[source_path.to_string_lossy().as_ref()])?;tx.commit()?;
@@ -125,6 +135,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
         let actual:Option<String>=source.query_row("SELECT sha256 FROM receipts WHERE id=?1",[cursor],|r|r.get(0)).optional()?;
         if actual.is_none()||actual!=hash{return Err(sql_err("evidence checkpoint mismatch"));}
     }
+    if v==1||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_2)?;tx.commit()?;}
     Ok((source,db))
 }
 #[derive(Debug)]
@@ -136,12 +147,13 @@ fn defer(tx:&Transaction<'_>,r:&Row,kind:&str,key:&str)->Result<()>{
     save_state(tx,&r.key,"PENDING",Some(&format!("{kind}:{key}")))?;recover(tx,kind,key,None,r.chain)
 }
 fn load_pending(tx:&Transaction<'_>,dep:&str)->Result<Vec<Row>>{
-    let mut q=tx.prepare("SELECT key,receipt_id,signature,slot,ordinal,program,name,body,received,chain_at FROM event WHERE dependency=?1 AND state='PENDING' ORDER BY receipt_id,ordinal LIMIT 512")?;
+    let mut q=tx.prepare("SELECT key,receipt_id,signature,slot,ordinal,program,name,body,received,chain_at FROM event WHERE dependency=?1 AND state='PENDING' ORDER BY chain_at DESC,receipt_id,ordinal LIMIT 128")?;
     let rows=q.query_map([dep],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,i64>(4)?,r.get::<_,String>(5)?,r.get::<_,String>(6)?,r.get::<_,String>(7)?,r.get::<_,i64>(8)?,r.get::<_,i64>(9)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
     rows.into_iter().map(|(key,receipt,_signature,slot,ordinal,program,name,body,received,chain)|Ok(Row{key,receipt,slot,ordinal,program,name,body:serde_json::from_str(&body)?,received,chain})).collect()
 }
 fn drain(tx:&Transaction<'_>,dep:&str)->Result<()>{
-    for r in load_pending(tx,dep)?{apply_trade(tx,&r)?;}Ok(())
+    let rows=load_pending(tx,dep)?;
+    for r in rows{apply_trade(tx,&r)?;}Ok(())
 }
 type Identity=(Option<String>,Option<String>,Option<String>,i64,Option<i64>,Option<String>);
 fn identity(tx:&Transaction<'_>,mint:&str)->Result<Option<Identity>>{
@@ -259,6 +271,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             let Some(accounts)=raw["result"]["value"].as_array()else{return Ok(());};
             let expected=match kind{
                 "pool"=>vec![key.to_owned()],
+                "vaults"=>{let Some(p)=accounts.first().and_then(|a|ident::pool_account(key,a))else{bump(tx,"vaultAccountRejected",1)?;return Ok(());};vec![key.to_owned(),p.base_vault,p.quote_vault]},
                 "mint"=>{let (Some(curve),Some(meta))=(ident::curve(key),ident::metadata(key))else{return Ok(());};vec![key.to_owned(),curve,meta]},
                 _=>return Ok(()),
             };
@@ -266,9 +279,14 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             if kind=="pool"&&accounts.len()==1{
                 if let Some((mint,q))=ident::decode_pool(key,&accounts[0]){
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
-                }else{bump(tx,"accountRecoveryRejected",1)?;}
+                    if let Some(p)=ident::pool_account(key,&accounts[0]){recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),at)?;}
+                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;}
             }else if kind=="mint"{
-                if let Some(i)=ident::decode_identity(key,accounts){
+                let known=identity(tx,key)?.and_then(|i|i.1);
+                let pool_quote:Option<String>=tx.query_row("SELECT quote FROM pool WHERE mint=?1 ORDER BY slot DESC LIMIT 1",[key],|r|r.get(0)).optional()?;
+                let trade_quote:Option<String>=tx.query_row("SELECT json_extract(body,'$.fields.quote_mint') FROM event WHERE dependency=?1 AND program='pumpfun' AND name='TradeEvent' AND state='PENDING' ORDER BY chain_at DESC LIMIT 1",[format!("mint:{key}")],|r|r.get(0)).optional()?.flatten();
+                let witness=known.or(pool_quote).or(trade_quote);
+                if let Some(i)=ident::decode_identity(key,accounts,witness.as_deref()){
                     if identity(tx,key)?.is_some_and(|old|old.0.as_deref().is_some_and(|v|v!=i.curve)||old.1.as_deref().is_some_and(|v|!ident::same_quote(v,&i.quote))){
                         bump(tx,"identityConflict",1)?;return Ok(());
                     }
@@ -282,14 +300,26 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         uri=COALESCE(excluded.uri,token.uri),identity_slot=CASE WHEN token.launch_at IS NULL THEN excluded.identity_slot ELSE token.identity_slot END,
                         complete_slot=COALESCE(token.complete_slot,excluded.complete_slot),identity_source=COALESCE(token.identity_source,excluded.identity_source)",
                         params![i.mint,i.curve,i.creator,i.quote,i.supply.to_string(),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
-                    remove_job(tx,"mint",key)?;queue_image(tx,key,i.uri.as_deref())?;
-                    if let Some(p)=pool{recover(tx,"pool",&p,None,at)?;}
+                    tx.execute("UPDATE token SET supply_read_at=?2,supply_read_slot=?3 WHERE mint=?1 AND (supply_read_slot IS NULL OR supply_read_slot<=?3)",params![key,at,slot])?;
+                    retry(tx,"mint",key,at)?;queue_image(tx,key,i.uri.as_deref())?;
+                    if let Some(p)=pool{let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pool WHERE address=?1)",[&p],|r|r.get(0))?;if !exists{recover(tx,"pool",&p,None,at)?;}}
                     drain(tx,&format!("mint:{key}"))?;
                     let mut stmt=tx.prepare("SELECT address FROM pool WHERE mint=?1 LIMIT 32")?;
                     let pools=stmt.query_map([key],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                     for p in pools{drain(tx,&format!("pool:{p}"))?;}
                     bump(tx,"mintsRecovered",1)?;
-                }else{bump(tx,"accountRecoveryRejected",1)?;}
+                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"mintAccountRejected",1)?;}
+            }else if kind=="vaults"&&accounts.len()==3{
+                if let Some(p)=ident::pool_account(key,&accounts[0]){
+                    let addresses=&raw["addresses"];
+                    if addresses[1].as_str()==Some(p.base_vault.as_str())&&addresses[2].as_str()==Some(p.quote_vault.as_str()){
+                        if let (Some(base),Some(quote))=(ident::vault_amount(&accounts[1],&p.mint,key),ident::vault_amount(&accounts[2],&p.quote,key)){
+                            tx.execute("INSERT INTO vault_snapshot VALUES(?1,?2,?3,?4,?5) ON CONFLICT(pool) DO UPDATE SET base_raw=excluded.base_raw,quote_raw=excluded.quote_raw,slot=excluded.slot,received=excluded.received WHERE excluded.slot>=vault_snapshot.slot",
+                                params![key,base.to_string(),quote.to_string(),slot,at])?;
+                            tx.execute("UPDATE recovery SET next_at=?2 WHERE kind='vaults' AND key=?1",params![key,at+15_000])?;bump(tx,"vaultSnapshots",1)?;
+                        }else{bump(tx,"vaultAccountRejected",1)?;}
+                    }
+                }
             }
         }
         Some("rust_token_metadata")=>{
@@ -312,7 +342,7 @@ struct Receipt{id:i64,hash:String,signature:Option<String>,slot:Option<String>,k
 fn advance(source:&Connection,db:&mut Connection,cursor:i64)->Result<i64>{
     // Keep source reads short, only load raw bytes for oracle and recovery records.
     let receipts={
-        let mut stmt=source.prepare("SELECT id,sha256,signature,slot,kind,CASE WHEN event_count>0 OR kind IN ('native_oracle_account','rust_token_account_recovery','rust_token_metadata','rust_token_recovery_error') THEN raw ELSE NULL END,report_json,event_count FROM receipts WHERE id>?1 ORDER BY id LIMIT 256")?;
+        let mut stmt=source.prepare("SELECT id,sha256,signature,slot,kind,CASE WHEN event_count>0 OR kind IN ('native_oracle_account','rust_token_account_recovery','rust_token_metadata','rust_token_recovery_error') THEN raw ELSE NULL END,report_json,event_count FROM receipts WHERE id>?1 ORDER BY id LIMIT 512")?;
         let rows=stmt.query_map([cursor],|r|Ok(Receipt{id:r.get(0)?,hash:r.get(1)?,signature:r.get(2)?,slot:r.get(3)?,kind:r.get(4)?,raw:r.get(5)?,report:r.get(6)?,events:r.get(7)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     if receipts.is_empty(){return Ok(cursor);}
@@ -358,11 +388,11 @@ fn window(db:&Connection,mint:&str,start:i64,end:i64)->Result<Window>{
         })?)
 }
 fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
-    let at=now();let high:i64=source.query_row("SELECT COALESCE(max(id),0) FROM receipts",[],|r|r.get(0))?;
+    let started=Instant::now();let at=now();let high:i64=source.query_row("SELECT COALESCE(max(id),0) FROM receipts",[],|r|r.get(0))?;
     let mut counters=HashMap::new();
     {let mut s=db.prepare("SELECT name,n FROM counters")?;for row in s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?{let (k,v)=row?;counters.insert(k,v);}}
     let jobs={
-        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind!='metadata' ORDER BY priority DESC,next_at,key LIMIT 72) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 24)")?;
+        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind IN ('mint','pool') ORDER BY (priority>=?1-300000) DESC,priority DESC,next_at,key LIMIT 160) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' ORDER BY priority DESC,next_at,key LIMIT 24) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
         let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
@@ -370,6 +400,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let rows=s.query_map([at-3_600_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,Option<String>>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?,r.get::<_,Option<String>>(4)?,r.get::<_,Option<String>>(5)?,r.get::<_,Option<i64>>(6)?,r.get::<_,i64>(7)?,r.get::<_,Option<String>>(8)?,r.get::<_,Option<String>>(9)?,r.get::<_,Option<String>>(10)?,r.get::<_,Option<i64>>(11)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mut tokens=Vec::new();
+    let mut rejection_counts=HashMap::<String,u64>::new();
     for (mint,name,symbol,creator,uri,image,launch,last,source_kind,supply,mint_supply,completed) in mints{
         let row=db.query_row("SELECT pair,quote_symbol,price_quote,quote_reserve,price_kind,chain_at,slot FROM trade WHERE mint=?1 AND chain_at<=?2 ORDER BY slot DESC,chain_at DESC,receipt_id DESC,ordinal DESC LIMIT 1",params![mint,at],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,f64>(2)?,r.get::<_,Option<f64>>(3)?,r.get::<_,String>(4)?,r.get::<_,i64>(5)?,r.get::<_,i64>(6)?))).optional()?;
         let Some((pair,q,mark,reserve,kind,chain,slot))=row else{continue;};
@@ -383,15 +414,38 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let anchor:Option<f64>=db.query_row("SELECT price_quote FROM trade WHERE mint=?1 AND pair=?2 AND quote_symbol=?3 AND chain_at BETWEEN ?4-300000 AND ?4 ORDER BY chain_at,receipt_id,ordinal LIMIT 1",params![mint,pair,q,at],|r|r.get(0)).optional()?;
         let change=anchor.filter(|p|*p>0.0).map(|p|(mark/p-1.0)*100.0);
         let five=&windows["5m"];
-        let active = !stale&&image.is_some()&&fdv.is_some_and(|v|v>=1000.0)&&five.volume_usd.is_some_and(|v|v>=250.0)&&five.buys>=3&&five.unique_buyers>=3&&change.is_some_and(|v|v.abs()>=0.2);
+        let mut reasons=Vec::new();
+        if stale{reasons.push("STALE_PRICE");}else if usd.is_none(){reasons.push("NO_FRESH_ORACLE");}
+        if image.is_none(){reasons.push("NO_IMAGE");}
+        if fdv.is_none_or(|v|v<1000.0){reasons.push("FDV_BELOW_MIN_OR_UNKNOWN");}
+        if five.volume_usd.is_none(){reasons.push("UNPRICED_VOLUME");}else if five.volume_usd.is_some_and(|v|v<250.0){reasons.push("LOW_VOLUME");}
+        if five.buys<3{reasons.push("LOW_BUYS");}
+        if five.unique_buyers<3{reasons.push("LOW_UNIQUE_BUYERS");}
+        if change.is_none_or(|v|v.abs()<0.2){reasons.push("NO_MOVEMENT");}
+        for reason in &reasons{*rejection_counts.entry((*reason).to_owned()).or_default()+=1;}
+        let active=reasons.is_empty();
+        let supply_at:Option<i64>=db.query_row("SELECT supply_read_at FROM token WHERE mint=?1",[&mint],|r|r.get(0))?;
+        let current_supply_value=usd.zip(mint_supply.as_ref().and_then(|v|v.parse::<u64>().ok())).filter(|_|supply_at.is_some_and(|t|at-t<=300_000)).map(|(p,n)|p*n as f64/1e6);
+        let vault:Option<(String,String,i64)>=db.query_row("SELECT base_raw,quote_raw,received FROM vault_snapshot WHERE pool=?1",[&pair],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+        let liquidity=vault.as_ref().and_then(|(b,qraw,t)|{
+            if at-*t>30_000||kind!="AMM_EXECUTION_PRICE"{return None;}
+            let base=b.parse::<u64>().ok()?;let amount=qraw.parse::<u64>().ok()?;
+            if base==0||amount==0{return None;}
+            let dec=if q=="SOL"{9}else{6};
+            price.map(|p|2.0*amount as f64/10_f64.powi(dec)*p)
+        });
+        let liquidity_at=vault.as_ref().map(|(_,_,t)|*t);
         tokens.push(Token{mint,name,symbol,creator,metadata_uri:uri,image_url:image,lifecycle:if kind=="AMM_EXECUTION_PRICE"{"MIGRATED_POOL"}else if completed.is_some(){"CURVE_COMPLETE"}else{"BONDING_CURVE"}.to_owned(),pair,launch_at:launch,last_seen_at:last,identity_source:source_kind,quote_symbol:q,launch_supply_raw:supply,mint_supply_raw:mint_supply,
-            price_usd:usd,fdv_usd:fdv,market_cap_usd:None,liquidity_usd:None,quote_reserve_usd:reserve_usd,price_kind:kind,price_stale:stale,windows,active,change_5m_pct:change,coverage_complete:false,rug_safety_verified:false});
+            price_usd:usd,fdv_usd:fdv,market_cap_usd:None,liquidity_usd:liquidity,liquidity_source:liquidity.map(|_|"VERIFIED_POOL_VAULTS_RESERVE_MARK"),liquidity_read_at_ms:liquidity_at,current_supply_value_usd:current_supply_value,supply_read_at_ms:supply_at,rejection_reasons:reasons,quote_reserve_usd:reserve_usd,price_kind:kind,price_stale:stale,windows,active,change_5m_pct:change,coverage_complete:false,rug_safety_verified:false});
     }
     let count=|sql:&str|->Result<u64>{Ok(db.query_row(sql,[],|r|r.get(0))?)};
+    let grouped=|sql:&str|->Result<HashMap<String,u64>>{
+        let mut q=db.prepare(sql)?;let rows=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows.into_iter().collect())
+    };
     let status=Status{healthy:true,cursor,source_high_water:high,lag_receipts:high.saturating_sub(cursor),
         indexed_tokens:count("SELECT count(*) FROM token")?,indexed_trades:count("SELECT count(*) FROM trade")?,
         pending_events:count("SELECT count(*) FROM event WHERE state='PENDING'")?,recovery_jobs:count("SELECT count(*) FROM recovery")?,
-        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false};
+        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,count(*) FROM event GROUP BY state")?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
     Ok(Snapshot{status,tokens,jobs})
 }
 pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<()>{
@@ -404,10 +458,12 @@ pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<(
         if last.is_none_or(|t|t.elapsed()>=Duration::from_secs(2)){
             let tx=db.transaction()?;
             let deps={
-                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND t.supply IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 16")?;
+                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND t.supply IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 8")?;
                 let rows=s.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
             };
-            for dep in deps{drain(&tx,&dep)?;}tx.commit()?;
+            for dep in deps{drain(&tx,&dep)?;}
+            tx.execute("INSERT OR IGNORE INTO recovery(kind,key,priority) SELECT 'pool',p.address,t.last_seen FROM pool p JOIN token t ON t.mint=p.mint WHERE t.last_seen>=?1 AND NOT EXISTS(SELECT 1 FROM recovery r WHERE r.kind='vaults' AND r.key=p.address) LIMIT 32",[now()-120_000])?;
+            tx.commit()?;
             monitor.publish(snapshot(&source,&db,next)?);last=Some(Instant::now());
         }
         if next==cursor{std::thread::sleep(Duration::from_millis(100));}
@@ -429,7 +485,7 @@ mod tests{
     #[test]fn repeated_receipt_occurrences_and_cursor_are_idempotent(){
         let source=Connection::open_in_memory().unwrap();
         source.execute_batch("CREATE TABLE receipts(id INTEGER PRIMARY KEY,sha256 TEXT,signature TEXT,slot TEXT,kind TEXT,raw BLOB,report_json TEXT,event_count INTEGER);").unwrap();
-        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();
         db.execute("INSERT INTO checkpoint VALUES(1,0,NULL,'fixture')",[]).unwrap();
         // These are deterministic projection fixtures, not simulated market research.
         let mint=bs58::encode([2_u8;32]).into_string();
@@ -454,6 +510,12 @@ mod tests{
         assert_eq!((w.buys,w.unique_buyers,w.unpriced_trades),(2,1,2));
         let duplicates:u64=db.query_row("SELECT n FROM counters WHERE name='duplicateEventOccurrences'",[],|r|r.get(0)).unwrap();assert_eq!(duplicates,2);
         let checkpoint:i64=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0)).unwrap();assert_eq!(checkpoint,4);
+    }
+    #[test]fn migration_preserves_existing_checkpoint(){
+        let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();db.execute_batch(MIGRATION_2).unwrap();
+        let cursor:i64=db.query_row("SELECT cursor FROM checkpoint",[],|r|r.get(0)).unwrap();assert_eq!(cursor,42);
+        let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,2);
     }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();

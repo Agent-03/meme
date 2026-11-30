@@ -46,8 +46,10 @@ async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->(Vec<
         let addresses=if j.kind=="mint"{
             let (Some(curve),Some(meta))=(ident::curve(&j.key),ident::metadata(&j.key))else{continue;};
             vec![j.key.clone(),curve,meta]
-        }else if j.kind=="pool"&&ident::key(&j.key).is_some(){vec![j.key.clone()]}else{continue;};
-        if keys.len()+addresses.len()>36{break;}
+        }else if j.kind=="pool"&&ident::key(&j.key).is_some(){vec![j.key.clone()]}
+        else if j.kind=="vaults"{let Some((a,b))=j.uri.as_deref().and_then(|s|s.split_once(','))else{continue;};if ident::key(a).is_none()||ident::key(b).is_none(){continue;}vec![j.key.clone(),a.to_owned(),b.to_owned()]}
+        else{continue;};
+        if keys.len()+addresses.len()>72{break;}
         let offset=keys.len();let count=addresses.len();keys.extend(addresses);plans.push((j,offset,count));
     }
     if keys.is_empty(){return (vec![],false);}
@@ -63,37 +65,62 @@ async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->(Vec<
         "kind":j.kind,"key":j.key,"at":tokens::now(),"slot":slot,"addresses":&keys[offset..offset+count],
         "result":{"context":{"slot":slot},"value":&values[offset..offset+count]},"coverageComplete":false})).collect(),false)
 }
-async fn persist(store:&Handle,record:Value)->bool{
-    let Ok(bytes)=serde_json::to_vec(&record)else{return false;};
-    let Ok(p)=tokio::task::spawn_blocking(move||Prepared::from_raw(bytes)).await else{return false;};
-    let Ok(p)=p else{return false;};
-    store.submit(vec![p]).await.is_ok()
+async fn persist(store:&Handle,records:Vec<Value>)->bool{
+    if records.is_empty(){return true;}
+    let Ok(prepared)=tokio::task::spawn_blocking(move||records.into_iter().map(|v|Prepared::from_raw(serde_json::to_vec(&v).expect("JSON value serializes"))).collect::<Result<Vec<_>,_>>()).await else{return false;};
+    let Ok(prepared)=prepared else{return false;};
+    let mut batch=Vec::new();let mut weight=0;
+    for p in prepared{
+        if !batch.is_empty()&&(batch.len()>=meme_storage::MAX_BATCH_RECORDS||weight+p.weight()>meme_storage::MAX_BATCH_BYTES){
+            if store.submit(std::mem::take(&mut batch)).await.is_err(){return false;}weight=0;
+        }
+        weight+=p.weight();batch.push(p);
+    }
+    batch.is_empty()||store.submit(batch).await.is_ok()
 }
 fn error(job:&Job,reason:&str)->Value{json!({"type":"rust_token_recovery_error","source":"RUST_TOKEN_RECOVERY","at":tokens::now(),"kind":job.kind,"key":job.key,"reason":reason,"coverageComplete":false})}
-pub async fn run(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
-    let Ok(client)=reqwest::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
+async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
+    let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
     let mut recent=HashMap::<(String,String),i64>::new();
     let mut rpc_next=0_i64;
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
         let jobs=monitor.jobs();
-        let due:Vec<_>=jobs.into_iter().filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).collect();
-        let selected:Vec<_>=due.iter().filter(|j|j.kind!="metadata").take(12).cloned().collect();
+        let mut selected:Vec<_>=jobs.iter().filter(|j|j.kind=="mint"||j.kind=="pool").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(40).cloned().collect();
+        selected.extend(jobs.iter().filter(|j|j.kind=="vaults").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(8).cloned());
         if settings.rpc_per_minute>0&&!selected.is_empty()&&at>=rpc_next{
-            let (records,limited)=accounts(&client,&settings,&selected).await;
-            rpc_next=tokens::now()+if limited{60_000}else{(60_000/settings.rpc_per_minute.max(1) as i64).max(1000)};
-            for job in &selected{
-                recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
-                let result=records.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned().unwrap_or_else(||error(job,if limited{"RPC_RATE_LIMITED"}else{"RPC_ACCOUNT_UNAVAILABLE"}));
-                if !persist(&store,result).await{return;}
+            // Two bounded account batches in flight, independent of metadata.
+            let groups=24;
+            let selected:Vec<_>=selected.into_iter().take(if settings.rpc_per_minute>=120{48}else{24}).collect();
+            let tasks=selected.chunks(groups).map(|batch|async{(batch,accounts(&client,&settings,batch).await)});
+            let results=futures_util::future::join_all(tasks).await;
+            let mut records=Vec::new();let mut limited=false;
+            for (batch,(responses,rate_limited)) in results{
+                limited|=rate_limited;
+                for job in batch{
+                    let response=responses.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned();
+                    let ttl=if job.kind=="vaults"&&response.is_some(){15_000}else if response.is_some(){20_000}else{60_000};
+                    recent.insert((job.kind.clone(),job.key.clone()),at+ttl);
+                    records.push(response.unwrap_or_else(||error(job,if rate_limited{"RPC_RATE_LIMITED"}else{"RPC_ACCOUNT_UNAVAILABLE"})));
+                }
             }
+            rpc_next=tokens::now()+if limited{60_000}else{(120_000/settings.rpc_per_minute.max(1) as i64).max(1000)};
+            if !persist(&store,records).await{return;}
         }
-        if *stop.borrow(){break;}
-        if let Some(job)=due.iter().find(|j|j.kind=="metadata"){
-            recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
-            let record=metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"));
-            if !persist(&store,record).await{return;}
-        }
-        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
     }
+}
+async fn metadata_lane(store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
+    let mut recent=HashMap::<String,i64>::new();
+    while !*stop.borrow(){
+        let at=tokens::now();recent.retain(|_,v|*v>at);
+        let jobs:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).take(8).collect();
+        for j in &jobs{recent.insert(j.key.clone(),at+60_000);}
+        let records=futures_util::future::join_all(jobs.iter().map(|job|async{metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"))})).await;
+        if !persist(&store,records).await{return;}
+        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+    }
+}
+pub async fn run(settings:Settings,store:Handle,monitor:Monitor,stop:watch::Receiver<bool>){
+    tokio::join!(account_lane(settings,store.clone(),monitor.clone(),stop.clone()),metadata_lane(store,monitor,stop));
 }

@@ -68,15 +68,17 @@ fn token22_metadata(b:&[u8],mint:&str)->Option<[String;3]>{
     }
     None
 }
-pub fn decode_identity(mint:&str,accounts:&[Value])->Option<Identity>{
+pub fn decode_identity(mint:&str,accounts:&[Value],quote_witness:Option<&str>)->Option<Identity>{
     if accounts.len()!=3{return None;}
     let owner=accounts[0]["owner"].as_str()?;
     if owner!=SPL&&owner!=SPL22{return None;}
     let m=account(&accounts[0],owner)?;
     if m.len()<82||m[44]!=6||m[45]!=1{return None;}
     let b=account(&accounts[1],PUMPFUN)?;
-    // Require explicit modern quote field; older layout is not assumed SOL.
-    if b.len()<115||!disc(&b,"BondingCurve")||b[48]>1{return None;}
+    // Historical layouts require corroboration from a native event or canonical pool.
+    if b.len()<49||!disc(&b,"BondingCurve")||b[48]>1{return None;}
+    let q=if b.len()>=115{pubkey(&b,83)?}else{quote_witness.filter(|q|key(q).is_some())?.to_owned()};
+    if quote_witness.is_some_and(|w|!same_quote(w,&q)){return None;}
     let supply=num(&b,40)?;if supply==0{return None;}
     let meta=if owner==SPL22{token22_metadata(&m,mint)}else{None}.or_else(||{
         let a=account(&accounts[2],META)?;
@@ -84,15 +86,23 @@ pub fn decode_identity(mint:&str,accounts:&[Value])->Option<Identity>{
         strings(&a,65)
     });
     let [name,symbol,uri]=meta.map(|v|v.map(|s|if s.is_empty(){None}else{Some(s)})).unwrap_or([None,None,None]);
-    Some(Identity{mint:mint.to_owned(),curve:curve(mint)?,creator:pubkey(&b,49),quote:pubkey(&b,83)?,
+    Some(Identity{mint:mint.to_owned(),curve:curve(mint)?,creator:pubkey(&b,49),quote:q,
         supply,mint_supply:num(&m,36)?,complete:b[48]==1,name,symbol,uri})
 }
-pub fn decode_pool(address:&str,a:&Value)->Option<(String,String)>{
+pub struct PoolAccount { pub mint:String,pub quote:String,pub base_vault:String,pub quote_vault:String }
+pub fn pool_account(address:&str,a:&Value)->Option<PoolAccount>{
     let b=account(a,PUMPSWAP)?;
     if b.len()<211||!disc(&b,"Pool")||b[9..11]!=[0,0]{return None;}
     let mint=pubkey(&b,43)?;let q=pubkey(&b,75)?;
     if pubkey(&b,11)?!=authority(&mint)?||canonical_pool(&mint,&q).as_deref()!=Some(address){return None;}
-    Some((mint,q))
+    Some(PoolAccount{mint,quote:q,base_vault:pubkey(&b,139)?,quote_vault:pubkey(&b,171)?})
+}
+pub fn decode_pool(address:&str,a:&Value)->Option<(String,String)>{let p=pool_account(address,a)?;Some((p.mint,p.quote))}
+pub fn vault_amount(a:&Value,mint:&str,pool:&str)->Option<u64>{
+    let owner=a["owner"].as_str()?;if owner!=SPL&&owner!=SPL22{return None;}
+    let b=account(a,owner)?;
+    if b.len()<165||b[108]!=1||pubkey(&b,0).as_deref()!=Some(mint)||pubkey(&b,32).as_deref()!=Some(pool){return None;}
+    num(&b,64)
 }
 // No arbitrary hosts, path traversal, user credentials, redirects, or local URLs.
 // Canonicalize content-addressed IPFS to three fixed HTTPS gateways.
@@ -106,6 +116,7 @@ pub fn metadata_urls(input:&str)->Vec<String>{
     else if let Ok(u)=reqwest::Url::parse(s){
         if u.scheme()!="https"||!u.username().is_empty()||u.password().is_some()||u.port().is_some()||u.query().is_some()||u.fragment().is_some(){return vec![];}
         let host=u.host_str().unwrap_or("");
+        if ["j7m.io","meta.uxento.io","cdn.tokencdn.xyz","gateway.irys.xyz","turbo-gateway.com"].contains(&host)&&u.path().len()>1&&u.path().len()<=512{return vec![u.to_string()];}
         if host=="arweave.net"&&u.path().trim_start_matches('/').len()==43&&u.path().trim_start_matches('/').bytes().all(|b|b.is_ascii_alphanumeric()||b==b'_'||b==b'-'){return vec![u.to_string()];}
         if let Some((cid,domain))=host.split_once(".ipfs."){
             if !["dweb.link","ipfs.io","w3s.link","nftstorage.link","inbrowser.link"].contains(&domain){return vec![];}
@@ -120,14 +131,20 @@ pub fn metadata_urls(input:&str)->Vec<String>{
     let cid=parts.next().unwrap_or("");
     if !(40..=110).contains(&cid.len())||!cid.bytes().all(|b|b.is_ascii_alphanumeric()){return vec![];}
     if parts.any(|p|p.is_empty()||p=="."||p==".."||!p.bytes().all(|b|b.is_ascii_alphanumeric()||b"._~-".contains(&b))){return vec![];}
-    ["pump.mypinata.cloud","ipfs.io","gateway.pinata.cloud"].iter().map(|h|format!("https://{h}/ipfs/{path}")).collect()
+    ["pump.mypinata.cloud","ipfs.io","gateway.pinata.cloud","dweb.link","ipfs.filebase.io"].iter().map(|h|format!("https://{h}/ipfs/{path}")).collect()
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test]fn quote_and_pda(){assert_eq!(quote(ZERO),Some(("SOL",9)));assert!(quote("other").is_none());assert!(curve(SOL).and_then(|p|key(&p)).is_some());assert_eq!(canonical_pool(SOL,ZERO),canonical_pool(SOL,SOL));}
+    #[test]fn vault_requires_owner_mint_and_authority(){
+        let mint=bs58::encode([4_u8;32]).into_string();let pool=bs58::encode([5_u8;32]).into_string();
+        let mut b=vec![0_u8;165];b[..32].copy_from_slice(&[4;32]);b[32..64].copy_from_slice(&[5;32]);b[64..72].copy_from_slice(&123_u64.to_le_bytes());b[108]=1;
+        let a=serde_json::json!({"owner":SPL,"data":[STANDARD.encode(&b),"base64"]});
+        assert_eq!(vault_amount(&a,&mint,&pool),Some(123));assert!(vault_amount(&a,&pool,&mint).is_none());
+    }
     #[test]fn metadata_restricts_urls(){
-        let cid="Q".repeat(46);assert_eq!(metadata_urls(&format!("ipfs://{cid}")).len(),3);
+        let cid="Q".repeat(46);assert_eq!(metadata_urls(&format!("ipfs://{cid}")).len(),5);
         for url in ["http://127.0.0.1/a","https://169.254.169.254/a","https://evil.com/ipfs/abc","https://ipfs.io/ipfs/abc","https://ipfs.io@evil.com/a"]{assert!(metadata_urls(url).is_empty());}
         assert!(metadata_urls(&format!("ipfs://{cid}/../secret")).is_empty());
     }

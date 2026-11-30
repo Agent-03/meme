@@ -346,16 +346,13 @@ fn write_batch(conn: &mut Connection, batch: Vec<Prepared>) -> Result<Commit, St
     let mut result = Commit::default();
     let at = now_ms();
     for p in batch {
-        let inserted = tx.execute(
+        let inserted = tx.prepare_cached(
             "INSERT INTO receipts(sha256,kind,signature,slot,raw,decode_status,report_json,event_count,rejected,committed_at_ms)
-             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(sha256) DO NOTHING",
-            params![p.hash,p.kind,p.signature,p.slot,p.raw,p.status,p.report,p.events.len() as i64,p.rejected as i64,at],
-        )?;
+             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(sha256) DO NOTHING")?.execute(params![p.hash,p.kind,p.signature,p.slot,p.raw,p.status,p.report,p.events.len() as i64,p.rejected as i64,at])?;
         if inserted == 0 { result.duplicate_receipts += 1; continue; }
         let id = tx.last_insert_rowid();
         for (ordinal, e) in p.events.into_iter().enumerate() {
-            tx.execute("INSERT INTO events(receipt_id,ordinal,program,name,schema_blob,payload_hex,event_json) VALUES(?1,?2,?3,?4,?5,?6,?7)",
-                params![id,ordinal as i64,e.program,e.name,e.schema_blob,e.payload,e.json])?;
+            tx.prepare_cached("INSERT INTO events(receipt_id,ordinal,program,name,schema_blob,payload_hex,event_json) VALUES(?1,?2,?3,?4,?5,?6,?7)")?.execute(params![id,ordinal as i64,e.program,e.name,e.schema_blob,e.payload,e.json])?;
             result.inserted_events += 1;
         }
         result.inserted_receipts += 1;
