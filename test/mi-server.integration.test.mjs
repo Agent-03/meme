@@ -58,6 +58,8 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal((await fetch(base+'/api/mi/wallet?address=invalid')).status,400);
   assert.equal((await fetch(base+'/api/mi/wallet?address='+'5'.repeat(44))).status,404);
   assert.equal((await fetch(base+'/api/mi/wallet-participants?mint=invalid')).status,400);
+  assert.equal((await fetch(base+'/api/mi/wallet-similar?address=invalid')).status,400);
+  assert.equal((await fetch(base+'/api/mi/wallet-similar?address='+'5'.repeat(44))).status,404);
   assert.deepEqual((await(await fetch(base+'/api/mi/wallet-participants?mint='+'5'.repeat(44))).json()).participants,[]);
   assert.equal((await fetch(base+'/api/mi/wallets',{method:'POST'})).status,405);
   const tokens=await(await fetch(base+'/api/mi/tokens')).json();
