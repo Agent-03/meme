@@ -6,7 +6,7 @@ const short=s=>typeof s==='string'?s.slice(0,8)+'…'+s.slice(-5):'—';
 const date=n=>Number.isFinite(n)?new Date(n).toLocaleString():'—';
 function node(tag,value,cl){const e=document.createElement(tag);if(value!==undefined)e.textContent=String(value);if(cl)e.className=cl;return e}
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
-let offset=0,selected=null,listBusy=false,requestId=0;
+let offset=0,selected=null,listBusy=false,requestId=0,compareId=0;
 const entries=new Map();
 function stat(label,value){const d=node('div',undefined,'stat');d.append(node('small',label),node('strong',value));return d}
 function row(a,b,c){const e=node('div',undefined,'row');e.append(node('span',a),node('span',b),node('span',c));return e}
@@ -38,6 +38,8 @@ async function inspect(address){
  selected=address;$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
+ $('behavior').replaceChildren();$('patterns').replaceChildren();$('similar').replaceChildren();
+ $('compare').disabled=true;compareId++;$('similarStatus').textContent='Descriptive comparison only. Not shared ownership or coordination evidence.';
  try{
   const d=await get('/api/mi/wallet?address='+encodeURIComponent(address));if(id!==requestId)return;
   $('detailStatus').textContent=d.classification+' · '+d.note;
@@ -47,6 +49,24 @@ async function inspect(address){
    ['Priced matched sales',fmt(d.pricedMatchedSells)],['Unmatched sales',fmt(d.unmatchedSells)],['Unpriced matches',fmt(d.unpricedMatches)],
    ['Ambiguous groups',fmt(d.ambiguousGroups)],['Open gross mark',usd(d.observedUnrealizedGrossUsd)],['Net P&L','UNVERIFIED']
   ].map(([l,v])=>stat(l,v)));
+  const b=d.behavior;
+  if(b){
+   const fixed=b.fixedSizing.byQuote[0],f=b.frequency,h=b.holding,e=b.entryTiming,c=b.capital;
+   $('behavior').replaceChildren(...[
+    ['Most repeated buy',fixed?(fmt(fixed.modalQuoteAmount)+' '+fixed.quote):'—'],
+    ['Exact size repetition',fixed?pct(fixed.modalShare)+' · '+fixed.modalCount+'/'+fixed.buyObservations:'—'],
+    ['Fixed-size pattern',fixed?.fixedSizeEvidence?'Observed': 'Not established'],
+    ['Distinct transactions',fmt(f.distinctTransactions)],['Transactions / observed min',fmt(f.transactionsPerMinute)],['Median interval',f.intervalSeconds.median===null?'—':fmt(f.intervalSeconds.median)+' s'],
+    ['Median matched holding',h.median===null?'—':fmt(h.median)+' s'],['Matched holding samples',fmt(h.samples)],['Distinct tokens',fmt(b.diversification.distinctMints)],
+    ['Largest token activity share',pct(b.diversification.largestMintTradeShare)],['Median known entry age',e.median===null?'Unknown':fmt(e.median)+' s'],['Known launch-age buys',e.samples+'/'+e.buyObservations],
+    ['Buy-to-sell transitions',fmt(b.patterns.buyToSellTransitions)],['Side-switch share',pct(b.patterns.sideSwitchShare)],['Trade concentration (HHI)',fmt(b.diversification.tradeCountHhi)],
+    ['Observed buy capital',usd(c.pricedBuyUsd)],['Observed sale proceeds',usd(c.pricedSellUsd)],['Gross sales / buys',fmt(c.sellToBuyGrossRatio)],
+    ['Buy USD / observed min',usd(c.grossBuyUsdPerObservedMinute)],['Matched basis / buy USD',pct(c.matchedBasisShareOfBuyUsd)],['Ambiguous sequences',fmt(b.patterns.ambiguousSequences)]
+   ].map(([l,v])=>stat(l,v)));
+   $('patterns').replaceChildren(node('p','Three-trade motifs: '+(b.patterns.threeTradeMotifs.map(x=>x.pattern+' × '+x.count).join(' · ')||'No unambiguous repeated sequence'),'notice'),
+    node('p','Observed activity only. Holding times refer to matched sales; entry age requires a native launch observed before receipt. Rates use within-segment observation spans.','notice'));
+   $('compare').disabled=b.observations<10||b.observations>2000;
+  }
   $('positions').replaceChildren(...(d.positions||[]).map(p=>row(short(p.mint),p.status,usd(p.matchedGrossPnlUsd))));
   $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt))));
  }catch{if(id===requestId)$('detailStatus').textContent='Wallet not observed or local API unavailable.'}
@@ -55,4 +75,19 @@ $('lookup').addEventListener('submit',e=>{e.preventDefault();inspect($('address'
 $('sort').addEventListener('change',()=>{offset=0;void refresh()});
 $('prev').addEventListener('click',()=>{offset=Math.max(0,offset-50);void refresh()});
 $('next').addEventListener('click',()=>{offset+=50;void refresh()});
+$('compare').addEventListener('click',async()=>{
+ const address=selected,id=++compareId;if(!address)return;
+ $('compare').disabled=true;$('similar').replaceChildren();$('similarStatus').textContent='Comparing bounded recent wallet sample…';
+ try{
+  const data=await get('/api/mi/wallet-similar?address='+encodeURIComponent(address));if(id!==compareId||selected!==address)return;
+  $('similarStatus').textContent=data.candidatesExamined+' candidates examined · '+(data.comparableCandidates??0)+' comparable · descriptive, not ownership.';
+  for(const m of data.matches){
+   const button=node('button',short(m.wallet)+' · '+pct(m.similarity)+' similarity · '+m.dimensions+' features · '+m.sharedMints+' shared tokens','wallet');
+   button.title=m.wallet;button.addEventListener('click',()=>inspect(m.wallet));$('similar').append(button);
+   $('similar').append(node('p',m.components.map(c=>c.name+': '+pct(c.similarity)).join(' · '),'notice'));
+  }
+  if(!data.matches.length)$('similar').append(node('p','No comparable wallets in the bounded sample.','notice'));
+ }catch{if(id===compareId)$('similarStatus').textContent='Comparison unavailable.'}
+ finally{if(id===compareId&&selected===address)$('compare').disabled=false}
+});
 void refresh();setInterval(()=>{void refresh()},3000);
