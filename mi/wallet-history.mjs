@@ -28,6 +28,7 @@ export class WalletHistory{
    insertSig:q('INSERT OR IGNORE INTO wallet_history_signatures VALUES(?,?,?,?,?,?)'),
    insertJob:q("INSERT INTO wallet_history_jobs(signature,slot,priority,next_at,status) VALUES(?,?,?,?,'PENDING') ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
    raw:q('SELECT * FROM wallet_history_raw WHERE signature=?'),
+   priorRaw:q('SELECT signature,slot,record FROM wallet_reconcile_raw WHERE signature=?'),
    putRaw:q('INSERT OR REPLACE INTO wallet_history_raw VALUES(?,?,?,?)'),
    evidence:q('INSERT OR REPLACE INTO wallet_history_evidence VALUES(?,?,?,?,?)'),
    participants:q('SELECT wallet,slot FROM wallet_history_signatures WHERE signature=?'),
@@ -75,17 +76,22 @@ export class WalletHistory{
   this.atomic(()=>{
    for(const r of selected){
     this.st.insertSig.run(t.wallet,r.signature,r.slot,Number.isSafeInteger(r.blockTime)?r.blockTime:null,r.err===null?null:JSON.stringify(r.err),now);
-    const cached=this.st.raw.get(r.signature);
-    if(cached&&cached.slot===r.slot&&this.addEvidence(JSON.parse(cached.record),t.wallet,r.signature,r.slot))continue;
+    const cached=this.st.raw.get(r.signature)||this.st.priorRaw.get(r.signature);
+    if(cached&&cached.slot===r.slot&&this.addEvidence(JSON.parse(cached.record),t.wallet,r.signature,r.slot)){
+     if(!this.st.raw.get(r.signature))this.st.putRaw.run(r.signature,r.slot,cached.record,now);
+     continue;
+    }
     this.st.insertJob.run(r.signature,r.slot,t.priority,now);
    }
    if(mode==='back'){
     const head=t.head||rows[0]?.signature||null;
-    this.db.prepare('UPDATE wallet_history_targets SET head=?,back_cursor=?,back_done=?,next_back=?,pages=pages+1 WHERE wallet=?').run(head,rows.at(-1)?.signature||t.back_cursor,rows.length<1000?1:0,now+1000,t.wallet);
+    this.db.prepare('UPDATE wallet_history_targets SET head=?,back_cursor=?,back_done=?,next_back=?,pages=pages+1 WHERE wallet=?').run(head,rows.at(-1)?.signature||t.back_cursor,rows.length<1000&&head?1:0,now+(head?1000:60000),t.wallet);
    }else{
     const newHead=t.refresh_head||rows[0]?.signature||t.head;
     const finished=ix>=0||rows.length<1000;
-    this.db.prepare('UPDATE wallet_history_targets SET head=?,refresh_cursor=?,refresh_head=?,refresh_anchor=?,next_refresh=?,gaps=gaps+?,pages=pages+1 WHERE wallet=?').run(finished?newHead:t.head,finished?null:rows.at(-1).signature,finished?null:newHead,finished?null:anchor,now+(finished?30000:1000),finished&&ix<0?1:0,t.wallet);
+    // Keep the last established head if a provider cannot find its anchor.
+    // Explicitly record the gap and retry instead of advancing past it.
+    this.db.prepare('UPDATE wallet_history_targets SET head=?,refresh_cursor=?,refresh_head=?,refresh_anchor=?,next_refresh=?,gaps=gaps+?,pages=pages+1 WHERE wallet=?').run(ix>=0?newHead:t.head,finished?null:rows.at(-1).signature,finished?null:newHead,finished?null:anchor,now+(finished?60000:1000),finished&&ix<0?1:0,t.wallet);
    }
   });
   this.counters.pages++;this.counters.signatureRows+=selected.length;
