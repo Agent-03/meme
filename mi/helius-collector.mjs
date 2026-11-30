@@ -437,12 +437,26 @@ export class HeliusCollector{
    createHint,readyAt:this.now()+600});
   return true;
  }
- async nativeTransaction(signature){
+ async nativeSignatures(address,before){
+  if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)||before&&!signatureOK(before)||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.rpcDraining=true;this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  try{
+   const options={commitment:'finalized',limit:1000,...(before?{before}:{})};
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getSignaturesForAddress',params:[address,options]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;this.lastIssue='HELIUS_RPC_RATE_LIMIT'}
+   if(!r.ok)throw Error('HISTORY_HTTP');const wire=await r.text();if(Buffer.byteLength(wire)>2000000)throw Error('HISTORY_SIZE');
+   const rows=JSON.parse(wire).result;
+   if(!Array.isArray(rows)||rows.length>1000||rows.some((x,i)=>!signatureOK(x.signature)||!Number.isSafeInteger(x.slot)||x.slot<0||!Object.hasOwn(x,'err')||i&&x.slot>rows[i-1].slot)||new Set(rows.map(x=>x.signature)).size!==rows.length||before&&rows.some(x=>x.signature===before))throw Error('HISTORY_SCHEMA');
+   return rows;
+  }catch{this.counters.walletHistoryRpcErrors=(this.counters.walletHistoryRpcErrors||0)+1;return null}finally{this.rpcDraining=false}
+ }
+ async nativeTransaction(signature,commitment='confirmed'){
   if(!signatureOK(signature)||!this.canNativeRpc())return null;
   if(this.budget&&!this.budget.recordRpc())return null;
   this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;this.rpcDraining=true;
   try{
-   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getTransaction',params:[signature,{encoding:'jsonParsed',commitment:'confirmed',maxSupportedTransactionVersion:1}]})});
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getTransaction',params:[signature,{encoding:'jsonParsed',commitment:commitment==='finalized'?'finalized':'confirmed',maxSupportedTransactionVersion:1}]})});
    if(r.status===429){this.lastRpcAt=this.now()+120000;this.lastIssue='HELIUS_RPC_RATE_LIMIT'}
    if(!r.ok)return null;
    const wire=await r.text();if(Buffer.byteLength(wire)>750000)return null;
@@ -454,6 +468,10 @@ export class HeliusCollector{
  }
  async tickRpc(){
   if(this.rpcDraining||this.stopped)return;
+  // History and reconciliation alternate with native discovery.
+  if(this.walletHistory&&this.canNativeRpc()&&this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute)){
+   if(await this.walletHistory.tick(this))return;
+  }
   // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
   if(this.walletResearch&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletResearch.lastRpc>=2*60000/Math.max(1,this.config.rpcPerMinute))){
    if(await this.walletResearch.tickRpc(this))return;
