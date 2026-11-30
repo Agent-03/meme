@@ -56,7 +56,7 @@ export class HistoryRecovery{
    orderPosition:q('SELECT signature FROM wallet_history_order WHERE slot=? AND transaction_index=?'),
    bump:q('UPDATE wallet_history_revision SET revision=revision+1 WHERE wallet IN (SELECT wallet FROM wallet_history_signatures WHERE signature=?)'),
    owned:q('INSERT INTO wallet_history_owned_accounts VALUES(?,?,?,?,?) ON CONFLICT(wallet,account,mint) DO UPDATE SET first_slot=MIN(first_slot,excluded.first_slot),last_slot=MAX(last_slot,excluded.last_slot)'),
-   jobs:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) AND NOT EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_ranges r ON r.wallet=s.wallet AND r.done=0 AND NOT EXISTS(SELECT 1 FROM wallet_history_range_splits p WHERE p.parent_id=r.id) AND j.slot BETWEEN r.lo AND r.hi WHERE s.signature=j.signature) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
+   jobs:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) AND NOT EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_ranges r ON r.wallet=s.wallet AND r.done=0 AND NOT EXISTS(SELECT 1 FROM wallet_history_range_splits p WHERE p.parent_id=r.id) AND (r.next_at<=? OR r.attempts<5) AND j.slot BETWEEN r.lo AND r.hi WHERE s.signature=j.signature) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
    jobsFallback:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND (EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) OR EXISTS(SELECT 1 FROM wallet_history_account_candidates c JOIN wallet_history_targets t ON t.wallet=c.wallet WHERE c.signature=j.signature AND t.enabled=1 AND c.status IN ('PENDING_OWNER_PROOF','UNRESOLVED_OWNER'))) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
    state:q('SELECT status,attempts FROM wallet_history_jobs WHERE signature=?'),
    claim:q("UPDATE wallet_history_jobs SET status='INFLIGHT' WHERE signature=? AND status='PENDING'"),
@@ -70,10 +70,10 @@ export class HistoryRecovery{
    blockPut:q('INSERT OR REPLACE INTO wallet_history_block_order VALUES(?,?,?)'),
    blockGet:q('SELECT record FROM wallet_history_block_order WHERE slot=?'),
    blockSigs:q('SELECT DISTINCT signature FROM wallet_history_signatures WHERE slot=?'),
-   totals:q("SELECT (SELECT COUNT(*) FROM wallet_history_ranges) AS ranges,(SELECT COUNT(*) FROM wallet_history_ranges WHERE done=1) AS completedRanges,(SELECT COUNT(*) FROM wallet_history_order) AS orderedSignatures,(SELECT COUNT(*) FROM wallet_history_owned_accounts) AS ownedAccountObservations,(SELECT COUNT(*) FROM wallet_history_block_order) AS blocks"),
+   totals:q("SELECT (SELECT COUNT(*) FROM wallet_history_effective_ranges) AS ranges,(SELECT COUNT(*) FROM wallet_history_effective_ranges WHERE done=1) AS completedRanges,(SELECT COUNT(*) FROM wallet_history_order) AS orderedSignatures,(SELECT COUNT(*) FROM wallet_history_owned_accounts) AS ownedAccountObservations,(SELECT COUNT(*) FROM wallet_history_block_order) AS blocks"),
    currentCounts:q("SELECT (SELECT COUNT(*) FROM wallet_history_evidence WHERE version=?) AS currentEvidenceRecords,(SELECT COUNT(DISTINCT signature) FROM wallet_history_signatures) AS distinctListedSignatures"),
    focusCounts:q("SELECT (SELECT COUNT(*) FROM wallet_history_signatures WHERE wallet=?) AS listed,(SELECT COUNT(*) FROM wallet_history_evidence WHERE wallet=? AND version=?) AS evidence,(SELECT COUNT(*) FROM wallet_history_signatures s JOIN wallet_history_order o ON o.signature=s.signature AND o.slot=s.slot WHERE s.wallet=?) AS ordered"),
-   rangeList:q("SELECT r.id,r.wallet,r.lo,r.hi,r.kind,r.done,r.pages,r.transactions,r.attempts,r.next_at FROM wallet_history_ranges r JOIN wallet_history_targets t ON t.wallet=r.wallet ORDER BY t.priority DESC,r.done,r.id LIMIT 50")
+   rangeList:q("SELECT r.id,r.wallet,r.lo,r.hi,r.kind,r.done,r.pages,r.transactions,r.attempts,r.next_at,p.resume_slot AS superseded_at_slot,c.parent_id FROM wallet_history_ranges r JOIN wallet_history_targets t ON t.wallet=r.wallet LEFT JOIN wallet_history_range_splits p ON p.parent_id=r.id LEFT JOIN wallet_history_range_children c ON c.child_id=r.id ORDER BY t.priority DESC,r.done,r.id LIMIT 100")
   };
   // Re-evaluate old evidence under the new derivation version, using local raw
   // transactions first. Do not discard historical data or restart cursors.
@@ -130,13 +130,14 @@ export class HistoryRecovery{
    this.metrics.splitParents++;this.metrics.partitionsCreated+=parts.length;
   }
  }
+ recordTransfer(n,focus){const now=this.now();this.recentTransfers.push({at:now,n,focus});if(now-this.lastMeasured>=1000){this.lastMeasured=now;this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000)}}
  tuneFor(id){
   if(!this.rangeTuning.has(id))this.rangeTuning.set(id,{limit:this.pageSize,good:0});
   return this.rangeTuning.get(id);
  }
  noteResponse(response,elapsed){
   this.metrics.networkMs+=elapsed;this.metrics.networkSamples++;this.metrics.lastNetworkMs=elapsed;
-  this.metrics.responseBytes+=response.bytes||0;
+  this.metrics.responseBytes+=response.bytes||0;this.metrics.headerMs=(this.metrics.headerMs||0)+(response.headersMs||0);this.metrics.bodyMs=(this.metrics.bodyMs||0)+(response.bodyMs||0);this.metrics.parseMs=(this.metrics.parseMs||0)+(response.parseMs||0);
   if(response.status==='OK')this.metrics.successfulResponses++;
   if(response.status==='TRANSPORT_ERROR'){this.metrics.transportErrors++;if(response.reason==='TIMEOUT')this.metrics.timeouts++}
   if(response.status==='INVALID_JSON')this.metrics.parseErrors++;
@@ -211,7 +212,7 @@ export class HistoryRecovery{
    seen.add(signature);previous=[slot,index];
   }
   this.h.atomic(()=>{
-   const current=this.st.rangeRead.get(range.id);if(!current||current.done||current.cursor!==range.cursor||this.db.prepare('SELECT 1 FROM wallet_history_range_splits WHERE parent_id=?').get(range.id))throw Error('STALE_RANGE');
+   const current=this.st.rangeRead.get(range.id);if(!current||current.done||current.cursor!==range.cursor||this.db.prepare('SELECT 1 AS present FROM wallet_history_range_splits WHERE parent_id=?').get(range.id))throw Error('STALE_RANGE');
    for(const tx of data){
     const signature=tx.transaction.signatures[0];
     if(!this.storeTx(tx,signature,tx.slot,{wallet:range.wallet,index:tx.transactionIndex}))throw Error('INVALID_RANGE_TRANSACTION');
@@ -220,7 +221,7 @@ export class HistoryRecovery{
    this.st.rangeUpdate.run(cursor,cursor===null?1:0,this.now(),data.length,range.id);
    this.db.prepare('UPDATE wallet_history_revision SET revision=revision+1 WHERE wallet=?').run(range.wallet);
   });
-  this.metrics.fullPages++;this.metrics.fullTransactions+=data.length;this.h.counters.transactions+=data.length;this.recentTransfers.push({at:this.now(),n:data.length,focus:range.wallet===this.focus?data.length:0});
+  this.metrics.fullPages++;this.metrics.fullTransactions+=data.length;this.h.counters.transactions+=data.length;this.recordTransfer(data.length,range.wallet===this.focus?data.length:0);
  }
  retry(task,status,submitted=true){
   const state=this.st.state.get(task.signature);if(!state||state.status!=='INFLIGHT')return;
@@ -284,7 +285,7 @@ export class HistoryRecovery{
    },()=>{for(const b of blocks)this.db.prepare("UPDATE wallet_history_block_jobs SET status='PENDING',next_at=? WHERE slot=? AND status='INFLIGHT'").run(this.now()+30000,b.slot)});
   }
   if((!this.fullPages||!this.fullSupported)&&turn%8===0&&this.st.pending.get().n<this.backlogLimit&&this.ownedRecovery.dispatch(collector,kinds))return true;
-  const jobs=this.fullPages&&this.fullSupported?this.st.jobs.all(now,batch):this.st.jobsFallback.all(now,batch);
+  const jobs=this.fullPages&&this.fullSupported?this.st.jobs.all(now,now,batch):this.st.jobsFallback.all(now,batch);
   const fetch=[];
   for(const task of jobs){
    if(!this.st.claim.run(task.signature).changes)continue;
@@ -303,7 +304,7 @@ export class HistoryRecovery{
     const x=r.results?.[i],tx=x?.result;
     if(x?.status==='OK'&&validTx(tx,t.signature,t.slot)){
      try{this.h.atomic(()=>{this.storeTx(tx,t.signature,t.slot);const state=this.st.state.get(t.signature);if(state?.status==='PENDING'){const n=t.attempts+1;this.h.st.finish.run(n>=5?'PARTIAL':'PENDING',n,this.now()+30000*n,t.signature)}});
-      this.metrics.batchTransactions++;this.h.counters.transactions++;this.recentTransfers.push({at:this.now(),n:1,focus:0});continue}catch{this.metrics.errors++}
+      this.metrics.batchTransactions++;this.h.counters.transactions++;this.recordTransfer(1,this.h.st.participants.all(t.signature).some(p=>p.wallet===this.focus)?1:0);continue}catch{this.metrics.errors++}
     }
     this.retry(t,r.status==='OK'?x?.status||'INVALID_TX':r.status,i<(r.submitted||0)&&!['BATCH_UNSUPPORTED','RATE_LIMIT','DEFERRED'].includes(r.status));
    }
@@ -327,7 +328,7 @@ export class HistoryRecovery{
   this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000);
   const seconds=Math.max(1,Math.min(60,elapsed/1000));
   const ready=this.recentTransfers.reduce((a,x)=>a+x.n,0),focusReady=this.recentTransfers.reduce((a,x)=>a+x.focus,0);
-  return {version:RECOVERY_VERSION,...this.statusCache,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
+  return {version:RECOVERY_VERSION,...this.statusCache,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
  }
  async close(){this.closed=true;await Promise.allSettled([...this.active.values()].map(x=>x.promise))}
 }
