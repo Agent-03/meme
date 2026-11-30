@@ -82,7 +82,8 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  out.trade={mint:change.mint,side,baseRaw:base,quoteRaw:quote,cashLamports:(BigInt(cash)<0n?-BigInt(cash):BigInt(cash)).toString(),
   feeLamports:fee,feeFields,externalTransferLamports:external.toString(),attribution:external>0n?'TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS':'ISOLATED_SWAP_CASH_FLOW',observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
   quoteDifferenceLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)).toString(),
-  quoteDifferenceExcludingNetworkFeeLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)+(side==='buy'?-BigInt(fee):BigInt(fee))).toString(),usd:null};
+  quoteDifferenceExcludingNetworkFeeLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)+(side==='buy'?-BigInt(fee):BigInt(fee))).toString(),
+  cashExcludingNetworkFeeAndExplicitTransfersLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))+(side==='buy'?-BigInt(fee)-external:BigInt(fee)+external)).toString(),usd:null};
  return out;
 }
 // Conditional SOL FIFO for observed cash-flow candidates. Unknown acquisitions,
@@ -149,7 +150,7 @@ export function reconstructHistory(records,{includeExternalTransfers=false,preso
   }
  }
  return {version:HISTORY_VERSION,includeExternalTransfers,transactions,cashFlowCandidates:eligible,matchedSales:matched,unknownSales:unknown,
-  matchedCashFlowPnlLamports:matched?net.toString():null,networkFeesLamports:fees.toString(),failedTransactionFeesLamports:failedFees.toString(),
+  matchedCashFlowPnlLamports:matched?net.toString():null,matchedAfterAllObservedFailedFeesLamports:matched?(net-failedFees).toString():null,networkFeesLamports:fees.toString(),failedTransactionFeesLamports:failedFees.toString(),
   discontinuities:breaks,ambiguousTransactions:ambiguous,canonicalOrderedTransactions,unknownNetworkFees,explicitExternalTransfersLamports:explicitTransfers.toString(),matchedPurchaseCashLamports:matchedBuyCash.toString(),matchedSaleCashLamports:matchedSellCash.toString(),eventFeeFields:Object.fromEntries([...feeFields].sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,v.toString()])),partialTransactions:missing,unclassifiedDisposals,unknownOpeningBasis,netProfitVerified:false,inventoryVerified:false,
   positions:[...states.values()].map(s=>({mint:s.mint,knownObservedRaw:s.qty.toString(),lastTouchedAccounts:[...s.accounts].map(([address,raw])=>({address,raw})),discontinuities:s.discontinuities})),outcomes,
   note:'Conditional SOL cash-flow FIFO of isolated direct swaps; missing address/owned-account history and unknown basis remain. Fees already included in cash flows, not deducted twice. Failed fees separately reported. Not lifetime net profit.'};
