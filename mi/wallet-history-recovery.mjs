@@ -18,7 +18,7 @@ export function partitionSlots(lo,hi,parts){
 export class HistoryRecovery{
  constructor({history,focusWallet=FOCUS_WALLET,concurrency=8,batchSize=10,pageSize=100,maxPageSize=1000,adaptive=true,focusPartitions=8,backlogLimit=5000,fullPages=true}){
   this.h=history;this.db=history.db;this.now=history.now;this.focus=key(focusWallet)?focusWallet:null;
-  this.concurrency=concurrency;this.adaptive=adaptive;this.focusPartitions=focusPartitions;this.effectiveConcurrency=adaptive?Math.min(4,concurrency):concurrency;this.batchSize=batchSize;this.pageSize=Math.min(pageSize,maxPageSize);this.maxPageSize=maxPageSize;this.rangeTuning=new Map();this.lastDecrease=0;this.goodPages=0;this.recentTransfers=[];this.lastMeasured=0;this.backlogLimit=backlogLimit;this.fullPages=fullPages;this.batchSupported=true;this.fullSupported=true;this.active=new Map();this.started=this.now();this.seq=0;this.turn=0;this.lastHead=0;this.finalizedSlot=null;this.closed=false;
+  this.concurrency=concurrency;this.adaptive=adaptive;this.focusPartitions=focusPartitions;this.effectiveConcurrency=adaptive?Math.min(4,concurrency):concurrency;this.batchSize=batchSize;this.pageSize=Math.min(pageSize,maxPageSize);this.maxPageSize=maxPageSize;this.rangeTuning=new Map();this.ingestPageHint=history.workerFile&&adaptive?Math.min(this.pageSize,25):this.maxPageSize;this.lastDecrease=0;this.goodPages=0;this.recentTransfers=[];this.lastMeasured=0;this.backlogLimit=backlogLimit;this.fullPages=fullPages;this.batchSupported=true;this.fullSupported=true;this.active=new Map();this.started=this.now();this.seq=0;this.turn=0;this.lastHead=0;this.finalizedSlot=null;this.closed=false;
   this.metrics={dispatches:0,fullPages:0,fullTransactions:0,batches:0,batchTransactions:0,cacheHits:0,orderedBlocks:0,errors:0,rateLimits:0,batchFallbacks:0,fullFallbacks:0,invalidPages:0,conflicts:0,lastIssue:null,lastErrorReason:null,partitionsCreated:0,splitParents:0,peakInflight:0,peakFocusInflight:0,networkMs:0,networkSamples:0,ingestMs:0,ingestSamples:0,lastNetworkMs:0,lastIngestMs:0,responseBytes:0,transportErrors:0,timeouts:0,parseErrors:0,oversizeResponses:0,successfulResponses:0,rateAdjustments:0};
   this.db.exec(
    "CREATE TABLE IF NOT EXISTS wallet_history_ranges(id INTEGER PRIMARY KEY,wallet TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,kind TEXT NOT NULL,cursor TEXT,done INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0,transactions INTEGER NOT NULL DEFAULT 0,UNIQUE(wallet,lo,hi));"+
@@ -147,7 +147,7 @@ export class HistoryRecovery{
  }
  recordTransfer(n,focus){const now=this.now();this.recentTransfers.push({at:now,n,focus});if(now-this.lastMeasured>=1000){this.lastMeasured=now;this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000)}}
  tuneFor(id){
-  if(!this.rangeTuning.has(id))this.rangeTuning.set(id,{limit:this.pageSize,good:0});
+  if(!this.rangeTuning.has(id))this.rangeTuning.set(id,{limit:Math.min(this.pageSize,this.ingestPageHint),good:0});
   return this.rangeTuning.get(id);
  }
  noteResponse(response,elapsed){
@@ -163,9 +163,9 @@ export class HistoryRecovery{
   if(!this.adaptive)return;
   const t=this.tuneFor(range.id),now=this.now();
   if(ok){
-   if(ingestMs>200){t.limit=Math.max(10,Math.min(t.limit,Math.floor(requested*100/ingestMs)));t.good=0;this.metrics.ingestBackpressure=(this.metrics.ingestBackpressure||0)+1}
+   if(ingestMs>200){t.limit=Math.max(10,Math.min(t.limit,Math.floor(requested*100/ingestMs)));t.good=0;this.metrics.ingestBackpressure=(this.metrics.ingestBackpressure||0)+1;if(this.h.workerFile){this.ingestPageHint=Math.min(this.ingestPageHint,t.limit);this.goodPages=0;if(ingestMs>=500&&now-this.lastDecrease>=5000){this.effectiveConcurrency=Math.max(1,Math.floor(this.effectiveConcurrency*.75));this.lastDecrease=now;this.metrics.rateAdjustments++}}}
    else if(response.results?.[0]?.result?.data?.length===requested&&elapsed<10000&&ingestMs<100){
-    if(++t.good>=2){t.limit=Math.min(this.maxPageSize,Math.max(t.limit+25,t.limit*2));t.good=0}
+    if(++t.good>=2){t.limit=Math.min(this.maxPageSize,Math.max(t.limit+25,t.limit*2));if(this.h.workerFile)this.ingestPageHint=Math.min(this.maxPageSize,Math.max(this.ingestPageHint,t.limit));t.good=0}
    }else t.good=0;
    if(++this.goodPages>=4){this.effectiveConcurrency=Math.min(this.concurrency,this.effectiveConcurrency+1);this.goodPages=0}
   }else{
@@ -267,7 +267,7 @@ export class HistoryRecovery{
   if(this.fullPages&&this.fullSupported&&turn%4!==0){
    const range=this.st.rangeReady.all(now).find(r=>!kinds.includes('range:'+r.id));
    if(range){
-    const requested=this.tuneFor(range.id).limit;
+    const requested=Math.min(this.tuneFor(range.id).limit,this.ingestPageHint);
     const options={transactionDetails:'full',sortOrder:'asc',limit:requested,encoding:'jsonParsed',maxSupportedTransactionVersion:1,commitment:'finalized',filters:{slot:{gte:range.lo,lte:range.hi},status:'any',tokenAccounts:'balanceChanged'},...(range.cursor?{paginationToken:range.cursor}:{})};
     return this.launch('range:'+range.id,collector,[{method:'getTransactionsForAddress',params:[range.wallet,options]}],(r,elapsed)=>{
      const x=r.results?.[0];if(r.status==='OK'&&x?.status==='OK'){
@@ -350,7 +350,7 @@ export class HistoryRecovery{
   this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000);
   const seconds=Math.max(1,Math.min(60,elapsed/1000));
   const ready=this.recentTransfers.reduce((a,x)=>a+x.n,0),focusReady=this.recentTransfers.reduce((a,x)=>a+x.focus,0);
-  return {version:RECOVERY_VERSION,...this.statusCache,scheduler:this.scheduler?.snapshot()??{mode:'SYNCHRONOUS_TEST_MODE'},startupJobRepairComplete:this.repairDone,startupJobRepairCursor:this.repairCursor,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
+  return {version:RECOVERY_VERSION,...this.statusCache,scheduler:this.scheduler?.snapshot()??{mode:'SYNCHRONOUS_TEST_MODE'},startupJobRepairComplete:this.repairDone,startupJobRepairCursor:this.repairCursor,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,ingestPageHint:this.ingestPageHint,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
  }
  async close(){this.closed=true;await Promise.allSettled([...this.active.values()].map(x=>x.promise).concat(this.scheduler?[this.scheduler.close()]:[]))}
 }
