@@ -203,7 +203,7 @@ export class WalletResearch{
   const liveGroups=cluster?cluster.clusters.slice(0,100).filter(g=>g.members.every((w,i)=>{const p=this.store.st.profile.get(w);return p&&p.buys+p.sells===g.memberObservations[i]})):this.clusterCache;
   return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
    progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
-   performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
+   performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},observedHistoryCoverage:cluster?.coverage??null,clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
    indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,categoryCounts:this.st.categoryCounts.get(),forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all(),evidence:this.st.evidenceCounts.get()},counters:this.counters,
