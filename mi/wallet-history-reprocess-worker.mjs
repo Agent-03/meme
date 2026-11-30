@@ -7,7 +7,7 @@ import {deriveHistoryEvidence,HISTORY_VERSION} from './wallet-history-accounting
 const db=new DatabaseSync(workerData.file,{readOnly:true});
 db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=3000');
 const raw=db.prepare('SELECT rowid AS rawRowid,slot,record,fetched_at FROM wallet_history_raw WHERE signature=?');
-const observed=db.prepare("SELECT record FROM wallet_receipts WHERE wallet=? AND json_extract(record,'$.signature')=? LIMIT 1001");
+const observed=db.prepare("SELECT record FROM wallet_receipts INDEXED BY wallet_receipts_wallet_signature WHERE wallet=? AND json_extract(record,'$.signature')=? LIMIT 1001");
 parentPort.on('message',({id,tasks})=>{
  try{
   if(!Array.isArray(tasks)||tasks.length>16)throw Error('INVALID_REPLAY_BATCH');
