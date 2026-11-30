@@ -11,7 +11,7 @@
     "test": "node --test",
     "audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788",
     "mi:start": "node mi/server.mjs",
-    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs test/mi2b-launch-watch.test.mjs test/mi2b-ui-static.test.mjs test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs test/mi4-wallet.test.mjs test/mi4-fingerprint.test.mjs test/mi4-discovery.test.mjs test/mi4-performance.test.mjs test/mi4-history.test.mjs test/mi-runtime-perf.test.mjs",
+    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs test/mi2b-launch-watch.test.mjs test/mi2b-ui-static.test.mjs test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs test/mi4-wallet.test.mjs test/mi4-fingerprint.test.mjs test/mi4-discovery.test.mjs test/mi4-performance.test.mjs test/mi4-history.test.mjs test/mi-runtime-perf.test.mjs test/mi-disc4r1.test.mjs",
     "mi:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788",
     "mi:native:test": "node --test test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs",
     "mi:native:replay": "node scripts/replay-mi3r.mjs",
@@ -22,11 +22,13 @@
     "mi:discovery:test": "node --test test/mi4-discovery.test.mjs",
     "mi:wallet:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi4-wallet.ps1",
     "mi:performance:test": "node --test test/mi4-performance.test.mjs",
-    "mi:history:test": "node --test test/mi4-history.test.mjs",
+    "mi:history:test": "node --test test/mi4-history.test.mjs test/mi-disc4r1.test.mjs",
     "mi:recovery:test": "node --test test/mi4-history.test.mjs",
     "mi:archive": "node scripts/archive-mi-journal.mjs",
     "mi:perf:test": "node --test test/mi-runtime-perf.test.mjs",
     "mi:perf:index": "node scripts/mi-perf-index.mjs",
-    "mi:perf:stress": "node scripts/benchmark-mi-perf.mjs"
+    "mi:perf:stress": "node scripts/benchmark-mi-perf.mjs",
+    "mi:replay:test": "node --test test/mi-disc4r1.test.mjs",
+    "mi:replay:audit": "node scripts/audit-mi-local-replay.mjs"
   }
 }
