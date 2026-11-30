@@ -20,6 +20,7 @@ let watching=new Set(),research=null,watchBusy=false,watchRevision=0;
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
 function watchLabel(){const b=$('watchWallet');b.disabled=!selected||watchBusy;b.textContent=watching.has(selected)?'Unwatch':'Watch'}
 function researchRows(mode,r){
+ if(mode==='history')return (r.history?.targets||[]).map(w=>({wallet:w.wallet,subtitle:(w.enabled?'Tracking':'Paused')+' · '+fmt(w.evidence)+' / '+fmt(w.signatures)+' receipts',value:w.reason}));
  if(mode==='watch')return r.watch.map(w=>({wallet:w.wallet,subtitle:w.lastSeen?'Last seen '+date(w.lastSeen):'Awaiting observations',value:'WATCHED'}));
  if(mode==='clusters')return r.clusters.flatMap((g,i)=>g.members.map(wallet=>({wallet,subtitle:'Cluster '+(i+1)+' · '+g.members.length+' members',value:pct(g.minimumSimilarity)+' min similarity'})));
  return (r[mode]||[]).map(w=>({wallet:w.wallet,subtitle:fmt(w.observations)+' receipts · '+fmt(w.mints)+' tokens',
@@ -34,7 +35,7 @@ async function refresh(){
   research=r;if(initialWatchRevision===watchRevision&&!watchBusy)watching=new Set(r.watch.map(w=>w.wallet));watchLabel();
   const w=status.walletIntelligence||{};
   $('walletCount').textContent=fmt(w.wallets);$('receiptCount').textContent=fmt(w.receipts);
-  $('indexedCount').textContent=fmt(r.scannedWallets);$('indexProgress').value=r.progress?.percent??0;const perf=r.performance||{};$('indexDetail').textContent=fmt(r.progress?.percent)+'% · '+fmt(r.progress?.pending)+' pending · '+fmt(perf.activeWorkers)+'/'+fmt(perf.workers)+' workers · '+fmt(perf.completed)+' completed · '+fmt(perf.errors)+' errors';$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
+  $('indexedCount').textContent=fmt(r.scannedWallets);$('indexProgress').value=r.progress?.percent??0;const perf=r.performance||{};$('indexDetail').textContent=fmt(r.progress?.percent)+'% · '+fmt(r.progress?.pending)+' pending · '+fmt(perf.activeWorkers)+'/'+fmt(perf.workers)+' workers · '+fmt(perf.completed)+' completed · '+fmt(perf.errors)+' errors · history '+fmt(r.history?.tracked)+' wallets / '+fmt(r.history?.evidenceRecords)+' evidence';$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
   $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);$('queueCount').title=r.reconciliation.jobs.map(x=>x.status+': '+x.n).join(' · ');
   $('capture').textContent=w.connected?'CONNECTED':'OFFLINE';
   const allItems=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
@@ -52,6 +53,25 @@ async function refresh(){
   for(const [key,b] of entries)if(!keep.has(key)){b.remove();entries.delete(key)}
   $('prev').disabled=offset===0;$('next').disabled=standard?items.length<50:initialOffset+50>=allItems.length;$('page').textContent=standard?String(offset/50+1):String(offset/50+1)+' · '+fmt(allItems.length)+' results';
  }catch{$('capture').textContent='API UNAVAILABLE'}finally{listBusy=false}
+}
+let historyId=0,historyBusy=false,historyTracking=false;
+const solRaw=x=>typeof x==='string'&&/^-?\d+$/.test(x)?(Number(x)/1e9).toLocaleString('en-US',{maximumFractionDigits:9})+' SOL':'—';
+async function refreshHistory(){
+ const address=selected,id=++historyId;if(!address)return;
+ $('refreshHistory').disabled=true;
+ try{
+  const response=await fetch('/api/mi/wallet-history?address='+encodeURIComponent(address),{cache:'no-store'});
+  if(id!==historyId||selected!==address)return;
+  if(response.status===404){historyTracking=false;$('trackHistory').textContent='Track history';$('historyStatus').textContent='Not tracked. Enable finalized address history recovery.';return}
+  if(!response.ok)throw Error('HTTP '+response.status);const d=await response.json();if(id!==historyId||selected!==address)return;
+  historyTracking=!!d.target?.enabled;$('trackHistory').textContent=historyTracking?'Pause tracking':'Track history';
+  $('historyStatus').textContent=(d.analysisCurrent?'Current analysis':'Awaiting current analysis')+' · '+(d.target?.back_done?'Available history listed':'Backfill pending')+' · '+fmt(d.target?.gaps)+' unresolved anchor gaps recorded · '+(d.note||'Partial address history only.');
+  $('historyStats').replaceChildren(...[['Listed signatures',fmt(d.listedSignatures)],['Recovered evidence',fmt(d.recoveredRecords)],['Cash-flow candidates',fmt(d.cashFlowCandidates)],['Matched sales',fmt(d.matchedSales)],['Unknown sales',fmt(d.unknownSales)],['Conditional matched P&L',solRaw(d.matchedCashFlowPnlLamports)],['Network fees',solRaw(d.networkFeesLamports)],['Failed transaction fees',solRaw(d.failedTransactionFeesLamports)],['Inventory discontinuities',fmt(d.discontinuities)],['Partial transactions',fmt(d.partialTransactions)],['Same-slot ambiguity',fmt(d.ambiguousTransactions)],['Net P&L','UNVERIFIED']].map(([l,v])=>stat(l,v)));
+  const f=d.historyFingerprint||{};$('historyFingerprint').replaceChildren(...[['Buys',fmt(f.buys)],['Sells',fmt(f.sells)],['Mints',fmt(f.distinctMints)],['Reentry transitions',fmt(f.reentryTransitions)],['Repeated buy mints',fmt(f.repeatedBuyMints)],['Modal quote',solRaw(f.modalQuoteLamports)],['Modal share',pct(f.modalBuyShare)],['Median hold (s)',fmt(f.medianMatchedHoldingSeconds)],['Median interval (s)',fmt(f.medianIntervalSeconds)]].map(([l,v])=>stat(l,v)));
+  const v=d.validation;$('historyValidation').replaceChildren(...(v?[['Status',v.status],['Deadline',date(v.deadlineAt)],['Sample',fmt(v.sample)+'/20'],['Nominal alpha',v.alpha],['p-value',v.pValue??'—'],['Scientific edge','UNVERIFIED']]:[['Status','Not selected']]).map(([l,v])=>stat(l,v)));
+  $('historyOutcomes').replaceChildren(...(d.recentOutcomes||[]).map(x=>row(short(x.mint),solRaw(x.pnlLamports),fmt(x.holdingSeconds)+' s')));
+ }catch{if(id===historyId)$('historyStatus').textContent='History API unavailable.'}
+ finally{if(id===historyId&&address===selected){$('refreshHistory').disabled=false;$('trackHistory').disabled=historyBusy}}
 }
 let reconId=0;
 async function refreshRecon(){
@@ -75,7 +95,7 @@ async function refreshRecon(){
  finally{if(id===reconId&&address===selected)$('refreshRecon').disabled=false}
 }
 async function inspect(address){
- selected=address;watchLabel();$('refreshProfile').disabled=false;$('refreshRecon').disabled=false;reconId++;$('recon').replaceChildren();$('qualification').replaceChildren();$('forward').replaceChildren();$('address').value=address;const id=++requestId;
+ selected=address;historyId++;historyTracking=false;$('trackHistory').disabled=true;$('refreshHistory').disabled=false;$('historyStatus').textContent='Awaiting history inspection';for(const id of ['historyStats','historyFingerprint','historyValidation','historyOutcomes'])$(id).replaceChildren();watchLabel();$('refreshProfile').disabled=false;$('refreshRecon').disabled=false;reconId++;$('recon').replaceChildren();$('qualification').replaceChildren();$('forward').replaceChildren();$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
  $('behavior').replaceChildren();$('patterns').replaceChildren();$('similar').replaceChildren();
@@ -120,12 +140,14 @@ async function inspect(address){
    line.lastChild.append(document.createElement('br'),btn);return line;
   }));
   if(!document.querySelector('[data-panel="reconciliation"]').hidden)void refreshRecon();
+  if(!document.querySelector('[data-panel="history"]').hidden)void refreshHistory();
  }catch{if(id===requestId)$('detailStatus').textContent='Wallet not observed or local API unavailable.'}
 }
 for(const btn of document.querySelectorAll('[data-tab]'))btn.addEventListener('click',()=>{
  for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b===btn);
  for(const p of document.querySelectorAll('[data-panel]'))p.hidden=p.dataset.panel!==btn.dataset.tab;
  if(btn.dataset.tab==='reconciliation')void refreshRecon();
+ if(btn.dataset.tab==='history')void refreshHistory();
 });
 $('watchWallet').addEventListener('click',async()=>{
  const address=selected;if(!address||watchBusy)return;const enable=!watching.has(address);
@@ -134,6 +156,8 @@ $('watchWallet').addEventListener('click',async()=>{
  catch{if(selected===address)$('detailStatus').textContent='Watch preference failed.'}
  finally{watchBusy=false;watchRevision++;watchLabel();void refresh()}
 });
+$('refreshHistory').addEventListener('click',()=>void refreshHistory());
+$('trackHistory').addEventListener('click',async()=>{const address=selected;if(!address||historyBusy)return;historyBusy=true;$('trackHistory').disabled=true;try{await post('/api/mi/wallet-history-track',{wallet:address,enabled:!historyTracking})}catch{if(selected===address)$('historyStatus').textContent='Tracking preference failed.'}finally{historyBusy=false;if(selected===address)void refreshHistory();void refresh()}});
 $('refreshRecon').addEventListener('click',()=>void refreshRecon());
 $('refreshProfile').addEventListener('click',()=>{if(selected)void inspect(selected)});
 $('lookup').addEventListener('submit',e=>{e.preventDefault();inspect($('address').value.trim())});
@@ -155,4 +179,4 @@ $('compare').addEventListener('click',async()=>{
  }catch{if(id===compareId)$('similarStatus').textContent='Comparison unavailable.'}
  finally{if(id===compareId&&selected===address)$('compare').disabled=false}
 });
-void refresh();setInterval(()=>{void refresh();if(selected&&document.visibilityState==='visible'&&!document.querySelector('[data-panel="reconciliation"]').hidden&& !$('refreshRecon').disabled)void refreshRecon()},5000);
+void refresh();setInterval(()=>{void refresh();if(selected&&document.visibilityState==='visible'&&!document.querySelector('[data-panel="reconciliation"]').hidden&& !$('refreshRecon').disabled)void refreshRecon();if(selected&&document.visibilityState==='visible'&&!document.querySelector('[data-panel="history"]').hidden&&!$('refreshHistory').disabled&&!historyBusy)void refreshHistory()},5000);
