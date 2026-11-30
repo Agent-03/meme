@@ -21,7 +21,7 @@ export function analyzeHistory(db,wallet,now=Date.now()){
   for(const r of records())if(r.status==='SWAP_WITH_EXTERNAL_TRANSFERS'){externalCount++;externalLamports+=BigInt(r.externalNativeTransferLamports)}
   const ranges=db.prepare('SELECT lo,hi,done,kind FROM wallet_history_ranges WHERE wallet=? ORDER BY lo,hi').all(wallet);
   let coveredThrough=-1;for(const r of ranges){if(!r.done||r.lo>coveredThrough+1)break;coveredThrough=Math.max(coveredThrough,r.hi)}
-  const ownedWindowReady=count.listed>0&&count.recovered===count.listed&&coveredThrough>=count.maxSlot&&ranges.every(r=>r.done)&&ledger.partialTransactions===0&&ledger.ambiguousTransactions===0&&!count.unknownTimes;
+  const ownedWindowReady=count.listed>0&&count.minSlot>=111491819&&count.recovered===count.listed&&coveredThrough>=count.maxSlot&&ranges.every(r=>r.done)&&ledger.partialTransactions===0&&ledger.ambiguousTransactions===0&&!count.unknownTimes;
   const latestObservedAt=Number.isSafeInteger(count.lastBlockTime)?count.lastBlockTime*1000:0;
   const candidate=ownedWindowReady&&!cohort&&latestObservedAt<=now&&now-latestObservedAt<=120000?selectHistoryCohort(records(),ledger,now,1):null;
   const result={wallet,revision,candidate,summary:{target,version:HISTORY_VERSION,coverageComplete:false,historyScope:'WALLET_AND_PROVIDER_INDEXED_OWNED_TOKEN_ACCOUNT_ACTIVITY',listedSignatures:count.listed,recoveredRecords:count.recovered,
