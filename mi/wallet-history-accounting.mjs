@@ -3,6 +3,7 @@ import {decodeTransactionEvents} from './native-decoder.mjs';
 import {reconcileTransaction} from './wallet-reconcile.mjs';
 const SOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
 const PUMP='6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P',AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
+const SYSTEM='11111111111111111111111111111111',TOKEN='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',TOKEN22='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 const COMPUTE='ComputeBudget111111111111111111111111111111',ATA='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)&&BigInt(x)<=18446744073709551615n;
@@ -42,11 +43,34 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  const compatible=observed.filter(x=>x.wallet===wallet&&x.signature===signature&&x.slot===slot&&x.mint===change.mint&&x.side===side&&x.baseRaw===base&&x.quoteRaw===quote&&x.program===e.program);
  const nativeSol=e.program==='pumpfun'&&f.mint===change.mint&&[SOL,ZERO].includes(f.quote_mint);
  const observedSol=compatible.length===1&&compatible[0].quoteSymbol==='SOL';
- if(!nativeSol&&!observedSol)return out;
+ const ammSol=e.program==='pumpswap'&&change.accounts.some(a=>a.address===f.user_base_token_account)&&r.tokenDeltas.some(t=>t.mint===SOL&&t.accounts.some(a=>a.address===f.user_quote_token_account));
+ if(!nativeSol&&!observedSol&&!ammSol)return out;
  // Only direct single-swap outer transactions, optional compute budget and
  // associated token creation. Reject arbitrary routing/transfer instructions.
  const ix=msg.instructions;
- if(!Array.isArray(ix)||!msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)||ix.filter(i=>[PUMP,AMM].includes(i.programId)).length!==1||ix.some(i=>![PUMP,AMM,COMPUTE,ATA].includes(i.programId)))return out;
+ if(!Array.isArray(ix)||!msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)||ix.filter(i=>[PUMP,AMM].includes(i.programId)).length!==1)return out;
+ const owned=new Set(r.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
+ const wrapped=new Set(r.tokenDeltas.filter(t=>t.mint===SOL).flatMap(t=>t.accounts.map(a=>a.address)));
+ // A parsed associated-account create can establish transient wrapped SOL
+ // ownership even if the account is closed before the transaction ends.
+ for(const i of ix)if(i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&key(i.parsed.info?.account)){owned.add(i.parsed.info.account);wrapped.add(i.parsed.info.account)}
+ let external=0n;const externalTransfers=[];
+ for(const i of ix){
+  if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
+  const p=i.parsed,info=p?.info;
+  if(i.programId===ATA&&['create','createIdempotent'].includes(p?.type)&&info?.wallet===wallet&&info?.source===wallet&&key(info?.account))continue;
+  if(i.programId===SYSTEM&&p?.type==='transfer'&&info?.source===wallet&&key(info.destination)&&safe(info.lamports)){
+   if(!owned.has(info.destination)){external+=BigInt(info.lamports);externalTransfers.push({destination:info.destination,lamports:String(info.lamports)})}
+   continue;
+  }
+  if([TOKEN,TOKEN22].includes(i.programId)&&p?.type==='syncNative'&&wrapped.has(info?.account))continue;
+  if([TOKEN,TOKEN22].includes(i.programId)&&p?.type==='closeAccount'&&wrapped.has(info?.account)&&info?.destination===wallet&&info?.owner===wallet)continue;
+  return out;
+ }
+ // Extra native transfers are explicit wallet cash movements, not proven
+ // tips/fees. Keep them visible; exclude them from strict swap FIFO.
+ out.externalNativeTransfers=externalTransfers;out.externalNativeTransferLamports=external.toString();
+ if(external>0n){out.status='SWAP_WITH_EXTERNAL_TRANSFERS';return out}
  if(side==='buy'&&BigInt(cash)>=0n||side==='sell'&&BigInt(cash)<=0n)return out;
  const fee=r.feePayer?r.networkFeeLamports:'0';if(!raw(fee))return out;
  const feeFields={};
