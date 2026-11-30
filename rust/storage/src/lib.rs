@@ -97,6 +97,7 @@ struct EventRow {
 #[derive(Debug)]
 pub struct Prepared {
     raw: Vec<u8>,
+    observed_at: Option<i64>,
     hash: String,
     kind: String,
     signature: Option<String>,
@@ -115,10 +116,11 @@ impl Prepared {
         if raw.is_empty() || raw.len() > MAX_RECEIPT_BYTES { return Err(StorageError::Bounds); }
         let hash = hex::encode(Sha256::digest(&raw));
         let parsed = serde_json::from_slice::<Value>(&raw);
-        let mut p = Self { raw, hash, kind: "MALFORMED".into(), signature: None, slot: None,
+        let mut p = Self { raw, observed_at: None, hash, kind: "MALFORMED".into(), signature: None, slot: None,
             status: "MALFORMED", report: None, rejected: 0, events: Vec::new(), weight: 0 };
         p.weight = p.raw.len();
         if let Ok(v) = parsed {
+            p.observed_at=v["at"].as_i64().filter(|n|*n>0);
             p.kind = v["type"].as_str().filter(|s| s.len() <= 128).unwrap_or("untyped").to_owned();
             let tx = v.get("rawTransaction").unwrap_or(&v);
             p.signature = v["signature"].as_str()
@@ -150,8 +152,14 @@ impl Prepared {
         Ok(p)
     }
     pub fn weight(&self) -> usize { self.weight }
+    /// Borrow only the already decoded observation; no second raw payload copy.
+    pub fn preview(&self)->Option<Observation<'_>>{
+        Some(Observation{signature:self.signature.as_deref()?,slot:self.slot.as_deref()?.parse().ok()?,
+            received_at:self.observed_at?,kind:&self.kind,report:self.report.as_deref()?})
+    }
 }
 
+pub struct Observation<'a>{pub signature:&'a str,pub slot:i64,pub received_at:i64,pub kind:&'a str,pub report:&'a str}
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {
