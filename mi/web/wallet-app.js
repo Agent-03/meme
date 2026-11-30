@@ -6,7 +6,7 @@ const short=s=>typeof s==='string'?s.slice(0,8)+'…'+s.slice(-5):'—';
 const date=n=>Number.isFinite(n)?new Date(n).toLocaleString():'—';
 function node(tag,value,cl){const e=document.createElement(tag);if(value!==undefined)e.textContent=String(value);if(cl)e.className=cl;return e}
 async function get(url){const r=await fetch(url,{cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
-let offset=0,selected=null,listBusy=false,detailBusy=false,requestId=0;
+let offset=0,selected=null,listBusy=false,requestId=0;
 const entries=new Map();
 function stat(label,value){const d=node('div',undefined,'stat');d.append(node('small',label),node('strong',value));return d}
 function row(a,b,c){const e=node('div',undefined,'row');e.append(node('span',a),node('span',b),node('span',c));return e}
@@ -35,7 +35,7 @@ async function refresh(){
  }catch{$('capture').textContent='API UNAVAILABLE'}finally{listBusy=false}
 }
 async function inspect(address){
- selected=address;$('address').value=address;const id=++requestId;detailBusy=true;
+ selected=address;$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
  try{
@@ -43,14 +43,13 @@ async function inspect(address){
   $('detailStatus').textContent=d.classification+' · '+d.note;
   $('stats').replaceChildren(...[
    ['Observations',fmt(d.observations)],['Tokens traded',fmt(d.activity?.distinctMints)],['Observed volume',usd(d.activity?.grossUsd)],
-   ['Matched gross P&L',usd(d.observedGrossPnlUsd)],['Gross win rate',pct(d.observedWinRate)],['Gross profit factor',fmt(d.observedGrossProfitFactor)],
+   ['Matched gross P&L',usd(d.observedGrossPnlUsd)],['Gross win rate',pct(d.observedWinRate)],['Gross profit factor',d.profitFactorStatus==='NO_OBSERVED_LOSSES'?'No observed losses':fmt(d.observedGrossProfitFactor)],
    ['Priced matched sales',fmt(d.pricedMatchedSells)],['Unmatched sales',fmt(d.unmatchedSells)],['Unpriced matches',fmt(d.unpricedMatches)],
    ['Ambiguous groups',fmt(d.ambiguousGroups)],['Open gross mark',usd(d.observedUnrealizedGrossUsd)],['Net P&L','UNVERIFIED']
   ].map(([l,v])=>stat(l,v)));
   $('positions').replaceChildren(...(d.positions||[]).map(p=>row(short(p.mint),p.status,usd(p.matchedGrossPnlUsd))));
   $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt))));
  }catch{if(id===requestId)$('detailStatus').textContent='Wallet not observed or local API unavailable.'}
- finally{if(id===requestId)detailBusy=false}
 }
 $('lookup').addEventListener('submit',e=>{e.preventDefault();inspect($('address').value.trim())});
 $('sort').addEventListener('change',()=>{offset=0;void refresh()});
