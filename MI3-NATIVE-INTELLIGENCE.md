@@ -37,7 +37,7 @@ Pyth accounts on Solana through the same Helius transport.
 
 ## Windows
 
-    git pull --ff-only origin feature/mi2b-token-discovery-and-stable-cards
+    git pull --ff-only
     npm.cmd run mi:native:test
     npm.cmd run mi:test
     npm.cmd test

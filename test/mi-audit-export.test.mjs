@@ -6,10 +6,10 @@ const script=await readFile(new URL('../scripts/export-mi-audit.ps1',import.meta
 const pkg=JSON.parse(await readFile(new URL('../package.json',import.meta.url),'utf8'));
 const server=await readFile(new URL('../mi/server.mjs',import.meta.url),'utf8');
 
-test('new npm start imports no strategy server and ZIP exporter points at MI1',()=>{
+test('npm start uses native intelligence and the ZIP exporter points at MI',()=>{
  assert.equal(pkg.scripts.start,'node mi/server.mjs');
  assert.match(pkg.scripts['audit:export'],/export-mi-audit\.ps1/);
- assert.match(pkg.scripts['legacy:audit:export'],/export-audit\.ps1/);
+ assert.equal(pkg.scripts['legacy:audit:export'],undefined);
  assert.doesNotMatch(server,/import .*first-alert|import .*dip-paper/);
  assert.match(server,/collector\.start\(\)/);
  assert.match(server,/127\.0\.0\.1/);
