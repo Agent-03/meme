@@ -155,11 +155,11 @@ impl Prepared {
     /// Borrow only the already decoded observation; no second raw payload copy.
     pub fn preview(&self)->Option<Observation<'_>>{
         Some(Observation{signature:self.signature.as_deref()?,slot:self.slot.as_deref()?.parse().ok()?,
-            received_at:self.observed_at?,kind:&self.kind,report:self.report.as_deref()?})
+            received_at:self.observed_at?,kind:&self.kind,report:self.report.as_deref()?,sha256:&self.hash})
     }
 }
 
-pub struct Observation<'a>{pub signature:&'a str,pub slot:i64,pub received_at:i64,pub kind:&'a str,pub report:&'a str}
+pub struct Observation<'a>{pub signature:&'a str,pub slot:i64,pub received_at:i64,pub kind:&'a str,pub report:&'a str,pub sha256:&'a str}
 #[derive(Clone, Copy, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Commit {

@@ -18,21 +18,21 @@ const CHECK_PAGE:usize=2048;
 const WINDOWS:[(&str,i64);6]=[("1s",1000),("5s",5000),("15s",15000),("30s",30000),("1m",60000),("5m",300000)];
 
 #[derive(Clone,Debug)]
-struct Identity{mint:String,curve:String,quote:String,slot:i64,launch:Option<i64>,completed:Option<i64>,supply:Option<u64>,supply_source:&'static str,last_seen:i64,name:Option<String>,symbol:Option<String>,image:Option<String>}
+struct Identity{mint:String,curve:String,quote:String,slot:i64,launch:Option<i64>,completed:Option<i64>,supply:Option<u64>,supply_source:&'static str,supply_valid_until:Option<i64>,last_seen:i64,name:Option<String>,symbol:Option<String>,image:Option<String>}
 #[derive(Clone,Debug)]
 struct Pool{mint:String,quote:String,last_seen:i64}
 #[derive(Clone,Debug)]
 pub struct Price{pub symbol:&'static str,pub published:i64,pub received:i64,pub usd:f64}
 #[derive(Clone,Debug)]
 struct Candidate{
-    key:String,signature:String,slot:i64,chain:i64,received:i64,batch:u64,ordinal:i64,
+    key:String,signature:String,receipt_hash:String,slot:i64,chain:i64,received:i64,batch:u64,ordinal:i64,
     mint:Option<String>,pair:String,quote:Option<String>,wallet:String,buy:bool,
     base:u64,amount:u64,curve_mark:Option<f64>,reserve:Option<u64>,
 }
 #[derive(Clone,Debug)]
 struct Fact{
     key:String,mint:String,pair:String,quote:String,wallet:String,buy:bool,slot:i64,chain:i64,received:i64,
-    base:u64,amount:u64,mark:f64,reserve:Option<f64>,usd:Option<f64>,batch:Option<u64>,receipt:Option<i64>,ordinal:i64,
+    base:u64,amount:u64,mark:f64,is_curve:bool,reserve:Option<f64>,usd:Option<f64>,batch:Option<u64>,receipt:Option<i64>,ordinal:i64,
 }
 #[derive(Clone,Debug,Default,Serialize)]
 #[serde(rename_all="camelCase")]
@@ -43,7 +43,7 @@ pub struct Status{
     pub rejected_by_index:u64,pub canonical_trades:usize,pub provisional_candidates:usize,pub unresolved_candidates:usize,
     pub provisional_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
     pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
-    pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,
+    pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
     pub last_error:Option<&'static str>,pub coverage_complete:bool,pub retained_window_ms:i64,pub max_canonical_trades:usize,pub max_candidates:usize,pub max_identities:usize,
 }
 #[derive(Default)]
@@ -61,6 +61,7 @@ impl Monitor{
         let memory=Memory{status:Status{enabled,healthy:enabled,retained_window_ms:RETAIN,max_canonical_trades:MAX_TRADES,max_candidates:MAX_CANDIDATES,max_identities:MAX_IDENTITIES,..Status::default()},..Memory::default()};
         Self(Arc::new(Mutex::new(memory)))
     }
+    pub fn enabled(&self)->bool{self.0.lock().unwrap_or_else(|p|p.into_inner()).status.enabled}
     pub fn status(&self)->Status{
         let m=self.0.lock().unwrap_or_else(|p|p.into_inner());status_at(&m,tokens::now())
     }
@@ -106,12 +107,13 @@ impl Monitor{
                 let Some(mut candidate)=candidate(program,name,f)else{m.status.invalid_candidates+=1;continue;};
                 if candidate.quote.as_ref().is_some_and(|q|ident::quote(q).is_none()){m.status.unsupported_quotes+=1;continue;}
                 if m.candidates.len()>=MAX_CANDIDATES{m.status.capacity_evictions+=1;continue;}
-                candidate.key=key.clone();candidate.signature=observation.signature.to_owned();candidate.slot=observation.slot;
+                candidate.key=key.clone();candidate.signature=observation.signature.to_owned();candidate.receipt_hash=observation.sha256.to_owned();candidate.slot=observation.slot;
                 candidate.chain=chain;candidate.received=observation.received_at;candidate.batch=batch;candidate.ordinal=ordinal as i64;
                 if let Some(mint)=&candidate.mint{if let Some(i)=m.identities.get_mut(mint){i.last_seen=i.last_seen.max(chain);}}
                 if let Some(p)=m.pools.get_mut(&candidate.pair){p.last_seen=p.last_seen.max(chain);}
                 m.candidates.insert(key,candidate);m.status.observed_candidates+=1;
                 m.status.last_observed_at_ms=Some(at);
+                let age=at.saturating_sub(observation.received_at);m.status.last_receipt_to_memory_ms=Some(age);m.status.max_receipt_to_memory_ms=m.status.max_receipt_to_memory_ms.max(age);
             }
         }
         m.status.max_observe_ms=m.status.max_observe_ms.max(started.elapsed().as_secs_f64()*1000.0);
@@ -121,14 +123,14 @@ impl Monitor{
         let at=tokens::now();
         // Copy bounded facts under the lock, aggregate outside it. No database
         // or network access in an HTTP hot-view request.
-        let (status,mut facts,identities,prices)={
+        let (status,mut facts,candidates,identities,pools,prices)={
             let m=self.0.lock().unwrap_or_else(|p|p.into_inner());
             let status=status_at(&m,at);
-            let mut facts:Vec<Fact>=m.canonical.values().filter(|f|f.chain>=at-300_000&&f.chain<=at&&mint.is_none_or(|k|k==f.mint)).cloned().collect();
-            if !canonical_only{facts.extend(m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key))
-                .filter_map(|c|resolve(&m,c)).filter(|f|mint.is_none_or(|k|k==f.mint)));}
-            (status,facts,m.identities.clone(),m.prices.clone())
+            let facts:Vec<Fact>=m.canonical.values().filter(|f|f.chain>=at-300_000&&f.chain<=at&&mint.is_none_or(|k|k==f.mint)).cloned().collect();
+            let candidates:Vec<Candidate>=if canonical_only{vec![]}else{m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)).cloned().collect()};
+            (status,facts,candidates,m.identities.clone(),m.pools.clone(),m.prices.clone())
         };
+        facts.extend(candidates.iter().filter_map(|c|resolve(&identities,&pools,&prices,c)).filter(|f|mint.is_none_or(|k|k==f.mint)));
         facts.sort_unstable_by(|a,b|(a.slot,a.chain,a.received,a.receipt.unwrap_or(i64::MAX),a.batch,a.ordinal,&a.key).cmp(&(b.slot,b.chain,b.received,b.receipt.unwrap_or(i64::MAX),b.batch,b.ordinal,&b.key)));
         let mut grouped=HashMap::<String,Vec<Fact>>::new();
         for f in facts{grouped.entry(f.mint.clone()).or_default().push(f);}
@@ -149,10 +151,13 @@ fn add_price(m:&mut Memory,p:Price){
     if m.prices.len()>=MAX_ORACLES{m.prices.remove(0);m.status.capacity_evictions+=1;}
     m.prices.push(p);
 }
-fn insert_identity(m:&mut Memory,i:Identity){
+fn insert_identity(m:&mut Memory,mut i:Identity){
     if let Some(old)=m.identities.get(&i.mint){
         if !ident::same_quote(&old.quote,&i.quote)||old.curve!=i.curve{return;}
-        if old.launch.is_some()&&i.launch.is_none(){return;}
+        if old.launch.is_some(){return;}
+        i.completed=old.completed.or(i.completed);
+        i.last_seen=i.last_seen.max(old.last_seen);
+        i.name=i.name.or_else(||old.name.clone());i.symbol=i.symbol.or_else(||old.symbol.clone());i.image=old.image.clone();
     }else if m.identities.len()>=MAX_IDENTITIES{m.status.capacity_evictions+=1;return;}
     m.identities.insert(i.mint.clone(),i);
 }
@@ -165,7 +170,7 @@ fn apply_identity(m:&mut Memory,program:&str,name:&str,f:&Value,slot:i64,chain:i
         ("pumpfun","CreateEvent")=>{
             if let (Some(mint),Some(curve),Some(q),Some(supply))=(pk(f,"mint"),pk(f,"bonding_curve"),pk(f,"quote_mint"),pos(f,"token_total_supply")){
                 if ident::curve(mint).as_deref()==Some(curve)&&ident::quote(q).is_some(){
-                    insert_identity(m,Identity{mint:mint.into(),curve:curve.into(),quote:q.into(),slot,launch:Some(chain),completed:None,supply:Some(supply),supply_source:"NATIVE_LAUNCH_SUPPLY",last_seen:chain,name:f["name"].as_str().filter(|s|s.len()<=256).map(str::to_owned),symbol:f["symbol"].as_str().filter(|s|s.len()<=64).map(str::to_owned),image:None});
+                    insert_identity(m,Identity{mint:mint.into(),curve:curve.into(),quote:q.into(),slot,launch:Some(chain),completed:None,supply:Some(supply),supply_source:"NATIVE_LAUNCH_SUPPLY",supply_valid_until:None,last_seen:chain,name:f["name"].as_str().filter(|s|s.len()<=256).map(str::to_owned),symbol:f["symbol"].as_str().filter(|s|s.len()<=64).map(str::to_owned),image:None});
                 }
             }true
         }
@@ -204,23 +209,23 @@ fn candidate(program:&str,name:&str,f:&Value)->Option<Candidate>{
         (None,pk(f,"pool")?.to_owned(),None,buy,pos(f,if buy{"base_amount_out"}else{"base_amount_in"})?,
             pos(f,if buy{"quote_amount_in"}else{"quote_amount_out"})?,None,None)
     };
-    Some(Candidate{key:String::new(),signature:String::new(),slot:0,chain:0,received:0,batch:0,ordinal:0,mint,pair,quote,wallet,buy,base,amount,curve_mark,reserve})
+    Some(Candidate{key:String::new(),signature:String::new(),receipt_hash:String::new(),slot:0,chain:0,received:0,batch:0,ordinal:0,mint,pair,quote,wallet,buy,base,amount,curve_mark,reserve})
 }
 fn oracle(prices:&[Price],symbol:&str,chain:i64,received:i64)->Option<f64>{
     prices.iter().filter(|p|p.symbol==symbol&&p.published<=chain&&p.published>=chain-120_000&&p.received<=received)
         .max_by_key(|p|(p.published,p.received)).map(|p|p.usd)
 }
-fn resolve(m:&Memory,c:&Candidate)->Option<Fact>{
-    let (mint,q)=if let Some(mint)=&c.mint{(mint,c.quote.as_ref()?)}else{let p=m.pools.get(&c.pair)?;(&p.mint,&p.quote)};
-    let i=m.identities.get(mint)?;
+fn resolve(identities:&HashMap<String,Identity>,pools:&HashMap<String,Pool>,prices:&[Price],c:&Candidate)->Option<Fact>{
+    let (mint,q)=if let Some(mint)=&c.mint{(mint,c.quote.as_ref()?)}else{let p=pools.get(&c.pair)?;(&p.mint,&p.quote)};
+    let i=identities.get(mint)?;
     if !ident::same_quote(&i.quote,q)||i.supply.is_none()||i.launch.is_some()&&c.slot<i.slot{return None;}
     if c.mint.is_some()&&(i.curve!=c.pair||i.completed.is_some_and(|s|c.slot>s)){return None;}
     let (symbol,dec)=ident::quote(q)?;
     let mark=c.curve_mark.unwrap_or_else(||c.amount as f64/10_f64.powi(dec as i32)/(c.base as f64/1e6));
     if !mark.is_finite()||mark<=0.0{return None;}
-    let usd=oracle(&m.prices,symbol,c.chain,c.received).map(|p|c.amount as f64/10_f64.powi(dec as i32)*p);
+    let usd=oracle(prices,symbol,c.chain,c.received).map(|p|c.amount as f64/10_f64.powi(dec as i32)*p);
     Some(Fact{key:c.key.clone(),mint:mint.clone(),pair:c.pair.clone(),quote:symbol.into(),wallet:c.wallet.clone(),buy:c.buy,
-        slot:c.slot,chain:c.chain,received:c.received,base:c.base,amount:c.amount,mark,
+        slot:c.slot,chain:c.chain,received:c.received,base:c.base,amount:c.amount,mark,is_curve:c.mint.is_some(),
         reserve:c.reserve.map(|n|n as f64/10_f64.powi(dec as i32)),usd,batch:Some(c.batch),receipt:None,ordinal:c.ordinal})
 }
 fn prune(m:&mut Memory,at:i64){
@@ -285,11 +290,11 @@ struct TokenView{mint:String,name:Option<String>,symbol:Option<String>,image_url
 fn token_view(mint:String,rows:&[Fact],identities:&HashMap<String,Identity>,prices:&[Price],at:i64,ack:u64)->TokenView{
     let f=rows.last().expect("nonempty token group");
     let identity=identities.get(&mint);
-    let is_curve=identity.is_some_and(|i|i.curve==f.pair);
+    let is_curve=f.is_curve;
     let stale=at-f.chain>30_000||is_curve&&identity.is_some_and(|i|i.completed.is_some_and(|s|f.slot<=s));
     let quote=if stale{None}else{oracle(prices,&f.quote,at,at)};
     let price=quote.map(|p|p*f.mark);
-    let fdv=price.zip(identity.and_then(|i|i.supply)).map(|(p,n)|p*n as f64/1e6);
+    let fdv=price.zip(identity.and_then(|i|i.supply.filter(|_|i.supply_valid_until.is_none_or(|t|at<=t)))).map(|(p,n)|p*n as f64/1e6);
     let anchor=rows.iter().filter(|a|a.pair==f.pair&&a.quote==f.quote&&a.chain>=at-300_000).min_by_key(|a|(a.chain,a.received,a.ordinal));
     TokenView{mint,name:identity.and_then(|i|i.name.clone()),symbol:identity.and_then(|i|i.symbol.clone()),image_url:identity.and_then(|i|i.image.clone()),pair:f.pair.clone(),quote_symbol:f.quote.clone(),price_quote:f.mark,price_usd:price,fdv_usd:fdv,fdv_source:fdv.and_then(|_|identity.map(|i|i.supply_source)),
         price_stale:stale,price_kind:if is_curve{"CURVE_RESERVE_MARK"}else{"OBSERVED_TRADE_MARK"},
@@ -305,11 +310,11 @@ pub struct View{status:Status,as_of_ms:i64,total:usize,tokens:Vec<TokenView>,can
 // This runs on the existing read-only snapshot thread, not the decoder path.
 // Canonical rowids are append-only in the current token projection. Late
 // recovered events get new trade rowids even when chain time is older.
-pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Result<()>{
+pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Result<()>{
     let started=Instant::now();let at=tokens::now();
     let (seeded,previous,mut checks,check_offset)={
         let m=monitor.0.lock().unwrap_or_else(|p|p.into_inner());
-        let mut keys:Vec<_>=m.candidates.values().filter(|c|c.batch<=m.status.durable_through_batch).map(|c|(c.key.clone(),c.signature.clone(),c.slot)).collect();
+        let mut keys:Vec<_>=m.candidates.values().filter(|c|c.batch<=m.status.durable_through_batch).map(|c|(c.key.clone(),c.signature.clone(),c.slot,c.receipt_hash.clone())).collect();
         keys.sort_unstable();(m.status.seeded,m.status.canonical_rowid,keys,m.check_offset)
     };
     let high:i64=db.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get(0))?;
@@ -318,9 +323,9 @@ pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Re
     let mut next=previous;
     {
         let sql=if seeded{
-            "SELECT rowid,key,mint,pair,quote_symbol,wallet,side,slot,chain_at,received,base_raw,quote_raw,price_quote,quote_reserve,usd,receipt_id,ordinal FROM trade WHERE rowid>?1 AND rowid<=?2 ORDER BY rowid LIMIT ?3"
+            "SELECT rowid,key,mint,pair,quote_symbol,wallet,side,slot,chain_at,received,base_raw,quote_raw,price_quote,quote_reserve,usd,receipt_id,ordinal,price_kind FROM trade WHERE rowid>?1 AND rowid<=?2 ORDER BY rowid LIMIT ?3"
         }else{
-            "SELECT rowid,key,mint,pair,quote_symbol,wallet,side,slot,chain_at,received,base_raw,quote_raw,price_quote,quote_reserve,usd,receipt_id,ordinal FROM trade WHERE chain_at>=?1 AND rowid<=?2 ORDER BY chain_at DESC LIMIT ?3"
+            "SELECT rowid,key,mint,pair,quote_symbol,wallet,side,slot,chain_at,received,base_raw,quote_raw,price_quote,quote_reserve,usd,receipt_id,ordinal,price_kind FROM trade WHERE chain_at>=?1 AND rowid<=?2 ORDER BY chain_at DESC LIMIT ?3"
         };
         let mut q=db.prepare_cached(sql)?;
         let mut rows=q.query(rusqlite::params![if seeded{previous}else{at-RETAIN},high,if seeded{RECONCILE_PAGE+1}else{MAX_TRADES+1}])?;
@@ -334,7 +339,7 @@ pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Re
             let amount=r.get::<_,String>(11)?.parse::<u64>().ok();
             let (Some(base),Some(amount))=(base,amount)else{continue;};
             facts.push(Fact{key:r.get(1)?,mint:r.get(2)?,pair:r.get(3)?,quote:r.get(4)?,wallet:r.get(5)?,buy:r.get::<_,String>(6)?=="buy",slot:r.get(7)?,
-                chain,received:r.get(9)?,base,amount,mark:r.get(12)?,reserve:r.get(13)?,usd:r.get(14)?,batch:None,receipt:Some(r.get(15)?),ordinal:r.get(16)?});
+                chain,received:r.get(9)?,base,amount,mark:r.get(12)?,is_curve:r.get::<_,String>(17)?=="CURVE_RESERVE_MARK",reserve:r.get(13)?,usd:r.get(14)?,batch:None,receipt:Some(r.get(15)?),ordinal:r.get(16)?});
         }
     }
     if !seeded||!truncated{next=high;}
@@ -344,8 +349,9 @@ pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Re
             let launch_supply:Option<String>=r.get(6)?;
             let current:Option<String>=r.get(7)?;let read:Option<i64>=r.get(8)?;
             let supply_source=if launch_supply.is_some(){"LAUNCH_OR_CURVE_SUPPLY"}else{"CURRENT_MINT_TOTAL_SUPPLY"};
+            let supply_valid_until=if launch_supply.is_some(){None}else{read.map(|t|t.saturating_add(300_000))};
             let supply=launch_supply.or_else(||current.filter(|_|read.is_some_and(|t|t<=at&&at-t<=300_000))).and_then(|n|n.parse().ok());
-            Ok(Identity{mint:r.get(0)?,curve:r.get(1)?,quote:r.get(2)?,slot:r.get(3)?,launch:r.get(4)?,completed:r.get(5)?,supply,supply_source,last_seen:r.get(9)?,name:r.get(10)?,symbol:r.get(11)?,image:r.get(12)?})
+            Ok(Identity{mint:r.get(0)?,curve:r.get(1)?,quote:r.get(2)?,slot:r.get(3)?,launch:r.get(4)?,completed:r.get(5)?,supply,supply_source,supply_valid_until,last_seen:r.get(9)?,name:r.get(10)?,symbol:r.get(11)?,image:r.get(12)?})
         })?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let pools={
@@ -364,10 +370,15 @@ pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Re
         let len=checks.len();checks.rotate_left(check_offset%len);checks.truncate(CHECK_PAGE);
         let mut q=db.prepare_cached("SELECT state FROM event WHERE key=?1")?;
         let mut sigs=db.prepare_cached("SELECT slot FROM signature_slots WHERE signature=?1")?;
-        for (key,signature,slot) in &checks{
+        let mut receipt=source.prepare_cached("SELECT id FROM receipts WHERE sha256=?1")?;
+        for (key,signature,slot,sha) in &checks{
             let state:Option<String>=q.query_row([key],|r|r.get(0)).optional()?;
             let known:Option<i64>=sigs.query_row([signature],|r|r.get(0)).optional()?;
-            if known.is_some_and(|s|s!=*slot)||state.as_deref().is_some_and(|s|!["NEW","PENDING","TRADE"].contains(&s)){terminal.push(key.clone());}
+            let missing_after_projection=if state.is_none(){
+                let id:Option<i64>=receipt.query_row([sha],|r|r.get(0)).optional()?;
+                id.is_some_and(|id|id<=index_cursor)
+            }else{false};
+            if missing_after_projection||known.is_some_and(|s|s!=*slot)||state.as_deref().is_some_and(|s|!["NEW","PENDING","TRADE"].contains(&s)){terminal.push(key.clone());}
         }
     }
     let mut m=monitor.0.lock().unwrap_or_else(|p|p.into_inner());
@@ -397,7 +408,7 @@ pub fn reconcile(db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Re
 mod tests{
     use super::*;
     fn fact(key:&str,buy:bool,wallet:&str,chain:i64,batch:Option<u64>,usd:Option<f64>)->Fact{
-        Fact{key:key.into(),mint:"mint".into(),pair:"pair".into(),quote:"SOL".into(),wallet:wallet.into(),buy,slot:1,chain,received:chain,base:2,amount:3,mark:1.0,reserve:None,usd,batch,receipt:None,ordinal:0}
+        Fact{key:key.into(),mint:"mint".into(),pair:"pair".into(),quote:"SOL".into(),wallet:wallet.into(),buy,slot:1,chain,received:chain,base:2,amount:3,mark:1.0,is_curve:false,reserve:None,usd,batch,receipt:None,ordinal:0}
     }
     #[test]
     fn exact_windows_distinct_wallets_and_unknown_usd(){
@@ -414,6 +425,28 @@ mod tests{
         assert_eq!(oracle(&prices,"SOL",1500,1700),Some(10.0));assert_eq!(oracle(&prices,"SOL",999,2000),None);
         let m=Monitor::new(true);let b=m.observe(std::iter::empty::<(&Prepared,Option<Price>)>());m.ack(b);assert_eq!(m.status().durable_through_batch,1);
         m.ack(3);assert!(!m.status().healthy);
+    }
+    #[test]
+    fn reconstruction_and_late_trade_reconciliation(){
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE trade(key TEXT,mint TEXT,pair TEXT,quote_symbol TEXT,wallet TEXT,side TEXT,slot INTEGER,chain_at INTEGER,received INTEGER,base_raw TEXT,quote_raw TEXT,price_quote REAL,quote_reserve REAL,usd REAL,receipt_id INTEGER,ordinal INTEGER,price_kind TEXT);
+        CREATE TABLE token(mint TEXT,curve TEXT,quote TEXT,identity_slot INTEGER,launch_at INTEGER,complete_slot INTEGER,supply TEXT,mint_supply TEXT,supply_read_at INTEGER,last_seen INTEGER,name TEXT,symbol TEXT,image TEXT);
+        CREATE TABLE pool(address TEXT,mint TEXT,quote TEXT);
+        CREATE TABLE oracle(symbol TEXT,published INTEGER,received INTEGER,price REAL);
+        CREATE TABLE event(key TEXT,state TEXT);CREATE TABLE signature_slots(signature TEXT,slot INTEGER);
+        CREATE TABLE receipts(id INTEGER,sha256 TEXT);").unwrap();
+        let now=tokens::now();let m=Monitor::new(true);
+        db.execute("INSERT INTO trade VALUES('a','mint','pool','SOL','buyer','buy',1,?1,?1,'2','3',1.0,NULL,2.0,1,0,'AMM_EXECUTION_PRICE')",[now]).unwrap();
+        reconcile(&db,&db,&m,1).unwrap();
+        assert_eq!(m.status().canonical_trades,1);
+        // Late recovered trade has older event time but a newer persistent rowid.
+        db.execute("INSERT INTO trade VALUES('b','mint','pool','SOL','seller','sell',1,?1,?1,'2','3',1.0,NULL,3.0,2,0,'AMM_EXECUTION_PRICE')",[now-1000]).unwrap();
+        reconcile(&db,&db,&m,2).unwrap();
+        let view=m.view(10,None,true);
+        assert_eq!(view.tokens[0].windows["5m"].canonical_trades,2);
+        assert_eq!(view.tokens[0].windows["5m"].volume_usd,Some(5.0));
+        reconcile(&db,&db,&m,2).unwrap();
+        assert_eq!(m.status().canonical_trades,2);
     }
     #[test]
     fn expired_memory_does_not_delete_persistent_evidence(){

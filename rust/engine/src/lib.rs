@@ -108,7 +108,7 @@ struct HotQuery{mint:Option<String>,limit:Option<usize>,canonical:Option<String>
 async fn hot_status(State(s):State<EngineState>)->Json<hot_memory::Status>{Json(s.inner.ingestion.hot_memory().status())}
 async fn hot_tokens(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<HotQuery>)->(StatusCode,Json<serde_json::Value>){
     let m=s.inner.ingestion.hot_memory();
-    if !m.status().enabled{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_MEMORY_DISABLED"})));}
+    if !m.enabled(){return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_MEMORY_DISABLED"})));}
     if q.mint.as_ref().is_some_and(|k|token_identity::key(k).is_none()){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_MINT"})));}
     let result=tokio::task::spawn_blocking(move||m.view(q.limit.unwrap_or(100),q.mint.as_deref(),q.canonical.as_deref()==Some("1"))).await;
     match result{Ok(view)=>(StatusCode::OK,Json(serde_json::json!(view))),Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_VIEW_FAILED"})))}

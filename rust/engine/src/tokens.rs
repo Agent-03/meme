@@ -509,7 +509,7 @@ pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:w
                 let tx=db.unchecked_transaction()?;
                 let cursor=tx.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
                 let view=snapshot(&source,&tx,cursor)?;
-                if hot.status().enabled{if let Err(e)=crate::hot_memory::reconcile(&tx,&hot,cursor){hot.fail("HOT_RECONCILE_FAILED");tracing::warn!(error=%e,"hot memory reconciliation failed");}}
+                if hot.enabled(){if let Err(e)=crate::hot_memory::reconcile(&source,&tx,&hot,cursor){hot.fail("HOT_RECONCILE_FAILED");tracing::warn!(error=%e,"hot memory reconciliation failed");}}
                 tx.commit()?;monitor.publish(view);
                 for _ in 0..20{if *stop.borrow()||finished.load(Ordering::Acquire){break;}std::thread::sleep(Duration::from_millis(100));}
             }
