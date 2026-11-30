@@ -66,6 +66,7 @@ async function refreshRecon(){
     node('p','Network fee (wallet payer): '+(r.networkFeeLamports??'Not attributed')+' lamports'),
     node('p','Token deltas: '+(r.tokenDeltas.map(x=>short(x.mint)+' '+x.delta+' raw (decimals '+x.decimals+')').join(' | ')||'None attributed')),
     node('p',r.tokenEvidencePartial?'Partial token balance evidence':'Token account balance evidence present','notice'),node('p',r.note,'notice'));
+   for(const x of r.observedFlowComparison?.flows||[])card.append(node('p',short(x.mint)+' · observed '+x.observedNetRaw+' / balance '+(x.confirmedNetRaw??'Unknown')+' raw · '+x.status));
    return card;
   }));
   if(!d.records.length)$('recon').append(node('p','No confirmed account changes yet. Request verification from a receipt or wait for automatic enrichment.','notice'));
@@ -112,7 +113,7 @@ async function inspect(address){
   $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>{
    const line=row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt));
    const btn=node('button','Verify transaction');btn.type='button';
-   btn.addEventListener('click',async()=>{btn.disabled=true;try{await post('/api/mi/wallet-reconcile',{wallet:address,signature:r.signature});btn.textContent='Requested'}catch{btn.textContent='Retry';btn.disabled=false}});
+   btn.addEventListener('click',async()=>{btn.disabled=true;try{await post('/api/mi/wallet-reconcile',{wallet:address,signature:r.signature});btn.textContent='Requested / recorded'}catch{btn.textContent='Retry';btn.disabled=false}});
    line.lastChild.append(document.createElement('br'),btn);return line;
   }));
   if(!document.querySelector('[data-panel="reconciliation"]').hidden)void refreshRecon();
