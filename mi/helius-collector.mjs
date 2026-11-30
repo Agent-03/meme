@@ -475,7 +475,7 @@ export class HeliusCollector{
    const reply=Array.isArray(data)?data:[data],byId=new Map(),duplicates=new Set();
    for(const x of reply){if(!Number.isSafeInteger(x?.id)||x.id<1||x.id>n)continue;if(byId.has(x.id))duplicates.add(x.id);byId.set(x.id,x)}
    const results=batch.map(c=>{const x=byId.get(c.id);return !x||duplicates.has(c.id)?{status:'MISSING_RESPONSE'}:x.error?{status:'RPC_ERROR',code:Number.isInteger(x.error.code)?x.error.code:null}:Object.hasOwn(x,'result')?{status:'OK',result:x.result}:{status:'MISSING_RESPONSE'}});
-   if(results.some(x=>x.status==='RPC_ERROR'&&[429,-32429].includes(x.code))){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return {status:'RATE_LIMIT',results:[],submitted:n}}
+   if(results.some(x=>x.status==='RPC_ERROR'&&[429,-32429].includes(x.code))){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return result('RATE_LIMIT',[],'RPC_RATE_LIMIT')}
    if(batch.length>1&&results.every(x=>x.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)))return result('BATCH_UNSUPPORTED',results,'RPC_BATCH_REJECTED');
    return result('OK',results);
   }catch(e){this.counters.rpcErrors++;const code=e?.cause?.code||e?.code;const reason=e?.name==='TimeoutError'||['UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','ETIMEDOUT'].includes(code)?'TIMEOUT':['ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','UND_ERR_SOCKET'].includes(code)?code:e?.name==='AbortError'?'ABORTED':'NETWORK_FAILURE';return result('TRANSPORT_ERROR',[],reason)}
