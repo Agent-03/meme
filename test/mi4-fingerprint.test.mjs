@@ -76,8 +76,8 @@ test('SQLite profile exposes fingerprint and bounded similarity without new RPC'
  try{
   store.setConnected(true);
   for(const [w,prefix] of [[addr,'a'],[other,'b']])for(const [i,r] of observed.entries()){
-   assert.equal(store.observe({...r,wallet:w,segment:store.segment,pair,mint:'8'.repeat(43)+r.mint.replace('I','J'),
-    signature:'3'.repeat(86)+String(i%9+1)+'4',eventKey:prefix+r.eventKey}),true);
+   assert.equal(store.observe({...r,wallet:w,segment:store.segment,pair,mint:'8'.repeat(43)+(r.mint==='I'?'K':r.mint),
+    signature:'3'.repeat(86)+'123456789ABCDEFGH'[i]+'4',eventKey:prefix+r.eventKey}),true);
   }
   const p=store.profile(addr);assert.equal(p.behavior.fixedSizing.byQuote[0].modalCount,10);
   assert.equal(p.behavior.holding.median,20.5);assert.equal(p.matchedHoldingSeconds,undefined);
