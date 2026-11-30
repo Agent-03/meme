@@ -69,7 +69,7 @@ pub struct Monitor(Arc<Mutex<Snapshot>>);
 impl Monitor{
     pub fn status(&self)->Status{self.0.lock().unwrap_or_else(|p|p.into_inner()).status.clone()}
     pub fn tokens(&self)->Vec<Token>{self.0.lock().unwrap_or_else(|p|p.into_inner()).tokens.clone()}
-    pub fn jobs(&self)->Vec<Job>{self.0.lock().unwrap_or_else(|p|p.into_inner()).jobs.clone()}
+    pub fn jobs(&self)->Vec<Job>{let snapshot=self.0.lock().unwrap_or_else(|p|p.into_inner());if snapshot.status.healthy{snapshot.jobs.clone()}else{vec![]}}
     fn publish(&self,s:Snapshot){*self.0.lock().unwrap_or_else(|p|p.into_inner())=s;}
     pub fn failed(&self){let mut s=self.0.lock().unwrap_or_else(|p|p.into_inner());s.status.healthy=false;s.status.last_error=Some("TOKEN_INDEX_FAILED");}
 }
@@ -157,7 +157,10 @@ fn put_pool(tx:&Transaction<'_>,address:&str,mint:&str,q:&str,slot:i64)->Result<
     if ident::canonical_pool(mint,q).as_deref()!=Some(address){bump(tx,"noncanonicalPool",1)?;return Ok(());}
     tx.execute("INSERT INTO pool VALUES(?1,?2,?3,?4) ON CONFLICT(address) DO NOTHING",params![address,mint,q,slot])?;
     remove_job(tx,"pool",address)?;
-    if identity(tx,mint)?.is_none_or(|i|i.2.is_none()){recover(tx,"mint",mint,None,0)?;}else{drain(tx,&format!("pool:{address}"))?;}
+    if identity(tx,mint)?.is_none_or(|i|i.2.is_none()){
+        let priority:i64=tx.query_row("SELECT COALESCE(max(chain_at),0) FROM event WHERE dependency=?1 AND state='PENDING'",[format!("pool:{address}")],|r|r.get(0))?;
+        recover(tx,"mint",mint,None,priority)?;
+    }else{drain(tx,&format!("pool:{address}"))?;}
     Ok(())
 }
 fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
@@ -254,6 +257,12 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             retry(tx,kind,key,at)?;
             let Some(slot)=raw["result"]["context"]["slot"].as_i64()else{return Ok(());};
             let Some(accounts)=raw["result"]["value"].as_array()else{return Ok(());};
+            let expected=match kind{
+                "pool"=>vec![key.to_owned()],
+                "mint"=>{let (Some(curve),Some(meta))=(ident::curve(key),ident::metadata(key))else{return Ok(());};vec![key.to_owned(),curve,meta]},
+                _=>return Ok(()),
+            };
+            if raw["addresses"].as_array().is_none_or(|a|a.len()!=expected.len()||a.iter().zip(&expected).any(|(v,k)|v.as_str()!=Some(k.as_str()))){bump(tx,"accountAddressMismatch",1)?;return Ok(());}
             if kind=="pool"&&accounts.len()==1{
                 if let Some((mint,q))=ident::decode_pool(key,&accounts[0]){
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
@@ -293,7 +302,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             }else{bump(tx,"metadataRejected",1)?;}
         }
         Some("rust_token_recovery_error")=>{
-            if let (Some(kind),Some(key))=(raw["kind"].as_str(),raw["key"].as_str()){retry(tx,kind,key,at)?;bump(tx,"recoveryErrors",1)?;}
+            if let (Some(kind),Some(key))=(raw["kind"].as_str(),raw["key"].as_str()){retry(tx,kind,key,at)?;bump(tx,"recoveryErrors",1)?;if raw["reason"]=="RPC_RATE_LIMITED"{bump(tx,"recoveryRateLimited",1)?;}}
         }
         _=>{}
     }
@@ -374,7 +383,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let anchor:Option<f64>=db.query_row("SELECT price_quote FROM trade WHERE mint=?1 AND pair=?2 AND quote_symbol=?3 AND chain_at BETWEEN ?4-300000 AND ?4 ORDER BY chain_at,receipt_id,ordinal LIMIT 1",params![mint,pair,q,at],|r|r.get(0)).optional()?;
         let change=anchor.filter(|p|*p>0.0).map(|p|(mark/p-1.0)*100.0);
         let five=&windows["5m"];
-        let active=!stale&&image.is_some()&&fdv.is_some_and(|v|v>=1000.0)&&five.volume_usd.is_some_and(|v|v>=250.0)&&five.buys>=3&&five.unique_buyers>=3&&change.is_some_and(|v|v.abs()>=0.2);
+        let active = !stale&&image.is_some()&&fdv.is_some_and(|v|v>=1000.0)&&five.volume_usd.is_some_and(|v|v>=250.0)&&five.buys>=3&&five.unique_buyers>=3&&change.is_some_and(|v|v.abs()>=0.2);
         tokens.push(Token{mint,name,symbol,creator,metadata_uri:uri,image_url:image,lifecycle:if kind=="AMM_EXECUTION_PRICE"{"MIGRATED_POOL"}else if completed.is_some(){"CURVE_COMPLETE"}else{"BONDING_CURVE"}.to_owned(),pair,launch_at:launch,last_seen_at:last,identity_source:source_kind,quote_symbol:q,launch_supply_raw:supply,mint_supply_raw:mint_supply,
             price_usd:usd,fdv_usd:fdv,market_cap_usd:None,liquidity_usd:None,quote_reserve_usd:reserve_usd,price_kind:kind,price_stale:stale,windows,active,change_5m_pct:change,coverage_complete:false,rug_safety_verified:false});
     }

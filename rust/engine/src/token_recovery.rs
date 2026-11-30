@@ -69,7 +69,7 @@ async fn persist(store:&Handle,record:Value)->bool{
     let Ok(p)=p else{return false;};
     store.submit(vec![p]).await.is_ok()
 }
-fn error(job:&Job)->Value{json!({"type":"rust_token_recovery_error","source":"RUST_TOKEN_RECOVERY","at":tokens::now(),"kind":job.kind,"key":job.key,"coverageComplete":false})}
+fn error(job:&Job,reason:&str)->Value{json!({"type":"rust_token_recovery_error","source":"RUST_TOKEN_RECOVERY","at":tokens::now(),"kind":job.kind,"key":job.key,"reason":reason,"coverageComplete":false})}
 pub async fn run(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
     let Ok(client)=reqwest::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
     let mut recent=HashMap::<(String,String),i64>::new();
@@ -84,14 +84,14 @@ pub async fn run(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::
             rpc_next=tokens::now()+if limited{60_000}else{(60_000/settings.rpc_per_minute.max(1) as i64).max(1000)};
             for job in &selected{
                 recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
-                let result=records.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned().unwrap_or_else(||error(job));
+                let result=records.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned().unwrap_or_else(||error(job,if limited{"RPC_RATE_LIMITED"}else{"RPC_ACCOUNT_UNAVAILABLE"}));
                 if !persist(&store,result).await{return;}
             }
         }
         if *stop.borrow(){break;}
         if let Some(job)=due.iter().find(|j|j.kind=="metadata"){
             recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
-            let record=metadata(job).await.unwrap_or_else(||error(job));
+            let record=metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"));
             if !persist(&store,record).await{return;}
         }
         tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
