@@ -1,6 +1,6 @@
 use meme_engine::{config::Config, router, EngineState};
 use std::{error::Error, path::Path};
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::watch};
 
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().with_target(false).init();
@@ -14,13 +14,29 @@ fn main() -> Result<(), Box<dyn Error>> {
         directory: config.storage_directory.clone(), queue_batches: config.storage_queue_batches,
     })?;
     let state = EngineState::new(&config, Some(store.handle()))?;
+    let storage = store.handle();
     let result = runtime.block_on(async move {
         let listener = TcpListener::bind(config.bind).await?;
+        let (stop_tx,stop_rx) = watch::channel(false);
+        let collector = config.live.clone().map(|settings|tokio::spawn(
+            meme_engine::ingestion::run(settings,storage.clone(),state.compute(),state.ingestion(),stop_rx)));
+        drop(storage);
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, "RUST.3 isolated storage ready; no live collector");
-        axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await?;
-        tracing::info!("RUST.3 HTTP stopped");
-        Ok::<(), std::io::Error>(())
+            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.4 engine started");
+        let signal_tx = stop_tx.clone();
+        let http = axum::serve(listener,router(state)).with_graceful_shutdown(async move{
+            shutdown_signal().await;
+            let _=signal_tx.send(true);
+        }).await;
+        let _=stop_tx.send(true);
+        if let Some(task)=collector {
+            if !matches!(task.await,Ok(Ok(()))){
+                tracing::error!("RUST.4 collector failed; verify durable evidence and coverage before restart");
+                return Err(std::io::Error::other("collector failed"));
+            }
+        }
+        tracing::info!("RUST.4 stopped");
+        http
     });
     let closed = store.close();
     result?;

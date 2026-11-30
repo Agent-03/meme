@@ -77,3 +77,7 @@ The standalone Cargo workspace is now available. See [RUST.1](migration/RUST1.md
 ## RUST.3 — isolated durable storage
 
 See [RUST.3](migration/RUST3.md) for the storage writer, runtime diagnostics, offline import and real-data acceptance. This phase writes only the new dedicated Rust SQLite database, not the legacy databases. Live collection is RUST.4.
+
+## RUST.4 — Native Helius ingestion
+
+See [RUST.4](migration/RUST4.md) for explicit live enable, subscription modes, diagnostics, and real-data acceptance. No Node server or trade execution.

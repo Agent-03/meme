@@ -18,6 +18,7 @@ pub struct Config {
     pub compute_workers: usize,
     pub storage_directory: PathBuf,
     pub storage_queue_batches: usize,
+    pub live: Option<crate::ingestion::Settings>,
 }
 
 fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
@@ -28,7 +29,9 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
             .ok_or(ConfigError::Invalid(key)),
     }
 }
-const KEYS: [&str; 6] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS", "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES"];
+const KEYS: [&str; 11] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
+    "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES", "RUST_LIVE_ENABLED", "RUST_HELIUS_MODE",
+    "HELIUS_API_KEY", "RUST_RPC_PER_MINUTE", "RUST_RPC_SAMPLE_EVERY"];
 // Parse only settings used by this phase; unrelated legacy lines and secrets
 // cannot cause a syntax error. No interpolation, execution, or logging.
 fn parse_local_env(content: &str) -> Result<HashMap<String, String>, ConfigError> {
@@ -98,7 +101,27 @@ impl Config {
             None => PathBuf::from(".data/rust3"),
         };
         let storage_queue_batches = number(map, "RUST_STORAGE_QUEUE_BATCHES", 8, 1, 32)?;
-        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches })
+        let enabled = match map.get("RUST_LIVE_ENABLED").map(String::as_str) {
+            None | Some("0" | "false") => false,
+            Some("1" | "true") => true,
+            _ => return Err(ConfigError::Invalid("RUST_LIVE_ENABLED")),
+        };
+        let live = if enabled {
+            let key = map.get("HELIUS_API_KEY").filter(|v| !v.is_empty() && v.len() <= 256
+                && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+                .ok_or(ConfigError::Invalid("HELIUS_API_KEY"))?.clone();
+            let mode = match map.get("RUST_HELIUS_MODE").map(String::as_str) {
+                None | Some("logs") => crate::ingestion::Mode::Logs,
+                Some("full") => crate::ingestion::Mode::Full,
+                _ => return Err(ConfigError::Invalid("RUST_HELIUS_MODE")),
+            };
+            Some(crate::ingestion::Settings {
+                key, mode,
+                rpc_per_minute: number(map, "RUST_RPC_PER_MINUTE", 600, 0, 6000)?,
+                sample_every: number(map, "RUST_RPC_SAMPLE_EVERY", 512, 1, 1_000_000)?,
+            })
+        } else { None };
+        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches, live })
     }
 }
 #[cfg(test)]
@@ -119,7 +142,7 @@ mod tests {
     }
     #[test]
     fn legacy_env_ignores_unrelated_syntax_and_preserves_settings() {
-        let content = "\u{feff}# old config\r\nHELIUS_API_KEY='unclosed\r\nMI_NATIVE_QUOTE_ORACLES=[{ malformed legacy JSON }]\r\nPORT=8788 # local\r\nPORT=9999\r\nexport RUST_ASYNC_WORKERS=\"4\" # workers\r\nRUST_COMPUTE_WORKERS='4'\r\n";
+        let content = "\u{feff}# old config\r\nMI_LEGACY_SECRET='unclosed\r\nMI_NATIVE_QUOTE_ORACLES=[{ malformed legacy JSON }]\r\nPORT=8788 # local\r\nPORT=9999\r\nexport RUST_ASYNC_WORKERS=\"4\" # workers\r\nRUST_COMPUTE_WORKERS='4'\r\n";
         let map = parse_local_env(content).unwrap();
         assert_eq!(map.len(), 3);
         let c = Config::from_map(&map, 8).unwrap();
@@ -133,6 +156,17 @@ mod tests {
         }
         let map = parse_local_env("PORT=not-a-port").unwrap();
         assert!(Config::from_map(&map, 8).is_err());
+    }
+    #[test]
+    fn live_requires_explicit_enable_and_redacts_key() {
+        let mut map = HashMap::from([("HELIUS_API_KEY".into(),"private-value".into())]);
+        assert!(Config::from_map(&map,8).unwrap().live.is_none());
+        map.insert("RUST_LIVE_ENABLED".into(),"1".into());
+        let config = Config::from_map(&map,8).unwrap();
+        assert!(config.live.is_some());
+        assert!(!format!("{config:?}").contains("private-value"));
+        map.remove("HELIUS_API_KEY");
+        assert!(Config::from_map(&map,8).is_err());
     }
     #[test]
     fn secrets_not_exposed_in_debug_config() {

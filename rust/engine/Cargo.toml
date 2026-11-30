@@ -7,6 +7,14 @@ publish.workspace = true
 
 [dependencies]
 meme-storage = { path = "../storage" }
+meme-decoder = { path = "../decoder" }
+meme-evidence = { path = "../evidence" }
+tokio-tungstenite = { version = "0.26", features = ["rustls-tls-webpki-roots"] }
+futures-util = { version = "0.3", features = ["sink"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+base64 = "0.22"
+sha2 = "0.10"
+hex = "0.4"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

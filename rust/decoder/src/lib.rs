@@ -283,7 +283,7 @@ pub fn decode_receipt(record: &Value) -> Option<DecodeReport> {
             && record.get("err").is_some_and(Value::is_null)
             && record["logRetention"].as_str() == Some("FULL") =>
             Some(decode_logs(record["logs"].as_array()?.iter().filter_map(Value::as_str))),
-        Some("transaction_detail" | "wallet_reconciliation_transaction") => Some(decode_transaction(record.get("rawTransaction")?)),
+        Some("transaction_detail" | "wallet_reconciliation_transaction" | "native_full_transaction") => Some(decode_transaction(record.get("rawTransaction")?)),
         _ if record.get("meta").is_some() => Some(decode_transaction(record)),
         _ => None,
     }
