@@ -1,5 +1,5 @@
 //! Explicit offline import/verify. No live collector or legacy database mutation.
-use meme_storage::{Commit, Options, Prepared, Store, MAX_BATCH_BYTES, MAX_BATCH_RECORDS, MAX_RECEIPT_BYTES};
+use meme_storage::{Commit, Options, Prepared, Store, DB_NAME, MAX_BATCH_BYTES, MAX_BATCH_RECORDS, MAX_RECEIPT_BYTES};
 use std::{error::Error, io::{self, BufRead, Read}, path::PathBuf, time::Instant};
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -7,7 +7,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     if args.len() != 2 || (args[0] != "import" && args[0] != "verify") {
         return Err("usage: meme-store import|verify DIRECTORY (import reads NDJSON stdin)".into());
     }
-    let store = Store::open(Options::new(PathBuf::from(&args[1])))?;
+    let directory = PathBuf::from(&args[1]);
+    if args[0] == "verify" && !directory.join(DB_NAME).is_file() {
+        return Err("verification requires an existing Rust database".into());
+    }
+    let store = Store::open(Options::new(directory))?;
     let handle = store.handle();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
     let result = rt.block_on(async {

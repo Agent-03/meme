@@ -21,7 +21,7 @@ Select the identical RUST.2 input.ndjson. Use a new directory outside production
     ./target/release/meme-store import "$DB" < "$AUDIT/input.ndjson"
     ./target/release/meme-store verify "$DB"
 
-Second import must insert zero receipts/events, report duplicate receipts for all nonempty input lines. First import can contain exact duplicates; compare occurrence counts after exact raw deduplication, not blindly to the RUST.2 total. Verify checks SQLite quick_check, foreign keys, receipt/event counts and every raw SHA-256. It does not independently re-decode every report or validate market semantics. Use a separate directory for the runtime; never test against the legacy data.
+Second import must insert zero receipts/events, report duplicate receipts for all nonempty input lines. First import can contain exact duplicates; compare occurrence counts after exact raw deduplication, not blindly to the RUST.2 total. Verify checks SQLite quick_check, foreign keys, receipt/event counts, stored report-to-event equality and every raw SHA-256. Verify refuses an absent database. It does not independently re-decode every report or validate market semantics. Use a separate directory for the runtime; never test against the legacy data.
 
     ./target/release/meme-engine
     # second terminal

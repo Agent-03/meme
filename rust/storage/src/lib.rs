@@ -203,6 +203,7 @@ pub struct Verification {
     pub receipts: u64,
     pub events: u64,
     pub receipt_event_count_mismatches: u64,
+    pub report_event_mismatches: u64,
     pub hashes_checked: u64,
     pub hash_mismatches: u64,
     pub passed: bool,
@@ -373,6 +374,20 @@ fn verify_database(conn: &Connection) -> Result<Verification, StorageError> {
     let foreign_key_violations = conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r.get::<_,u64>(0))?;
     let (receipts, events) = counts(conn)?;
     let mismatches = conn.query_row("SELECT count(*) FROM receipts r WHERE r.event_count != (SELECT count(*) FROM events e WHERE e.receipt_id=r.id)", [], |r| r.get::<_,u64>(0))?;
+    // Ensure each eligible report's ordered event copies equal the queryable rows.
+    let report_mismatches = conn.query_row(
+        "SELECT count(*) FROM receipts r WHERE
+         (r.decode_status='DECODED' AND (r.report_json IS NULL OR
+             json_array_length(r.report_json,'$.events') IS NOT r.event_count OR
+             json_extract(r.report_json,'$.rejected') IS NOT r.rejected OR
+             EXISTS(SELECT 1 FROM events e WHERE e.receipt_id=r.id AND
+                 (json(e.event_json) IS NOT json(json_extract(r.report_json,'$.events[' || e.ordinal || ']')) OR
+                 json_extract(e.event_json,'$.program') IS NOT e.program OR
+                 json_extract(e.event_json,'$.name') IS NOT e.name OR
+                 json_extract(e.event_json,'$.schemaBlob') IS NOT e.schema_blob OR
+                 json_extract(e.event_json,'$.payload') IS NOT e.payload)))) OR
+         (r.decode_status!='DECODED' AND (r.report_json IS NOT NULL OR r.event_count!=0 OR r.rejected!=0))",
+        [], |r| r.get::<_,u64>(0))?;
     let (mut checked, mut bad) = (0_u64,0_u64);
     let mut stmt = conn.prepare("SELECT sha256,raw FROM receipts ORDER BY id")?;
     let mut rows = stmt.query([])?;
@@ -383,8 +398,8 @@ fn verify_database(conn: &Connection) -> Result<Verification, StorageError> {
         if hex::encode(Sha256::digest(raw)) != hash { bad += 1; }
     }
     Ok(Verification { quick_check, foreign_key_violations, receipts, events,
-        receipt_event_count_mismatches: mismatches, hashes_checked: checked, hash_mismatches: bad,
-        passed: quick_check && foreign_key_violations == 0 && mismatches == 0 && bad == 0 && checked == receipts })
+        receipt_event_count_mismatches: mismatches, report_event_mismatches: report_mismatches, hashes_checked: checked, hash_mismatches: bad,
+        passed: quick_check && foreign_key_violations == 0 && mismatches == 0 && report_mismatches == 0 && bad == 0 && checked == receipts })
 }
 fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, metrics: &Mutex<Metrics>) -> Result<(), StorageError> {
     while let Some(command) = rx.blocking_recv() {
@@ -471,9 +486,21 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(Options::new(dir.path())).unwrap();
         let h = store.handle();
-        // Storage transaction fixture, not market evidence.
-        let mut p = raw("event-test");
-        p.events.push(EventRow { program:"pumpfun",name:"test".into(),schema_blob:"test".into(),payload:"00".into(),json:"{}".into() });
+        // Deterministic protocol-byte fixture only, not market evidence.
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let mut bytes = vec![95,114,97,156,212,46,152,8];
+        bytes.extend([1_u8;96]);
+        bytes.extend((-1_i64).to_le_bytes());
+        bytes.extend([2_u8;32]);
+        let record = serde_json::json!({
+            "type":"program_log","observedSuccess":true,"err":null,"logRetention":"FULL",
+            "logs":[format!("Program {} invoke [1]",meme_decoder::PUMPFUN),
+                format!("Program data: {}",STANDARD.encode(bytes)),
+                format!("Program {} success",meme_decoder::PUMPFUN)]
+        });
+        let p = Prepared::from_raw(serde_json::to_vec(&record).unwrap()).unwrap();
+        assert_eq!(p.events.len(),1);
+        assert_eq!(p.events[0].name,"CompleteEvent");
         let (a,b) = tokio::join!(h.submit(vec![p]),h.submit(vec![raw("other")]));
         assert_eq!(a.unwrap().inserted_events,1);
         assert_eq!(b.unwrap().inserted_receipts,1);
