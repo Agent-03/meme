@@ -5,6 +5,7 @@ import {mkdirSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
 import {accountObservedTrades} from './wallet-accounting.mjs';
+import {fingerprint,compareFingerprints,FINGERPRINT_VERSION} from './wallet-fingerprint.mjs';
 const key=s=>typeof s==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(s);
 const uint=s=>typeof s==='string'&&/^[0-9]{1,20}$/.test(s)&&BigInt(s)<=18446744073709551615n;
 const amount=s=>uint(s)&&BigInt(s)>0n;
@@ -33,6 +34,7 @@ export class WalletStore{
    listRecent:q('SELECT * FROM wallet_profiles ORDER BY last_seen DESC,wallet LIMIT ? OFFSET ?'),
    listVolume:q('SELECT * FROM wallet_profiles ORDER BY gross_usd DESC,wallet LIMIT ? OFFSET ?'),
    tokenWallets:q('SELECT wallet,COUNT(*) AS observations,SUM(side=\'buy\') AS buys,SUM(side=\'sell\') AS sells,COUNT(gross_usd) AS priced,SUM(gross_usd) AS grossUsd,MAX(chain_at) AS lastSeen FROM wallet_receipts WHERE mint=? GROUP BY wallet ORDER BY observations DESC,wallet LIMIT ?'),
+   similarCandidates:q('SELECT wallet,buys+sells AS observations FROM wallet_profiles WHERE wallet<>? AND buys+sells BETWEEN 10 AND 2000 ORDER BY last_seen DESC,wallet LIMIT 40'),
    count:q('SELECT COUNT(*) AS n FROM wallet_profiles'),
    tradeCount:q('SELECT COUNT(*) AS n FROM wallet_receipts'),
    segmentCount:q('SELECT COUNT(*) AS n FROM wallet_segments'),
@@ -85,9 +87,37 @@ export class WalletStore{
    note:'History exceeds bounded accounting query; no partial-history profitability is displayed.'};
   const receipts=rows.map(x=>JSON.parse(x.record));
   const accounting=accountObservedTrades(receipts,{marks});
+  const behavior=fingerprint(receipts,accounting);
+  // Holding-time samples are internal; publish their aggregates only.
+  const {matchedHoldingSeconds,...summary}=accounting;
   return {wallet,firstSeen:p.first_seen,lastSeen:p.last_seen,observations:receipts.length,
-   ...accounting,positions:accounting.positions.slice(0,100),positionsTotal:accounting.positions.length,
+   ...summary,behavior,positions:accounting.positions.slice(0,100),positionsTotal:accounting.positions.length,
    recentReceipts:receipts.slice(-20).reverse()};
+ }
+ similar(wallet){
+  if(!key(wallet))return null;
+  const p=this.st.profile.get(wallet);if(!p)return null;
+  const base={wallet,version:FINGERPRINT_VERSION,coverageComplete:false,ownershipInferred:false,
+   method:'RECENT_40_ELIGIBLE_WALLETS_DESCRIPTIVE_COMPARISON',minimumObservations:10,maximumCandidateObservations:2000,
+   note:'Candidate-limited research comparison, not a complete search, ownership link, coordination verdict or trading recommendation.'};
+  if(p.buys+p.sells<10||p.buys+p.sells>2000)return {...base,status:'TARGET_OUTSIDE_SAMPLE_BOUNDS',candidatesExamined:0,matches:[]};
+  const rows=this.st.rows.all(wallet,2001).map(x=>JSON.parse(x.record));
+  const a=fingerprint(rows,accountObservedTrades(rows)),mints=new Set(rows.map(x=>x.mint)),matches=[];
+  const candidates=this.st.similarCandidates.all(wallet);
+  for(const c of candidates){
+   const rs=this.st.rows.all(c.wallet,2001).map(x=>JSON.parse(x.record));
+   if(rs.length>2000)continue;
+   const b=fingerprint(rs,accountObservedTrades(rs)),comparison=compareFingerprints(a,b);
+   if(!comparison)continue;
+   const otherMints=new Set(rs.map(x=>x.mint));
+   const sharedMints=[...otherMints].filter(m=>mints.has(m)).length;
+   const sizeA=a.fixedSizing.byQuote[0],sizeB=b.fixedSizing.byQuote[0];
+   matches.push({wallet:c.wallet,observations:rs.length,...comparison,sharedMints,
+    mintJaccard:sharedMints/(mints.size+otherMints.size-sharedMints),
+    exactModalQuoteMatch:!!sizeA&&!!sizeB&&sizeA.quote===sizeB.quote&&sizeA.modalRaw===sizeB.modalRaw&&sizeA.decimals===sizeB.decimals&&Number.isInteger(sizeA.decimals)});
+  }
+  matches.sort((a,b)=>b.similarity-a.similarity||b.dimensions-a.dimensions||a.wallet.localeCompare(b.wallet));
+  return {...base,status:'OK',candidatesExamined:candidates.length,comparableCandidates:matches.length,matches:matches.slice(0,10)};
  }
  tokenParticipants(mint,limit=50){
   if(!key(mint))return null;
@@ -99,7 +129,7 @@ export class WalletStore{
    this.cachedAt=now;this.cached={wallets:Number(this.st.count.get().n),receipts:Number(this.st.tradeCount.get().n),segments:Number(this.st.segmentCount.get().n)};
   }
   return {...this.cached,...this.counters,connected:this.connected,segment:this.connected?this.segment:null,coverageComplete:false,
-   source:'ACCEPTED_NATIVE_TRADE_RECEIPTS',netProfitVerified:false};
+   source:'ACCEPTED_NATIVE_TRADE_RECEIPTS',netProfitVerified:false,fingerprintVersion:FINGERPRINT_VERSION};
  }
  close(){if(this.connected)this.setConnected(false);this.db.close()}
 }
