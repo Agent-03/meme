@@ -94,3 +94,67 @@ test('known purchases cannot hide an earlier unpriced opening position',()=>{
  const ledger=reconstructHistory([a,b,c]);
  assert.equal(ledger.matchedSales,0);assert.ok(ledger.unknownOpeningBasis>=3);
 });
+
+test('canonical same-slot order yields exact FIFO; duplicate or absent indices fail closed',()=>{
+ const a=derive(tx(1,'buy')),b=derive(tx(2,'sell'));
+ const buy={...a,slot:101,transactionIndex:3},sell={...b,slot:101,transactionIndex:7};
+ const ledger=reconstructHistory([sell,buy]);
+ assert.equal(ledger.matchedSales,1);assert.equal(ledger.matchedCashFlowPnlLamports,'199990000');
+ assert.equal(ledger.canonicalOrderedTransactions,2);assert.equal(ledger.ambiguousTransactions,0);
+ assert.equal(reconstructHistory([buy,{...sell,transactionIndex:3}]).matchedSales,0);
+ assert.equal(reconstructHistory([buy,{...sell,transactionIndex:null}]).matchedSales,0);
+ assert.equal(reconstructHistory([buy,{...sell,transactionIndex:2}]).matchedSales,0);
+});
+test('owned-token-account-only inbound transfer is evidence, not zero-cost acquisition',()=>{
+ const t=tx(1,'buy');t.transaction.message.accountKeys[0]={pubkey:pk(11),signer:true};
+ t.transaction.message.instructions=[];t.meta.logMessages=[];
+ const e=derive(t);assert.equal(e.walletAddressPresent,false);assert.equal(e.balance.tokenDeltas[0].delta,'1000000');assert.equal(e.trade,null);
+ const s=derive(tx(2,'sell'));
+ assert.equal(reconstructHistory([e,s]).matchedSales,0);
+});
+test('streaming ledger supports histories above the former 20000-signature cap',()=>{
+ function* rows(){for(let i=0;i<25001;i++)yield {slot:i,signature:String(i),status:'FAILED_TRANSACTION',feeLamports:'1',feePayer:true}}
+ const ledger=reconstructHistory(rows(),{presorted:true});
+ assert.equal(ledger.transactions,25001);assert.equal(ledger.failedTransactionFeesLamports,'25001');
+});
+test('concurrent batch transport matches out-of-order IDs and reserves logical RPC attempts',async()=>{
+ let now=NOW,resolveFirst,requests=[];
+ const collector=new HeliusCollector({apiKey:'fixture',journal:{append(){}},now:()=>now,config:{rpcPerMinute:600,rpcDailyCap:100},
+ fetchFn:async(_url,o)=>{const body=JSON.parse(o.body);requests.push(body);if(requests.length===1)return new Promise(resolve=>resolveFirst=resolve);return {ok:true,text:async()=>JSON.stringify({id:1,result:77})}}});
+ const calls=[{method:'getTransaction',params:[sig(1)]},{method:'getTransaction',params:[sig(2)]}];
+ const p=collector.historyRpc(calls);
+ assert.equal(collector.historyInflight,1);assert.equal(collector.counters.rpcRequests,2);
+ now+=200;const q=await collector.historyRpc([{method:'getSlot',params:[]}]);
+ assert.equal(q.results[0].result,77);assert.equal(collector.historyInflight,1);
+ resolveFirst({ok:true,text:async()=>JSON.stringify([{id:2,result:'second'},{id:1,result:'first'}])});
+ const r=await p;assert.deepEqual(r.results.map(x=>x.result),['first','second']);assert.equal(collector.historyInflight,0);
+ assert.equal(collector.counters.rpcRequests,3);
+});
+test('batch transport rejects duplicate response IDs and falls back on unsupported batches',async()=>{
+ let now=NOW,calls=0;
+ const collector=new HeliusCollector({apiKey:'fixture',journal:{append(){}},now:()=>now,config:{rpcPerMinute:600,rpcDailyCap:100},fetchFn:async()=>{calls++;return calls===1?{ok:true,text:async()=>JSON.stringify([{id:1,result:'x'},{id:1,result:'y'}])}:{ok:true,text:async()=>JSON.stringify({error:{code:-32600}})}}});
+ const request=[{method:'getSlot',params:[]},{method:'getSlot',params:[]}];
+ const r=await collector.historyRpc(request);assert.deepEqual(r.results.map(x=>x.status),['MISSING_RESPONSE','MISSING_RESPONSE']);
+ now+=200;assert.equal((await collector.historyRpc(request)).status,'BATCH_UNSUPPORTED');
+});
+test('full pages commit canonical positions, owned accounts, raw evidence and nonempty matched cash flow',async()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now}),research=new WalletResearch({store,now:()=>now});
+ const h=new WalletHistory({store,research,now:()=>now,autoLimit:0,recoveryOptions:{focusWallet:wallet,pageSize:100}});
+ try{
+  h.track(wallet);const r=h.fastRecovery;
+  assert.equal(h.st.target.get(wallet).priority,1000);
+  r.st.rangeAdd.run(wallet,101,102,'OBSERVED');let range=r.st.rangeReady.all(now)[0];
+  const buy={...tx(1,'buy'),transactionIndex:2},sell={...tx(2,'sell'),transactionIndex:3};
+  r.applyFullPage(range,{data:[buy],paginationToken:'101:2'});
+  range=r.st.rangeRead.get(range.id);
+  assert.throws(()=>r.applyFullPage(range,{data:[buy],paginationToken:'101:3'}));
+  assert.equal(r.st.rangeRead.get(range.id).cursor,'101:2');
+  r.applyFullPage(range,{data:[sell],paginationToken:null});
+  const snap=h.snapshot();
+  assert.equal(snap.rawTransactions,2);assert.equal(snap.evidenceRecords,2);assert.equal(snap.recovery.orderedSignatures,2);
+  assert.equal(snap.recovery.ownedAccountObservations,1);assert.equal(snap.recovery.completedRanges,1);
+  h.analyze();const p=h.profile(wallet);
+  assert.equal(p.matchedCashFlowPnlLamports,'199990000');assert.equal(p.matchedSales,1);assert.equal(p.netProfitVerified,false);
+  assert.equal(p.analysisMode,'SQLITE_STREAMING_SLOT_GROUPS');
+ }finally{await h.close();await research.close();store.close()}
+});
