@@ -158,7 +158,7 @@ impl Monitor {
         let at = now();
         s.sol_fresh = s.sol.as_ref().is_some_and(|o|o.fresh(at));
         s.usdc_fresh = s.usdc.as_ref().is_some_and(|o|o.fresh(at));
-        s.collection_ready = s.connected && s.acknowledged_subscriptions == s.expected_subscriptions
+        s.collection_ready = s.enabled && s.connected && s.acknowledged_subscriptions == s.expected_subscriptions
             && !s.pipeline_failed && s.last_market_commit_at_ms.is_some_and(|t|at.saturating_sub(t)<=90_000)
             && s.last_market_at_ms.is_some_and(|t|at.saturating_sub(t)<=90_000);
         s
@@ -200,7 +200,7 @@ impl Item {
 enum RpcJob { Transaction(String), Oracle(&'static str) }
 fn sampled(sig: &str, every: usize) -> bool {
     let hash = sig.bytes().fold(2166136261_u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
-    (hash as usize) % every == 0
+    (hash as usize).checked_rem(every) == Some(0)
 }
 fn normalize(sub: Subscription, msg: &Value, wire: &str, at: u64) -> Option<(Item,Option<RpcJob>,Option<u64>,bool)> {
     let r = &msg["params"]["result"];
@@ -220,7 +220,7 @@ fn normalize(sub: Subscription, msg: &Value, wire: &str, at: u64) -> Option<(Ite
         let slot = r["slot"].as_u64()?;
         let tx = r.get("transaction")?;
         // A mismatching embedded signature is never admitted.
-        if tx["transaction"]["signatures"][0].as_str().is_some_and(|s|s!=sig) { return None; }
+        if tx["transaction"]["signatures"][0].as_str().is_some_and(|s|s!=sig.as_str()) { return None; }
         let successful = tx["meta"].get("err").is_some_and(Value::is_null);
         let value = json!({"type":"native_full_transaction","source":"HELIUS_FULL_WSS","signature":sig,"slot":slot,
             "at":at,"commitment":"confirmed","rawTransaction":tx,"wire":wire,"coverageComplete":false});
@@ -234,7 +234,8 @@ fn normalize(sub: Subscription, msg: &Value, wire: &str, at: u64) -> Option<(Ite
     let err = v.get("err")?;
     let success = err.is_null();
     let (program,id) = if sub==Subscription::Pumpfun {("pumpfun",PUMPFUN)}else{("pumpswap",PUMPSWAP)};
-    let invoked = logs.iter().filter_map(Value::as_str).any(|l|l.starts_with(&format!("Program {id} invoke [")));
+    let prefix = format!("Program {id} invoke [");
+    let invoked = logs.iter().filter_map(Value::as_str).any(|l|l.starts_with(&prefix));
     let eligible = success && invoked;
     let value = json!({"type":"program_log","source":"HELIUS_STANDARD_WSS","at":at,"program":program,
         "programId":id,"slot":slot,"signature":sig,"observedSuccess":success,"err":err,"logs":logs,
@@ -444,12 +445,18 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
                 if let Some(item)=rpc_item(&job,&wire,&v,now()){
                     m.update(|s|{s.rpc_success+=1;if matches!(job,RpcJob::Oracle(_)){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}});
                     enqueue(&tx,&m,item).await?;
-                }else{m.update(|s|s.rpc_errors+=1);}
+                }else{
+                    m.update(|s|s.rpc_errors+=1);
+                    enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_identity_mismatch","source":"HELIUS_JSON_RPC",
+                        "at":now(),"wire":wire,"coverageComplete":false}),false,None)).await?;
+                }
             }
             Err(reason)=>{
                 m.update(|s|{s.rpc_errors+=1;if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
                 if reason=="RPC_RATE_LIMITED"{next=Instant::now()+Duration::from_secs(60);}
-                marker(&tx,&m,"rust_rpc_recovery_unavailable",reason).await?;
+                let identity=match &job{RpcJob::Transaction(sig)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
+                enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_recovery_unavailable","source":"HELIUS_JSON_RPC","at":now(),
+                    "identity":identity,"reason":reason,"coverageComplete":false}),false,None)).await?;
             }
         }
     }
@@ -505,6 +512,7 @@ async fn pipeline(mut rx:mpsc::Receiver<Item>,store:Handle,pool:Arc<rayon::Threa
 /// Owns every sender and joins the pipeline before returning. On fatal errors
 /// the status remains visibly unhealthy. No automatic claim of historical repair.
 pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Monitor,mut stop:watch::Receiver<bool>)->Result<(),IntakeError>{
+    if *stop.borrow() { m.update(|s|s.connection_state="STOPPED"); return Ok(()); }
     let (tx,rx)=mpsc::channel(INPUT_QUEUE);
     let (rpc_tx,rpc_rx)=mpsc::channel(RPC_QUEUE);
     let (local_stop,local_rx)=watch::channel(*stop.borrow());
@@ -518,6 +526,7 @@ pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Mo
     let (mut p_done,mut r_done,mut w_done)=(false,false,false);
     let mut failed=false;
     tokio::select!{
+        biased;
         _=stop.changed()=>{},
         result=&mut producer=>{p_done=true;failed=!matches!(result,Ok(Ok(())));},
         _=&mut pipe=>{w_done=true;failed=true;},
@@ -580,7 +589,7 @@ mod tests{
     #[test]
     fn readiness_never_implies_full_coverage(){
         let m=Monitor::new(None);let s=m.snapshot();assert!(!s.collection_ready && !s.coverage_complete);
-        m.update(|s|{s.connected=true;s.expected_subscriptions=4;s.acknowledged_subscriptions=4;s.last_market_at_ms=Some(now());s.last_market_commit_at_ms=Some(now());});
+        m.update(|s|{s.enabled=true;s.connected=true;s.expected_subscriptions=4;s.acknowledged_subscriptions=4;s.last_market_at_ms=Some(now());s.last_market_commit_at_ms=Some(now());});
         let s=m.snapshot();assert!(s.collection_ready && !s.coverage_complete);
         m.update(|s|s.pipeline_failed=true);assert!(!m.snapshot().collection_ready);
     }
