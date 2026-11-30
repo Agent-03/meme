@@ -469,7 +469,7 @@ export class HeliusCollector{
  async tickRpc(){
   if(this.rpcDraining||this.stopped)return;
   // History and reconciliation alternate with native discovery.
-  if(this.walletHistory&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute))){
+  if(this.walletHistory&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length&&(!this.walletResearch||this.now()-this.walletResearch.lastRpc<2*60000/Math.max(1,this.config.rpcPerMinute))||this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute))){
    if(await this.walletHistory.tick(this))return;
   }
   // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
