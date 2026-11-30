@@ -329,12 +329,17 @@ test('DISC.4 matched mediated ledger and migration evidence survive export verif
   h.track(wallet);const r=h.fastRecovery;r.st.rangeAdd.run(wallet,101,102,'OBSERVED');
   const range=r.st.rangeReady.all(NOW)[0],buy={...mediatedTx(1,'buy'),transactionIndex:2},sell={...mediatedTx(2,'sell'),transactionIndex:3};
   r.applyFullPage(range,{data:[buy,sell],paginationToken:null});
+  store.db.prepare("UPDATE wallet_history_evidence SET version='MI4C-HISTORY-2' WHERE wallet=?").run(wallet);
+  store.db.prepare("UPDATE wallet_history_meta SET value='MI4C-HISTORY-2' WHERE key='evidence_version'").run();
+  await h.close();h=new WalletHistory({store,research,now:()=>NOW,autoLimit:0,recoveryOptions:{focusWallet:wallet}});
+  while(h.reprocessLocal()){}
+  assert.equal(h.reprocessSnapshot().reprocessed,2);
   h.analyze();const p=h.profile(wallet);
   assert.equal(p.mediated.matchedSales,1);
   assert.equal(p.mediated.matchedAfterThirdPartyNetworkFeeSensitivityLamports,'199990000');
   const e=spawnSync(process.execPath,['scripts/export-mi4-wallet.mjs','--db',file,'--out',out,'--no-live'],{encoding:'utf8',timeout:30000});assert.equal(e.status,0,e.stderr);
   const v=spawnSync(process.execPath,['scripts/verify-mi4-history.mjs',out,report],{encoding:'utf8',timeout:30000});assert.equal(v.status,0,v.stderr);
   const j=JSON.parse(readFileSync(report,'utf8'));assert.equal(j.acceptance.disc4Status,'MEDIATED_ACCOUNT_CASH_FLOW_REPRODUCED');
-  assert.equal(j.historicalEvidence.mediatedReplayed,2);assert.equal(j.historicalEvidence.mediatedMatchedSales,1);assert.equal(j.acceptance.netProfitVerified,false);
+  assert.equal(j.historicalEvidence.mediatedReplayed,2);assert.equal(j.historicalEvidence.mediatedMatchedSales,1);assert.equal(j.historicalEvidence.migrationChecks,2);assert.equal(j.acceptance.netProfitVerified,false);
  }finally{await h?.close();await research?.close();store?.close();rmSync(dir,{recursive:true,force:true})}
 });
