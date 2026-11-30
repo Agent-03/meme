@@ -1,5 +1,7 @@
 // DISC.3R: native full-history pages + standard RPC batch fallback.
 import {OwnedAccountRecovery} from './wallet-history-owned-recovery.mjs';
+import {HistoryScheduler} from './wallet-history-scheduler.mjs';
+import {SCHEDULER_SQL} from './wallet-history-scheduler-queries.mjs';
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
@@ -56,13 +58,15 @@ export class HistoryRecovery{
    orderPosition:q('SELECT signature FROM wallet_history_order WHERE slot=? AND transaction_index=?'),
    bump:q('UPDATE wallet_history_revision SET revision=revision+1 WHERE wallet IN (SELECT wallet FROM wallet_history_signatures WHERE signature=?)'),
    owned:q('INSERT INTO wallet_history_owned_accounts VALUES(?,?,?,?,?) ON CONFLICT(wallet,account,mint) DO UPDATE SET first_slot=MIN(first_slot,excluded.first_slot),last_slot=MAX(last_slot,excluded.last_slot)'),
-   jobs:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) AND NOT EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_ranges r ON r.wallet=s.wallet AND r.done=0 AND NOT EXISTS(SELECT 1 FROM wallet_history_range_splits p WHERE p.parent_id=r.id) AND (r.next_at<=? OR r.attempts<5) AND j.slot BETWEEN r.lo AND r.hi WHERE s.signature=j.signature) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
-   jobsFallback:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND (EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) OR EXISTS(SELECT 1 FROM wallet_history_account_candidates c JOIN wallet_history_targets t ON t.wallet=c.wallet WHERE c.signature=j.signature AND t.enabled=1 AND c.status IN ('PENDING_OWNER_PROOF','UNRESOLVED_OWNER'))) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
+   jobs:q(SCHEDULER_SQL.jobs),
+   jobsFallback:q(SCHEDULER_SQL.jobsFallback),
+   eligibleJob:q(SCHEDULER_SQL.jobs.replace("WHERE j.status=", "WHERE j.signature=? AND j.status=")),
+   eligibleFallback:q(SCHEDULER_SQL.jobsFallback.replace("WHERE j.status=", "WHERE j.signature=? AND j.status=")),
    state:q('SELECT status,attempts FROM wallet_history_jobs WHERE signature=?'),
    claim:q("UPDATE wallet_history_jobs SET status='INFLIGHT' WHERE signature=? AND status='PENDING'"),
    missing:q("SELECT COUNT(*) AS n FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.signature=? AND t.enabled=1 AND e.signature IS NULL"),
    pending:q("SELECT COUNT(*) AS n FROM wallet_history_jobs WHERE status IN ('PENDING','INFLIGHT')"),
-   blockCandidates:q("SELECT s.slot FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet JOIN wallet_history_raw r ON r.signature=s.signature LEFT JOIN wallet_history_order o ON o.signature=s.signature LEFT JOIN wallet_history_block_jobs b ON b.slot=s.slot WHERE t.enabled=1 AND b.slot IS NULL AND o.signature IS NULL AND EXISTS(SELECT 1 FROM wallet_history_signatures z WHERE z.wallet=s.wallet AND z.slot=s.slot AND z.signature<>s.signature) GROUP BY s.slot ORDER BY MAX(t.priority) DESC,s.slot LIMIT 128"),
+   blockCandidates:q(SCHEDULER_SQL.blockCandidates),
    blockAdd:q('INSERT OR IGNORE INTO wallet_history_block_jobs(slot) VALUES(?)'),
    blockReady:q("SELECT * FROM wallet_history_block_jobs WHERE status='PENDING' AND next_at<=? ORDER BY slot LIMIT ?"),
    blockClaim:q("UPDATE wallet_history_block_jobs SET status='INFLIGHT' WHERE slot=? AND status='PENDING'"),
@@ -85,6 +89,7 @@ export class HistoryRecovery{
   this.repairRows=this.db.prepare('SELECT rowid AS cursor,wallet,signature,slot FROM wallet_history_signatures WHERE rowid>? ORDER BY rowid LIMIT 256');
   this.repairOne=this.db.prepare("INSERT OR IGNORE INTO wallet_history_jobs(signature,slot,priority,next_at,status) SELECT ?,?,t.priority,0,'PENDING' FROM wallet_history_targets t WHERE t.wallet=? AND t.enabled=1 AND NOT EXISTS(SELECT 1 FROM wallet_history_jobs j WHERE j.signature=?) AND NOT EXISTS(SELECT 1 FROM wallet_history_raw r WHERE r.signature=? AND r.slot=?) AND NOT EXISTS(SELECT 1 FROM wallet_history_evidence e WHERE e.wallet=? AND e.signature=? AND e.version=?)");
   this.promoteFocus();this.lastPlan=0;this.lastStatus=0;this.lastBlockScan=0;this.statusCache=null;
+  this.scheduler=history.workerFile?new HistoryScheduler(history.workerFile,{now:this.now}):null;
  }
  repairJobs(){
   if(this.closed||this.repairDone)return;
@@ -243,13 +248,14 @@ export class HistoryRecovery{
  }
  launch(kind,collector,calls,handler,cleanup=()=>{},wallet=null){
   const id=++this.seq;this.metrics.dispatches++;this.active.set(id,{kind,started:this.now(),wallet});this.metrics.peakInflight=Math.max(this.metrics.peakInflight,this.active.size);this.metrics.peakFocusInflight=Math.max(this.metrics.peakFocusInflight,[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length);
-  const promise=collector.historyRpc(calls).then(response=>{if(this.closed)return;const elapsed=Math.max(0,this.now()-this.active.get(id).started);this.noteResponse(response,elapsed);try{handler(response,elapsed)}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120)}}).catch(()=>{this.metrics.errors++;this.metrics.lastIssue='RECOVERY_DISPATCH_FAILURE'}).finally(()=>{this.active.delete(id);if(!this.closed)try{cleanup()}catch{this.metrics.errors++}});
+  const promise=collector.historyRpc(calls).then(response=>{if(this.closed)return;const elapsed=Math.max(0,this.now()-this.active.get(id).started);this.noteResponse(response,elapsed);try{this.timed(kind.startsWith('range:')?'history full-page commit':'history '+kind+' result',()=>handler(response,elapsed))}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120)}}).catch(()=>{this.metrics.errors++;this.metrics.lastIssue='RECOVERY_DISPATCH_FAILURE'}).finally(()=>{this.active.delete(id);if(!this.closed)try{cleanup()}catch{this.metrics.errors++}});
   this.active.get(id).promise=promise;return true;
  }
- dispatch(collector){try{return this.dispatchReady(collector)}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120);return false}}
+ timed(label,fn){return this.h.timed?this.h.timed(label,fn):fn()}
+ dispatch(collector){try{return this.timed('history scheduler dispatch',()=>this.dispatchReady(collector))}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120);return false}}
  dispatchReady(collector){
   if(this.closed||this.active.size>=this.effectiveConcurrency||!(collector.canHistoryRpc?collector.canHistoryRpc():collector.canNativeRpc()))return false;
-  const now=this.now();this.plan();
+  const now=this.now();this.timed('history range planning',()=>this.plan());
   const kinds=[...this.active.values()].map(x=>x.kind);
   const turn=++this.turn;
   if(this.fullPages&&this.fullSupported&&now-this.lastHead>=15000&&!kinds.includes('head')){
@@ -278,7 +284,8 @@ export class HistoryRecovery{
   const batch=Math.min(this.batchSupported?this.batchSize:1,Math.max(1,Math.floor(collector.config.rpcPerMinute/60)));
   // Resolve only slots with actual same-slot ambiguity and available raw data.
   if(turn%8===0){
-   if(now-this.lastBlockScan>=5000){this.lastBlockScan=now;for(const x of this.st.blockCandidates.all())this.st.blockAdd.run(x.slot)}
+   if(this.scheduler){const rows=this.scheduler.poll('blockCandidates',[],{emptyMs:30000,successMs:5000});if(rows)for(const x of rows)this.st.blockAdd.run(x.slot)}
+   else if(now-this.lastBlockScan>=5000){this.lastBlockScan=now;for(const x of this.st.blockCandidates.all())this.st.blockAdd.run(x.slot)}
    const blocks=this.st.blockReady.all(now,batch).filter(x=>this.st.blockClaim.run(x.slot).changes);
    if(blocks.length)return this.launch('blocks',collector,blocks.map(x=>({method:'getBlock',params:[x.slot,{commitment:'finalized',transactionDetails:'signatures',rewards:false,maxSupportedTransactionVersion:1}]})),r=>{
     if(r.status==='BATCH_UNSUPPORTED'){this.batchSupported=false;this.metrics.batchFallbacks++}
@@ -296,9 +303,13 @@ export class HistoryRecovery{
    },()=>{for(const b of blocks)this.db.prepare("UPDATE wallet_history_block_jobs SET status='PENDING',next_at=? WHERE slot=? AND status='INFLIGHT'").run(this.now()+30000,b.slot)});
   }
   if((!this.fullPages||!this.fullSupported)&&turn%8===0&&this.st.pending.get().n<this.backlogLimit&&this.ownedRecovery.dispatch(collector,kinds))return true;
-  const jobs=this.fullPages&&this.fullSupported?this.st.jobs.all(now,now,batch):this.st.jobsFallback.all(now,batch);
+  const useFull=this.fullPages&&this.fullSupported;
+  const jobs=this.scheduler?this.scheduler.poll(useFull?'jobs':'jobsFallback',useFull?[now,now,batch]:[now,batch]):useFull?this.st.jobs.all(now,now,batch):this.st.jobsFallback.all(now,batch);
+  if(jobs===null)return false;
   const fetch=[];
-  for(const task of jobs){
+  for(const selected of jobs){
+   const task=this.scheduler?(useFull?this.st.eligibleJob.get(selected.signature,now,now,1):this.st.eligibleFallback.get(selected.signature,now,1)):selected;
+   if(!task)continue;
    if(!this.st.claim.run(task.signature).changes)continue;
    const raw=this.h.st.raw.get(task.signature);
    if(raw&&raw.slot===task.slot){
@@ -339,7 +350,7 @@ export class HistoryRecovery{
   this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000);
   const seconds=Math.max(1,Math.min(60,elapsed/1000));
   const ready=this.recentTransfers.reduce((a,x)=>a+x.n,0),focusReady=this.recentTransfers.reduce((a,x)=>a+x.focus,0);
-  return {version:RECOVERY_VERSION,...this.statusCache,startupJobRepairComplete:this.repairDone,startupJobRepairCursor:this.repairCursor,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
+  return {version:RECOVERY_VERSION,...this.statusCache,scheduler:this.scheduler?.snapshot()??{mode:'SYNCHRONOUS_TEST_MODE'},startupJobRepairComplete:this.repairDone,startupJobRepairCursor:this.repairCursor,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
  }
- async close(){this.closed=true;await Promise.allSettled([...this.active.values()].map(x=>x.promise))}
+ async close(){this.closed=true;await Promise.allSettled([...this.active.values()].map(x=>x.promise).concat(this.scheduler?[this.scheduler.close()]:[]))}
 }
