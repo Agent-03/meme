@@ -3,28 +3,31 @@ import {signTail} from './wallet-discovery.mjs';
 // Fixed chronological horizon and alpha-spending order. This controls the
 // nominal family-wise threshold only under the sign test's assumptions.
 // Address history cannot prove independence or all-wallet completeness.
-export const VALIDATION_VERSION='MI4C-HISTORY-FORWARD-1';
+export const VALIDATION_VERSION='MI4C-HISTORY-FORWARD-2';
 export function selectHistoryCohort(records,ledger,now,ordinal){
  const outcomes=ledger.outcomes;
  if(outcomes.length<30||new Set(outcomes.map(x=>x.mint)).size<10||ledger.unknownSales+ledger.unclassifiedDisposals>outcomes.length/4||ledger.partialTransactions>0)return null;
  const midpoint=Math.floor(outcomes.length/2),sum=x=>x.reduce((n,r)=>n+BigInt(r.pnlLamports),0n);
  if(sum(outcomes.slice(0,midpoint))<=0n||sum(outcomes.slice(midpoint))<=0n)return null;
- const cutoffSlot=records.reduce((n,r)=>Math.max(n,r.slot),0);
+ let cutoffSlot=0;const priorMints=new Set();
+ for(const r of records){cutoffSlot=Math.max(cutoffSlot,r.slot);for(const t of r.balance?.tokenDeltas||[])priorMints.add(t.mint)}
  return {version:VALIDATION_VERSION,selectedAt:now,cutoffSlot,deadlineAt:now+7*86400000,ordinal,
-  alpha:.05/(ordinal*(ordinal+1)),fixedMintSample:20,priorMints:[...new Set(records.flatMap(r=>(r.balance?.tokenDeltas||[]).map(t=>t.mint)))].sort(),
+  alpha:.05/(ordinal*(ordinal+1)),fixedMintSample:20,priorMints:[...priorMints].sort(),
   selectionMatchedSales:outcomes.length};
 }
 export function evaluateHistoryCohort(records,cohort,{now,coverageReady=false}={}){
  if(!cohort)return null;
+ if(cohort.version&&cohort.version!==VALIDATION_VERSION)return {status:'LEGACY_COHORT_REQUIRES_REQUALIFICATION',statisticalEdgeVerified:false,netProfitVerified:false,pValue:null};
+ const stream=typeof records==='function'?records:()=>records;
  // Never use missing block timestamps to assert a complete forward window.
  const prior=new Set(cohort.priorMints);
- for(const r of records)if(r.slot<=cohort.cutoffSlot||!Number.isSafeInteger(r.blockTime)||r.blockTime*1000<cohort.selectedAt)
+ for(const r of stream())if(r.slot<=cohort.cutoffSlot||!Number.isSafeInteger(r.blockTime)||r.blockTime*1000<cohort.selectedAt)
   for(const t of r.balance?.tokenDeltas||[])prior.add(t.mint);
- const window=records.filter(r=>r.slot>cohort.cutoffSlot&&Number.isSafeInteger(r.blockTime)&&r.blockTime*1000>=cohort.selectedAt&&r.blockTime*1000<cohort.deadlineAt);
+ function* window(){for(const r of stream())if(r.slot>cohort.cutoffSlot&&Number.isSafeInteger(r.blockTime)&&r.blockTime*1000>=cohort.selectedAt&&r.blockTime*1000<cohort.deadlineAt)yield r}
  // Reconstruct *all* transactions in the window; unclassified events must
  // still break inventory continuity. New-mint selection is applied only
  // after accounting.
- const ledger=reconstructHistory(window),first=new Map();
+ const ledger=reconstructHistory(window(),{presorted:typeof records==='function'}),first=new Map();
  for(const x of ledger.outcomes)if(!prior.has(x.mint)&&!first.has(x.mint))first.set(x.mint,x);
  const sample=[...first.values()].slice(0,cohort.fixedMintSample);
  const wins=sample.filter(x=>BigInt(x.pnlLamports)>0n).length,losses=sample.filter(x=>BigInt(x.pnlLamports)<0n).length;
