@@ -3,9 +3,12 @@ import {signTail} from './wallet-discovery.mjs';
 // Fixed chronological horizon and alpha-spending order. This controls the
 // nominal family-wise threshold only under the sign test's assumptions.
 // Address history cannot prove independence or all-wallet completeness.
-export const VALIDATION_VERSION='MI4C-HISTORY-FORWARD-2';
+export const VALIDATION_VERSION='MI4C-HISTORY-FORWARD-3';
 export function selectHistoryCohort(records,ledger,now,ordinal){
  const outcomes=ledger.outcomes;
+ // Mediated account cash flow is not entity net income. Do not promote a
+ // cohort on the basis of a ledger with unallocated third-party costs.
+ if(ledger.mediated?.candidates>0)return null;
  if(outcomes.length<30||new Set(outcomes.map(x=>x.mint)).size<10||ledger.unknownSales+ledger.unclassifiedDisposals>outcomes.length/4||ledger.partialTransactions>0)return null;
  const midpoint=Math.floor(outcomes.length/2),sum=x=>x.reduce((n,r)=>n+BigInt(r.pnlLamports),0n);
  if(sum(outcomes.slice(0,midpoint))<=0n||sum(outcomes.slice(midpoint))<=0n)return null;
@@ -29,6 +32,7 @@ export function evaluateHistoryCohort(records,cohort,{now,coverageReady=false}={
  // after accounting.
  const ledger=reconstructHistory(window(),{presorted:typeof records==='function'}),first=new Map();
  for(const x of ledger.outcomes)if(!prior.has(x.mint)&&!first.has(x.mint))first.set(x.mint,x);
+ if(ledger.mediated?.candidates>0)return {status:'MEDIATED_COST_ATTRIBUTION_UNVERIFIED',statisticalEdgeVerified:false,netProfitVerified:false,pValue:null};
  const sample=[...first.values()].slice(0,cohort.fixedMintSample);
  const wins=sample.filter(x=>BigInt(x.pnlLamports)>0n).length,losses=sample.filter(x=>BigInt(x.pnlLamports)<0n).length;
  const closed=now>=cohort.deadlineAt;
