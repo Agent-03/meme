@@ -46,7 +46,7 @@ const journal=new MarketJournal({
 const usage=new DailyUsageBudget({
  file:resolve(root,env.MI_USAGE_LEDGER||'.data/mi2/daily-usage.json'),
  dailyMb:int(env.MI_WSS_DAILY_MB_CAP,1,20000,256),
- rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000,400),
+ rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000000,400),
  tradeDailyCap:int(env.MI_WATCH_TRADE_DAILY_CAP,0,10000,120)
 });
 const tokenRegistry=new TokenIntelligence({
