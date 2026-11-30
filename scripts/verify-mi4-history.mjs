@@ -1,7 +1,13 @@
 // Reproduce DISC.3 evidence from raw exported transactions and receipt keys.
 // This is a deterministic implementation replay, not independent statistical
 // certification or proof that the upstream provider delivered all history.
-import {createReadStream,writeFileSync} from 'node:fs';
+import {DatabaseSync} from 'node:sqlite';
+import {mkdtempSync,rmSync,createReadStream,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {accountObservedTrades} from '../mi/wallet-accounting.mjs';
+import {fingerprint} from '../mi/wallet-fingerprint.mjs';
+import {researchSummary} from '../mi/wallet-discovery.mjs';
 import {createInterface} from 'node:readline';
 import {createHash} from 'node:crypto';
 import {deriveHistoryEvidence,reconstructHistory,historyFingerprint,HISTORY_VERSION} from '../mi/wallet-history-accounting.mjs';
@@ -12,6 +18,10 @@ const equal=(a,b)=>stable(a)===stable(b);
 const lines=()=>createInterface({input:createReadStream(input,{encoding:'utf8'}),crlfDelay:Infinity});
 const hash=createHash('sha256'),counts={},raw=new Map(),evidence=new Map(),signatures=new Map(),revisions=new Map(),analyses=new Map(),profiles=new Map(),research=new Map(),dirty=new Set(),wanted=new Set(),receiptKeys=new Set();
 const issues=[];let issueCount=0,manifest=null,footer=null;
+const temp=mkdtempSync(join(tmpdir(),'mi4-replay-')),db=new DatabaseSync(join(temp,'receipts.sqlite'));
+process.on('exit',()=>{try{db.close()}catch{}try{rmSync(temp,{recursive:true,force:true})}catch{}});
+db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE receipts(wallet TEXT NOT NULL,record TEXT NOT NULL); BEGIN');
+const insert=db.prepare('INSERT INTO receipts VALUES(?,?)');
 function issue(code,detail){issueCount++;if(issues.length<100)issues.push({code,detail})}
 for await(const line of lines()){
  if(!line)continue;
@@ -23,9 +33,9 @@ for await(const line of lines()){
  if(x.type!=='row'){issue('UNKNOWN_LINE',x.type);continue}
  const r=x.row;counts[x.table]=(counts[x.table]||0)+1;
  switch(x.table){
- case 'wallet_receipts':if(receiptKeys.has(r.event_key))issue('DUPLICATE_RECEIPT',r.event_key);receiptKeys.add(r.event_key);break;
+ case 'wallet_receipts':if(receiptKeys.has(r.event_key))issue('DUPLICATE_RECEIPT',r.event_key);receiptKeys.add(r.event_key);insert.run(r.wallet,JSON.stringify(r.record));break;
  case 'wallet_profiles':profiles.set(r.wallet,r.buys+r.sells);break;
- case 'wallet_research':research.set(r.wallet,{observations:r.observations,version:r.version});break;
+ case 'wallet_research':research.set(r.wallet,{observations:r.observations,version:r.version,record:r.record});break;
  case 'wallet_research_dirty':dirty.add(r.wallet);break;
  case 'wallet_history_raw':raw.set(r.signature,r);break;
  case 'wallet_history_evidence':{
@@ -38,6 +48,7 @@ for await(const line of lines()){
  case 'wallet_history_analysis':analyses.set(r.wallet,r);break;
  }
 }
+db.exec('COMMIT; CREATE INDEX receipts_wallet ON receipts(wallet)');
 const digest=hash.digest('hex');
 if(!manifest||!footer)issue('MANIFEST_OR_FOOTER_MISSING',null);
 if(footer?.sha256PreviousLines!==digest)issue('CHECKSUM_MISMATCH',null);
@@ -49,6 +60,19 @@ let currentDirty=0;
 const version=manifest?.live?.research?.version;
 for(const w of dirty){const r=research.get(w);if(version&&r?.version===version&&r.observations===profiles.get(w))currentDirty++}
 if(currentDirty)issue('CURRENT_PROFILE_STILL_DIRTY',currentDirty);
+let currentGrossProfiles=0,grossReplays=0,excludedGrossProfiles=0;
+const byWallet=db.prepare('SELECT record FROM receipts WHERE wallet=? ORDER BY rowid');
+for(const [wallet,p] of research){
+ if(p.observations!==profiles.get(wallet)||p.version!=='MI4C-DISC-3')continue;
+ currentGrossProfiles++;
+ if(p.record.status==='HISTORY_QUERY_LIMIT'){excludedGrossProfiles++;continue}
+ const rows=byWallet.all(wallet).map(x=>JSON.parse(x.record));
+ if(rows.length!==p.observations||!rows.length){issue('GROSS_PROFILE_RECEIPTS_MISMATCH',wallet);continue}
+ const accounting=accountObservedTrades(rows),behavior=fingerprint(rows,accounting),replay=researchSummary(wallet,rows,behavior,accounting);
+ // Ignore only the worker/forward checkpoint metadata; compare all actual research features.
+ const {compute,forward,maxObservedSlot,...expected}=p.record;
+ if(!equal(replay,expected))issue('GROSS_RESEARCH_REPLAY_DIFFERENCE',wallet);else grossReplays++;
+}
 const observed=new Map();
 if(wanted.size)for await(const line of lines()){
  if(!line)continue;const x=JSON.parse(line);
@@ -71,7 +95,7 @@ for(const [wallet,a] of analyses){
  const list=signatures.get(wallet)||[];
  const rows=list.map(s=>evidence.get(wallet+':'+s.signature)||{signature:s.signature,slot:s.slot,blockTime:s.block_time,status:'MISSING_TRANSACTION'});
  const ledger=reconstructHistory(rows),inclusive=reconstructHistory(rows,{includeExternalTransfers:true});
- const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions'];
+ const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions','unclassifiedDisposals','unknownOpeningBasis'];
  for(const k of fields)if(!equal(ledger[k],a.record[k]))issue('LEDGER_REPLAY_DIFFERENCE',{wallet,field:k});
  if(!equal(historyFingerprint(rows,ledger),a.record.historyFingerprint))issue('FINGERPRINT_REPLAY_DIFFERENCE',wallet);
  if(!equal(inclusive.matchedCashFlowPnlLamports,a.record.inclusiveCashFlow?.matchedCashFlowPnlLamports))issue('INCLUSIVE_REPLAY_DIFFERENCE',wallet);
@@ -79,8 +103,9 @@ for(const [wallet,a] of analyses){
 }
 const report={version:'MI4C-DISC3-REPLAY-1',exportedAt:manifest?.exportedAt??null,gitCommit:manifest?.gitCommit??null,checksum:digest,
  passed:issueCount===0,issueCount,issues,counts,profileReceipts,uniqueReceiptKeys:receiptKeys.size,currentDirty,
- historicalEvidence:{records:evidence.size,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks},
+ grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidence.size,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks},
  note:'Reproduces current stored implementation from exported inputs. Does not verify full history, native provider completeness, true net profit, statistical independence or future results.'};
+db.close();rmSync(temp,{recursive:true,force:true});
 writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
 console.log(JSON.stringify({passed:report.passed,issueCount,reproduced,unverifiable,ledgerChecks}));
 if(issueCount)process.exitCode=2;
