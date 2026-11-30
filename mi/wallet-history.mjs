@@ -28,6 +28,8 @@ export class WalletHistory{
    this.db.exec('CREATE TRIGGER IF NOT EXISTS disc3_revision_'+table+'_'+op+' AFTER '+op+' ON '+table+' BEGIN INSERT INTO wallet_history_revision VALUES(NEW.wallet,1) ON CONFLICT(wallet) DO UPDATE SET revision=revision+1; END;');
   }
   this.db.exec('INSERT OR IGNORE INTO wallet_history_revision SELECT wallet,1 FROM wallet_history_targets');
+  // Build the exact signature lookup before preparing the forced-index statement.
+  this.db.exec("CREATE INDEX IF NOT EXISTS wallet_receipts_wallet_signature ON wallet_receipts(wallet,json_extract(record,'$.signature'))");
   const q=s=>this.db.prepare(s);
   this.st={
    dirtyAnalysis:q('SELECT v.wallet,v.revision FROM wallet_history_revision v JOIN wallet_history_targets t ON t.wallet=v.wallet LEFT JOIN wallet_history_analysis a ON a.wallet=v.wallet WHERE t.enabled=1 AND (a.wallet IS NULL OR a.revision<>v.revision) ORDER BY COALESCE(a.computed_at,0),t.priority DESC,t.added LIMIT 1'),
@@ -52,7 +54,7 @@ export class WalletHistory{
    putRaw:q('INSERT OR REPLACE INTO wallet_history_raw VALUES(?,?,?,?)'),
    evidence:q('INSERT OR REPLACE INTO wallet_history_evidence VALUES(?,?,?,?,?)'),
    participants:q('SELECT wallet,slot FROM wallet_history_signatures WHERE signature=?'),
-   observed:q("SELECT record FROM wallet_receipts WHERE wallet=? AND json_extract(record,'$.signature')=? LIMIT 1001"),
+   observed:q("SELECT record FROM wallet_receipts INDEXED BY wallet_receipts_wallet_signature WHERE wallet=? AND json_extract(record,'$.signature')=? LIMIT 1001"),
    job:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) ORDER BY j.priority DESC,j.next_at,j.signature LIMIT 1"),
    finish:q('UPDATE wallet_history_jobs SET status=?,attempts=?,next_at=? WHERE signature=?'),
    targetList:q('SELECT t.*,(SELECT COUNT(*) FROM wallet_history_signatures s WHERE s.wallet=t.wallet) AS signatures,(SELECT COUNT(*) FROM wallet_history_evidence e WHERE e.wallet=t.wallet) AS evidence FROM wallet_history_targets t ORDER BY enabled DESC,priority DESC,added LIMIT 100'),
@@ -60,7 +62,7 @@ export class WalletHistory{
    totals:q('SELECT (SELECT COUNT(*) FROM wallet_history_targets WHERE enabled=1) AS tracked,(SELECT COUNT(*) FROM wallet_history_signatures) AS addressSignatures,(SELECT COUNT(*) FROM wallet_history_raw) AS rawTransactions,(SELECT COUNT(*) FROM wallet_history_evidence) AS evidenceRecords'),
    currentEvidence:q('SELECT COUNT(*) AS n FROM wallet_history_evidence WHERE version=?')
   };
-  this.counters={pages:0,signatureRows:0,transactions:0,errors:0,unavailable:0};this.lastAuto=0;
+  this.counters={pages:0,signatureRows:0,transactions:0,errors:0,unavailable:0};this.lastAuto=0;this.maintenanceTurn=0;
   // Order evidence tables also exist in offline tests; native recovery is only
   // enabled when the server supplies recoveryOptions.
   this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_order(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL,transaction_index INTEGER NOT NULL,source TEXT NOT NULL,UNIQUE(slot,transaction_index)); CREATE TABLE IF NOT EXISTS wallet_history_ranges(id INTEGER PRIMARY KEY,wallet TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,kind TEXT NOT NULL,cursor TEXT,done INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0,transactions INTEGER NOT NULL DEFAULT 0,UNIQUE(wallet,lo,hi))');
@@ -100,7 +102,7 @@ export class WalletHistory{
   const worker=new Worker(new URL('./wallet-history-worker.mjs',import.meta.url),{workerData:{file:this.workerFile}});this.analysisWorker=worker;
   worker.on('message',m=>{if(this.closed||this.analysisWorker!==worker||m.wallet!==this.analysisBusy)return;this.analysisBusy=null;
    if(m.error||!m.result){this.counters.errors++;this.analysisRetryAt=this.now()+5000;return}
-   try{this.saveAnalysis(m.result)}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
+   try{this.timed('history analysis commit',()=>this.saveAnalysis(m.result))}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
   });
   worker.on('error',()=>{this.counters.errors++});
   worker.on('exit',()=>{if(this.closed||this.analysisWorker!==worker)return;this.analysisWorker=null;this.analysisBusy=null;const timer=setTimeout(()=>this.startAnalysisWorker(),2000);timer.unref?.()});
@@ -129,8 +131,8 @@ export class WalletHistory{
  }
  seedMigrationStep(){
   if(this.closed||this.migrationSeedDone)return;
-  let cursor=this.migrationSeedCursor;
-  try{const rows=this.migrationSeedRows.all(cursor);this.atomic(()=>{for(const r of rows){this.migrationSeedAdd.run(r.wallet,r.signature,r.slot,HISTORY_VERSION,r.wallet,r.signature,r.slot,r.wallet,r.signature,HISTORY_VERSION);cursor=r.cursor}this.migrationSeedMeta.run(this.migrationSeedKey,rows.length<256?'DONE':String(cursor))});this.migrationSeedCursor=cursor;this.migrationSeedDone=rows.length<256;this.reprocessStatus=null}catch{this.counters.errors++}
+  let cursor=this.migrationSeedCursor,done=false,processed=0;const started=performance.now();
+  try{const rows=this.migrationSeedRows.all(cursor);this.atomic(()=>{for(const r of rows){this.migrationSeedAdd.run(r.wallet,r.signature,r.slot,HISTORY_VERSION,r.wallet,r.signature,r.slot,r.wallet,r.signature,HISTORY_VERSION);cursor=r.cursor;processed++;if(this.workerFile&&performance.now()-started>=15)break}done=processed===rows.length&&rows.length<256;this.migrationSeedMeta.run(this.migrationSeedKey,done?'DONE':String(cursor))});this.migrationSeedCursor=cursor;this.migrationSeedDone=done;this.reprocessStatus=null}catch{this.counters.errors++}
  }
  startReplayWorker(){
   if(this.closed||!this.workerFile)return;
@@ -139,7 +141,7 @@ export class WalletHistory{
    const batch=this.replayBusy;if(this.closed||this.replayWorker!==worker||m.id!==batch?.id)return;this.replayBusy=null;
    if(m.error||m.version!==HISTORY_VERSION||!Array.isArray(m.results)||m.results.length!==batch.tasks.length){this.replayMetrics.errors++;this.replayRetryAt=this.now()+5000;return}
    let processed=0;
-   try{this.atomic(()=>{for(const [i,result] of m.results.entries()){
+   try{this.timed('history replay commit',()=>this.atomic(()=>{for(const [i,result] of m.results.entries()){
     const task=batch.tasks[i];if(result.task?.wallet!==task.wallet||result.task?.signature!==task.signature||result.task?.slot!==task.slot)throw Error('REPLAY_TASK_MISMATCH');
     let status='UNRESOLVED_LOCAL_EVIDENCE';
     if(this.reprocessSt.current.get(task.wallet,task.signature,HISTORY_VERSION))status='ALREADY_CURRENT';
@@ -147,7 +149,7 @@ export class WalletHistory{
      const e=result.evidence;if(e){if(e.wallet!==task.wallet||e.signature!==task.signature||e.slot!==task.slot||e.version!==HISTORY_VERSION)throw Error('REPLAY_EVIDENCE_MISMATCH');this.st.evidence.run(task.wallet,task.signature,task.slot,HISTORY_VERSION,JSON.stringify(e));status='REPROCESSED'}
     }
     this.reprocessSt.finish.run(status,task.wallet,task.signature,HISTORY_VERSION);processed++;
-   }});this.replayMetrics.batches++;this.replayMetrics.records+=processed;this.replayMetrics.lastBatchMs=this.now()-batch.started;this.reprocessStatus=null}catch{this.replayMetrics.errors++;this.replayRetryAt=this.now()+5000}
+   }}));this.replayMetrics.batches++;this.replayMetrics.records+=processed;this.replayMetrics.lastBatchMs=this.now()-batch.started;this.reprocessStatus=null}catch{this.replayMetrics.errors++;this.replayRetryAt=this.now()+5000}
   });
   worker.on('error',()=>{this.replayMetrics.errors++});
   worker.on('exit',()=>{if(this.closed||this.replayWorker!==worker)return;this.replayWorker=null;this.replayBusy=null;const timer=setTimeout(()=>this.startReplayWorker(),2000);timer.unref?.()});
@@ -171,11 +173,17 @@ export class WalletHistory{
   }});if(processed)this.reprocessStatus=null;return processed}catch{this.counters.errors++;return 0}
  }
  reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return {...this.reprocessStatus,mode:this.workerFile?'READ_ONLY_WORKER':'SYNCHRONOUS_TEST_MODE',workerActive:!!this.replayBusy,seedingComplete:this.migrationSeedDone,seedCursor:this.migrationSeedCursor,...this.replayMetrics}}
+ timed(label,fn){return this.performanceTimer?this.performanceTimer(label,fn):fn()}
  auto(){
-  this.fastRecovery?.repairJobs();
-  this.seedMigrationStep();
-  this.reprocessLocal();
-  this.analyze();
+  if(this.closed)return;
+  if(this.workerFile){const now=this.now();if(this.lastMaintenanceAt!==undefined&&now-this.lastMaintenanceAt<500)return;this.lastMaintenanceAt=now;
+   // Alternate repair and migration when both need work; never stack two long scans in a tick.
+   const repair=this.fastRecovery&&!this.fastRecovery.repairDone,seed=!this.migrationSeedDone;
+   if(repair&&(!seed||!(this.maintenanceTurn++%2)))this.timed('history job repair',()=>this.fastRecovery.repairJobs());
+   else if(seed)this.timed('history migration seed',()=>this.seedMigrationStep());
+  }else{this.fastRecovery?.repairJobs();this.seedMigrationStep()}
+  this.timed('history replay dispatch',()=>this.reprocessLocal());
+  this.timed('history analysis dispatch',()=>this.analyze());
   if(this.closed||this.now()-this.lastAuto<10000)return;
   this.lastAuto=this.now();
   try{
