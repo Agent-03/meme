@@ -29,18 +29,30 @@ export class ResearchWorkers{
   if(this.closed)return;
   const w=new Worker(new URL('./wallet-research-worker.mjs',import.meta.url),{workerData:{file:this.file}});
   const slot={w,task:null,started:0};this.slots[i]=slot;
-  w.on('message',m=>{if(this.closed||this.slots[i]!==slot||m.id!==slot.task?.id)return;
-   const task=slot.task;slot.task=null;
+  w.on('message',m=>{if(this.closed||this.slots[i]!==slot||m.id!==slot.task?.id||slot.publishing)return;
+   slot.publishing=true;void this.publish(slot,i,m).catch(()=>{this.metrics.errors++;for(const wallet of slot.task?.wallets||[]){this.inflight.delete(wallet);this.retry.set(wallet,this.now()+5000)}}).finally(()=>{slot.publishing=false;slot.task=null});
+  });
+  w.on('error',()=>{this.metrics.errors++});
+  w.on('exit',()=>{if(this.closed||this.slots[i]!==slot)return;
+   for(const wallet of slot.task?.wallets||[])this.inflight.delete(wallet);
+   this.slots[i]=null;this.metrics.restarts++;const timer=setTimeout(()=>this.spawn(i),2000);timer.unref?.();
+  });
+ }
+ timed(label,fn){return this.performanceTimer?this.performanceTimer(label,fn):fn()}
+ async publish(slot,i,m){
+   const task=slot.task;if(!task)return;
    if(task.type==='cluster'){
-    if(m.cluster){this.cluster=m.cluster;this.clusterAt=this.now();try{this.saveCluster.run(this.clusterAt,JSON.stringify(m.cluster))}catch{this.metrics.errors++}}else this.metrics.errors++;
+    if(m.cluster){this.cluster=m.cluster;this.clusterAt=this.now();try{this.timed('research cluster commit',()=>this.saveCluster.run(this.clusterAt,JSON.stringify(m.cluster)))}catch{this.metrics.errors++}}else this.metrics.errors++;
     return;
    }
    this.metrics.lastBatchMs=this.now()-slot.started;this.metrics.batches++;
-   const completed=new Set();
+   const completed=new Set();let sliceStart=performance.now();
    for(const x of m.results||[]){
+    if(performance.now()-sliceStart>=15){await new Promise(resolve=>setImmediate(resolve));sliceStart=performance.now()}
+    if(this.closed||this.slots[i]!==slot)return;
     completed.add(x.wallet);
     if(x.error||!x.result){this.metrics.errors++;this.retry.set(x.wallet,this.now()+5000);continue}
-    try{
+    try{this.timed('research profile commit',()=>{
      const current=this.profile.get(x.wallet)?.n;
      if(current<x.result.observations||current===undefined)throw Error('RECEIPT_COUNT_REGRESSION');
      const isCurrent=current===x.result.observations;
@@ -51,28 +63,22 @@ export class ResearchWorkers{
       if(isCurrent)this.remove.run(x.wallet);
       this.db.exec('COMMIT');
      }catch(e){this.db.exec('ROLLBACK');throw e}
-     if(!isCurrent){this.metrics.stale++;this.metrics.hotSnapshots++;this.retry.set(x.wallet,this.now()+250);continue}
+     if(!isCurrent){this.metrics.stale++;this.metrics.hotSnapshots++;this.retry.set(x.wallet,this.now()+250);return}
      this.metrics.completed++;
      this.metrics.incrementalReads+=Number(!!x.result.compute?.incrementalRead);this.metrics.receiptsRead+=x.result.compute?.receiptsRead||0;
      this.retry.delete(x.wallet);
-    }catch{this.metrics.errors++;this.retry.set(x.wallet,this.now()+5000)}
+    })}catch{this.metrics.errors++;this.retry.set(x.wallet,this.now()+5000)}
    }
    for(const wallet of task.wallets){this.inflight.delete(wallet);if(!completed.has(wallet)){this.metrics.errors++;this.retry.set(wallet,this.now()+5000)}}
-  });
-  w.on('error',()=>{this.metrics.errors++});
-  w.on('exit',()=>{if(this.closed||this.slots[i]!==slot)return;
-   for(const wallet of slot.task?.wallets||[])this.inflight.delete(wallet);
-   this.slots[i]=null;this.metrics.restarts++;const timer=setTimeout(()=>this.spawn(i),2000);timer.unref?.();
-  });
  }
  seedStep(){
   if(this.seedDone||this.closed)return;
-  let cursor=this.seedCursor,opened=false;
-  try{const rows=this.seedRead.all(this.seedCursor);this.db.exec('BEGIN IMMEDIATE');opened=true;for(const row of rows){if(this.seedCheck.get(row.wallet,this.version))this.seedRemove.run(row.wallet);else this.seedAdd.run(row.wallet,row.first_seen);cursor=row.cursor}const done=rows.length<256;this.seedMeta.run(this.seedKey,done?'DONE':String(cursor));this.db.exec('COMMIT');this.seedCursor=cursor;this.seedDone=done}catch{if(opened)try{this.db.exec('ROLLBACK')}catch{}this.metrics.errors++}
+  let cursor=this.seedCursor,opened=false,processed=0;const started=performance.now();
+  try{const rows=this.seedRead.all(this.seedCursor);this.db.exec('BEGIN IMMEDIATE');opened=true;for(const row of rows){if(this.seedCheck.get(row.wallet,this.version))this.seedRemove.run(row.wallet);else this.seedAdd.run(row.wallet,row.first_seen);cursor=row.cursor;processed++;if(performance.now()-started>=15)break}const done=processed===rows.length&&rows.length<256;this.seedMeta.run(this.seedKey,done?'DONE':String(cursor));this.db.exec('COMMIT');this.seedCursor=cursor;this.seedDone=done}catch{if(opened)try{this.db.exec('ROLLBACK')}catch{}this.metrics.errors++}
  }
  tick(){
   if(this.closed)return;
-  this.seedStep();
+  this.timed('research startup seed',()=>this.seedStep());
   const now=this.now();
   for(const [k,v] of this.retry)if(v<=now)this.retry.delete(k);
   const free=this.slots.filter(s=>s&&!s.task);
@@ -81,10 +87,10 @@ export class ResearchWorkers{
    const slot=free.pop();this.nextCluster=now+30000;this.dispatch(slot,{type:'cluster',version:this.version});
   }
   if(!free.length)return;
-  const old=this.pending.all(),recent=this.recent.all();const ordered=[];for(let i=0;i<Math.max(old.length,recent.length);i++){if(old[i])ordered.push(old[i].wallet);if(recent[i])ordered.push(recent[i].wallet)}
+  const old=this.timed('research pending selection',()=>this.pending.all()),recent=this.timed('research recent selection',()=>this.recent.all());const ordered=[];for(let i=0;i<Math.max(old.length,recent.length);i++){if(old[i])ordered.push(old[i].wallet);if(recent[i])ordered.push(recent[i].wallet)}
   const candidates=[...new Set(ordered)].filter(w=>!this.inflight.has(w)&&!this.retry.has(w));
   for(const slot of free){
-   const wallets=candidates.splice(0,slot===free[0]&&candidates.length>0&&this.profile.get(candidates[0])?.n>=1000?1:32);if(!wallets.length)break;
+   const wallets=candidates.splice(0,slot===free[0]&&candidates.length>0&&this.profile.get(candidates[0])?.n>=1000?1:8);if(!wallets.length)break;
    for(const w of wallets)this.inflight.add(w);
    this.dispatch(slot,{type:'analyze',wallets});
   }
