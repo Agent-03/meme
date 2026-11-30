@@ -1,7 +1,7 @@
 import {accountObservedTrades} from './wallet-accounting.mjs';
 import {fingerprint} from './wallet-fingerprint.mjs';
 import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
-import {reconcileTransaction,compareObservedFlows} from './wallet-reconcile.mjs';
+import {reconcileTransaction,compareObservedFlows,RECON_VERSION} from './wallet-reconcile.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 const VERSION='MI4C-DISC-2',MAX=50000;
@@ -61,8 +61,11 @@ export class WalletResearch{
   if(this.closed)return;
   try{
    const known=this.st.getRecon.get(r.signature,r.wallet);
-   if(known){const record=JSON.parse(known.record);const rows=this.st.receipts.all(r.signature).map(x=>JSON.parse(x.record)).filter(x=>x.wallet===r.wallet&&x.slot===record.slot);
-    record.observedFlowComparison=compareObservedFlows(record,rows);this.st.saveRecon.run(r.signature,r.wallet,JSON.stringify(record),this.now());return}
+   if(known){const record=JSON.parse(known.record);if(record.version===RECON_VERSION&&record.slot===r.slot){
+    const all=this.st.receipts.all(r.signature).map(x=>JSON.parse(x.record));
+    const rows=all.filter(x=>x.wallet===r.wallet&&x.slot===record.slot);
+    record.observedFlowComparison=compareObservedFlows(record,rows,{receiptLimitExceeded:all.length>1000});this.st.saveRecon.run(r.signature,r.wallet,JSON.stringify(record),this.now());return
+   }}
    const priority=this.st.watched.get(r.wallet)?3:r.side==='buy'&&r.grossUsd>=1000?2:0;
    if(priority){
     this.enqueue(r.signature,r.slot,priority);
@@ -109,7 +112,8 @@ export class WalletResearch{
   if(!key(wallet)||!sig(signature))return null;
   const row=this.st.receipts.all(signature).map(x=>JSON.parse(x.record)).find(x=>x.wallet===wallet);
   if(!row)return null;
-  if(this.st.reconExists.get(signature,wallet))return {wallet,signature,queued:false,alreadyReconciled:true};
+  const existing=this.st.getRecon.get(signature,wallet);
+  if(existing){const r=JSON.parse(existing.record);if(r.version===RECON_VERSION&&!r.tokenEvidencePartial&&!r.observedFlowComparison?.receiptLimitExceeded&&r.walletNativeLamportDelta!==null)return {wallet,signature,queued:false,alreadyReconciled:true}}
   this.enqueue(signature,row.slot,4);
   // Explicit retry on a previously unavailable transaction.
   this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status IN ('UNAVAILABLE','PARTIAL','CONFIRMED')").run(this.now(),signature);
@@ -121,14 +125,15 @@ export class WalletResearch{
    const rows=this.st.receipts.all(ctx.signature).map(x=>JSON.parse(x.record));
    if(!rows.length)return false;
    const wallets=new Set(rows.filter(x=>x.slot===ctx.slot).map(x=>x.wallet));
-   let accepted=0;
+   let accepted=0,partialEvidence=0;
    for(const wallet of wallets){
     const r=reconcileTransaction(tx,{...ctx,wallet});if(!r)continue;
-    r.observedFlowComparison=compareObservedFlows(r,rows.filter(x=>x.wallet===wallet&&x.slot===ctx.slot));
+    r.observedFlowComparison=compareObservedFlows(r,rows.filter(x=>x.wallet===wallet&&x.slot===ctx.slot),{receiptLimitExceeded:rows.length>1000});
+    if(r.tokenEvidencePartial||r.walletNativeLamportDelta===null||r.observedFlowComparison.issues.length)partialEvidence++;
     this.st.saveRecon.run(ctx.signature,wallet,JSON.stringify(r),this.now());accepted++;
    }
    if(accepted){
-    const complete=accepted===wallets.size&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
+    const complete=accepted===wallets.size&&partialEvidence===0&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
     if(complete)this.st.finish.run('CONFIRMED',0,this.now(),ctx.signature);
     else this.st.finish.run('PARTIAL',0,this.now(),ctx.signature);
     this.counters.reconciled+=accepted;return true;
@@ -155,7 +160,7 @@ export class WalletResearch{
  }
  reconciliation(wallet){
   if(!key(wallet))return null;
-  return {wallet,coverageComplete:false,tradeSpendVerified:false,records:this.st.recon.all(wallet).map(x=>JSON.parse(x.record))};
+  return {wallet,coverageComplete:false,tradeSpendVerified:false,records:this.st.recon.all(wallet).map(x=>{const r=JSON.parse(x.record);if(r.version!==RECON_VERSION){r.observedFlowComparison=null;r.legacyEvidence=true;r.note+=' Older comparison version; request transaction verification again.'}return r})};
  }
  snapshot(){
   const read=s=>s.all().map(x=>JSON.parse(x.record));
