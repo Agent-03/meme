@@ -230,6 +230,12 @@ const server=createServer(async(req,res)=>{
    const profile=walletStore.profile(wallet,{marks:native.walletMarks()});
    return json(res,profile?200:404,profile||{error:'WALLET_NOT_OBSERVED'});
   }
+  if(u.pathname==='/api/mi/wallet-similar'){
+   const address=u.searchParams.get('address')||'';
+   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address))return json(res,400,{error:'INVALID_WALLET'});
+   const result=walletStore.similar(address);
+   return json(res,result?200:404,result||{error:'WALLET_NOT_OBSERVED'});
+  }
   if(u.pathname==='/api/mi/wallet-participants'){
    const result=walletStore.tokenParticipants(u.searchParams.get('mint')||'',int(u.searchParams.get('limit')??NaN,1,100,50));
    return json(res,result?200:400,result||{error:'INVALID_MINT'});
@@ -270,7 +276,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.4A-C native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.4C-FP native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
