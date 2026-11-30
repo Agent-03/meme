@@ -17,7 +17,7 @@ export function accountObservedTrades(rows,{marks={}}={}){
  }
  let matchedSells=0,unmatchedSells=0,unpricedMatches=0,ambiguousGroups=0,wins=0,losses=0,flat=0;
  let cost=zero,proceeds=zero,positive=zero,negative=zero,openMark=zero,openCost=zero,markedGroups=0;
- const positions=[],matchedHoldingSeconds=[];
+ const positions=[],matchedHoldingSeconds=[],matchedOutcomes=[];
  let invalidHoldingTimes=0;
  for(const trades of groups.values()){
   trades.sort((a,b)=>a.slot-b.slot||a.chainAt-b.chainAt||a.receivedAt-b.receivedAt||a.eventKey.localeCompare(b.eventKey));
@@ -48,7 +48,7 @@ export function accountObservedTrades(rows,{marks={}}={}){
    matchedRaw+=qty;matchedSells++;
    if(validTime)matchedHoldingSeconds.push(Number(weightedMs/qty)/1000);else invalidHoldingTimes++;
    if(!known||usd===null){unpricedMatches++;continue}
-   const pnl=usd-basis;cost+=basis;proceeds+=usd;groupCost+=basis;groupProceeds+=usd;groupMatches++;
+   const pnl=usd-basis;matchedOutcomes.push({mint:r.mint,slot:r.slot,eventKey:r.eventKey,pnlUsd:dollar(pnl)});cost+=basis;proceeds+=usd;groupCost+=basis;groupProceeds+=usd;groupMatches++;
    if(pnl>zero){wins++;positive+=pnl}else if(pnl<zero){losses++;negative-=pnl}else flat++;
   }
   const remaining=lots.slice(head);
@@ -71,7 +71,7 @@ export function accountObservedTrades(rows,{marks={}}={}){
  return {coverageComplete:false,netProfitVerified:false,inventoryVerified:false,classification,
   activity:{...activity,grossUsd:activity.priced?activity.grossUsd:null,distinctMints:activity.distinctMints.size},
   matchedSells,unmatchedSells,unpricedMatches,ambiguousGroups,pricedMatchedSells:samples,
-  matchedHoldingSeconds,invalidHoldingTimes,
+  matchedHoldingSeconds,matchedOutcomes,invalidHoldingTimes,
   wins,losses,flat,observedWinRate:ratio(BigInt(wins),BigInt(samples)),
   observedGrossProfitFactor:ratio(positive,negative),profitFactorStatus:negative>zero?'CALCULATED':positive>zero?'NO_OBSERVED_LOSSES':'INSUFFICIENT_SAMPLE',observedGrossReturn:ratio(proceeds-cost,cost),
   observedMatchedCostUsd:samples?dollar(cost):null,observedMatchedProceedsUsd:samples?dollar(proceeds):null,
