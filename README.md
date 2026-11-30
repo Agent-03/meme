@@ -61,3 +61,7 @@ Detailed native and wallet evidence specifications are in MI3-NATIVE-INTELLIGENC
 ## Development direction
 
 First validate performance and evidence integrity, deploy to AWS, and establish continuous collection. Strategy discovery and execution are not part of the active implementation. No prior strategy thresholds or paper account settings are carried forward. Older releases remain recoverable through Git history; the cleanup does not delete local data.
+
+## Rust migration (development branch)
+
+See [RUST.0 preservation and benchmark procedure](migration/RUST0.md). The Node collector remains the active runtime. No production database migration is performed in RUST.0.

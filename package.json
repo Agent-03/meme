@@ -29,6 +29,10 @@
     "mi:perf:index": "node scripts/mi-perf-index.mjs",
     "mi:perf:stress": "node scripts/benchmark-mi-perf.mjs",
     "mi:replay:test": "node --test test/mi-disc4r1.test.mjs",
-    "mi:replay:audit": "node scripts/audit-mi-local-replay.mjs"
+    "mi:replay:audit": "node scripts/audit-mi-local-replay.mjs",
+    "rust0:backup": "node scripts/rust0-preservation.mjs backup",
+    "rust0:verify": "node scripts/rust0-preservation.mjs verify",
+    "rust0:baseline": "node scripts/rust0-baseline.mjs",
+    "rust0:test": "node --test test/rust0-preservation.test.mjs"
   }
 }

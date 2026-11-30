@@ -1,0 +1,141 @@
+{
+  "schema": "RUST0-API-INVENTORY-1",
+  "referenceCommit": "d10bc3c20aa4af17ebf61fd207c6bcc284d69dd0",
+  "bind": "127.0.0.1",
+  "defaultPort": 8788,
+  "static": {
+    "/": "token-index.html",
+    "/app.js": "token-app.js",
+    "/style.css": "token-style.css",
+    "/wallets": "wallet-index.html",
+    "/wallets.js": "wallet-app.js",
+    "/wallets.css": "wallet-style.css"
+  },
+  "get": [
+    {
+      "path": "/api/mi/performance",
+      "query": []
+    },
+    {
+      "path": "/api/mi/status",
+      "query": []
+    },
+    {
+      "path": "/api/mi/live",
+      "query": []
+    },
+    {
+      "path": "/api/mi/tokens",
+      "query": [
+        "q",
+        "active",
+        "sort",
+        "limit"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-research",
+      "query": []
+    },
+    {
+      "path": "/api/mi/wallet-history",
+      "query": [
+        "address"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-reconciliation",
+      "query": [
+        "address"
+      ]
+    },
+    {
+      "path": "/api/mi/wallets",
+      "query": [
+        "sort",
+        "limit",
+        "offset"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet",
+      "query": [
+        "address"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-similar",
+      "query": [
+        "address"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-participants",
+      "query": [
+        "mint",
+        "limit"
+      ]
+    },
+    {
+      "path": "/api/mi/health",
+      "query": []
+    },
+    {
+      "path": "/api/mi/archives",
+      "query": []
+    },
+    {
+      "path": "/api/mi/export",
+      "query": [
+        "day"
+      ]
+    }
+  ],
+  "post": [
+    {
+      "path": "/api/mi/watch",
+      "body": [
+        "mint",
+        "watching"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-watch",
+      "body": [
+        "wallet",
+        "watching"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-reconcile",
+      "body": [
+        "wallet",
+        "signature"
+      ]
+    },
+    {
+      "path": "/api/mi/wallet-history-track",
+      "body": [
+        "wallet",
+        "enabled"
+      ]
+    }
+  ],
+  "sse": {
+    "path": "/api/mi/live",
+    "intervalMs": 100,
+    "heartbeatMs": 15000,
+    "changedSnapshotsOnly": true,
+    "clientLimit": 8
+  },
+  "invariants": [
+    "No trading endpoints",
+    "Local preference/research POST only",
+    "JSON body limit 1024 bytes",
+    "Reject foreign browser Origin on POST",
+    "No full-grid replacement",
+    "Unknown values remain unknown",
+    "Historical evidence is not verified net profit"
+  ],
+  "note": "Endpoint inventory, not a complete response schema. Preserve exact response shapes, status/error semantics and temporal behavior with golden contract tests in RUST.11."
+}

@@ -1,0 +1,418 @@
+{
+  "schema": "RUST0-REFERENCE-SOURCE-1",
+  "commit": "d10bc3c20aa4af17ebf61fd207c6bcc284d69dd0",
+  "tree": "c40ee14979ec4a2067bf4ca376c3dd633e8d1373",
+  "files": [
+    {
+      "path": ".env.example",
+      "blob": "8998013129ce3491fa61ff385b044fa3ea57f72d",
+      "bytes": 2095
+    },
+    {
+      "path": ".env.helius.example",
+      "blob": "8998013129ce3491fa61ff385b044fa3ea57f72d",
+      "bytes": 2095
+    },
+    {
+      "path": ".github/workflows/test.yml",
+      "blob": "99d3de3bae570b74abeb7712c90da4b7fe58f616",
+      "bytes": 749
+    },
+    {
+      "path": ".gitignore",
+      "blob": "6e11276fe026e6595285b5c4e9a011dff2d09eb4",
+      "bytes": 56
+    },
+    {
+      "path": "DISC4R1-LOCAL-REPLAY.md",
+      "blob": "f716e1cb9c0a87695df4c74dcc6957a59ea65306",
+      "bytes": 2513
+    },
+    {
+      "path": "MI3-NATIVE-INTELLIGENCE.md",
+      "blob": "76bf52e91dab62057a7461265d3f9583adbeb176",
+      "bytes": 7037
+    },
+    {
+      "path": "MI4-WALLET-INTELLIGENCE.md",
+      "blob": "bd505ee6c6ff50fe30a8c13da7314b5ba97f2dc0",
+      "bytes": 31656
+    },
+    {
+      "path": "README.md",
+      "blob": "9b09973e91194fdb425483839badaf5fd3bca615",
+      "bytes": 3178
+    },
+    {
+      "path": "mi/daily-budget.mjs",
+      "blob": "28154f531507763e70c43faed98f936c8bc16583",
+      "bytes": 3572
+    },
+    {
+      "path": "mi/helius-collector.mjs",
+      "blob": "516877cf49c7ec5925fb0489015c544e891235f3",
+      "bytes": 38657
+    },
+    {
+      "path": "mi/journal-archive.mjs",
+      "blob": "58aa8c3c55081de21f6f4a5120011612f5abbc80",
+      "bytes": 2181
+    },
+    {
+      "path": "mi/journal.mjs",
+      "blob": "d5fc6e387ebc940b864743de2d3ed194ca3d4e03",
+      "bytes": 3649
+    },
+    {
+      "path": "mi/launch-feed.mjs",
+      "blob": "e9957e2143f140406beae41061b4067379ec57fb",
+      "bytes": 11364
+    },
+    {
+      "path": "mi/native-decoder.mjs",
+      "blob": "91a40ec2b55e221c7fe13aa18280a8ad824f4901",
+      "bytes": 6618
+    },
+    {
+      "path": "mi/native-identity.mjs",
+      "blob": "3470d049590732539015d3082db1d743761b1311",
+      "bytes": 8947
+    },
+    {
+      "path": "mi/native-market.mjs",
+      "blob": "52db9806a8c95f4d69b9870d16593e25ad3dd54a",
+      "bytes": 25237
+    },
+    {
+      "path": "mi/native-oracle.mjs",
+      "blob": "7e807d84f6a426e6e6f420c62c94ff92db6cd59a",
+      "bytes": 3096
+    },
+    {
+      "path": "mi/native-schema.mjs",
+      "blob": "4723dff17679016a6ffb5bf7cded9e56a2aabcb8",
+      "bytes": 34455
+    },
+    {
+      "path": "mi/native-store.mjs",
+      "blob": "fbc8819a6351caa1486a093452da4fdc59035e0a",
+      "bytes": 6939
+    },
+    {
+      "path": "mi/runtime-performance.mjs",
+      "blob": "58e05bd15de43511c38956027cce92826bb7090f",
+      "bytes": 4502
+    },
+    {
+      "path": "mi/server.mjs",
+      "blob": "5ef7ce43a519b92e3339b836c261a1851d282616",
+      "bytes": 21485
+    },
+    {
+      "path": "mi/token-intelligence.mjs",
+      "blob": "4dbc2690ae4646a7419f2a18e8da55f9fe64eceb",
+      "bytes": 37148
+    },
+    {
+      "path": "mi/wallet-accounting.mjs",
+      "blob": "9b23d94ef35be0a3b57251e2b24905d92ba00e59",
+      "bytes": 5905
+    },
+    {
+      "path": "mi/wallet-discovery.mjs",
+      "blob": "dc097d741599626a7981c4fac93e5b4115972fc0",
+      "bytes": 4437
+    },
+    {
+      "path": "mi/wallet-fingerprint.mjs",
+      "blob": "6c793c16e003403371b74d9cfa95b6222d6b3bd3",
+      "bytes": 10470
+    },
+    {
+      "path": "mi/wallet-forward-evidence.mjs",
+      "blob": "cd347eef9911937f6240a9cffa82192f71f83faa",
+      "bytes": 1831
+    },
+    {
+      "path": "mi/wallet-history-accounting.mjs",
+      "blob": "e9c8082db132295634b55447aea78872a3ed502a",
+      "bytes": 20238
+    },
+    {
+      "path": "mi/wallet-history-analysis.mjs",
+      "blob": "e70f6d804e8467dfd3e610530d4765ac2f58e25d",
+      "bytes": 4470
+    },
+    {
+      "path": "mi/wallet-history-local-replay.mjs",
+      "blob": "86e292574312d0e8fec87201e53b0d42e9caac3f",
+      "bytes": 1764
+    },
+    {
+      "path": "mi/wallet-history-mediated.mjs",
+      "blob": "5eda459ae824a37c37514d35635d2dcfe06014ac",
+      "bytes": 7784
+    },
+    {
+      "path": "mi/wallet-history-owned-recovery.mjs",
+      "blob": "5a5ad1fd056a090bf8278e5bdf7e8d76d92bbe17",
+      "bytes": 9912
+    },
+    {
+      "path": "mi/wallet-history-recovery.mjs",
+      "blob": "d4f285e342f21af1d3958e7f8ff782636c5abf25",
+      "bytes": 35199
+    },
+    {
+      "path": "mi/wallet-history-reprocess-worker.mjs",
+      "blob": "2088fa309f1aa38cfd0b12e1ee669a640f8332db",
+      "bytes": 1143
+    },
+    {
+      "path": "mi/wallet-history-scheduler-queries.mjs",
+      "blob": "a15107f7ba800e5ee13801eee987483fd27b01c6",
+      "bytes": 1784
+    },
+    {
+      "path": "mi/wallet-history-scheduler-worker.mjs",
+      "blob": "8f96349c1c83db19298f8ac421307597e018b842",
+      "bytes": 857
+    },
+    {
+      "path": "mi/wallet-history-scheduler.mjs",
+      "blob": "a481fde8eca78a44e1fd1a1f30909314449eb28b",
+      "bytes": 2035
+    },
+    {
+      "path": "mi/wallet-history-validation.mjs",
+      "blob": "d62e8e0c35c8bded68f66ab1c6987147f1d5c962",
+      "bytes": 3909
+    },
+    {
+      "path": "mi/wallet-history-worker.mjs",
+      "blob": "d7be48181663da07a033435de7d778c7dd46dcb7",
+      "bytes": 485
+    },
+    {
+      "path": "mi/wallet-history.mjs",
+      "blob": "6e6666826a8c2cac7f65f0338e1cbb2815fba6d0",
+      "bytes": 34880
+    },
+    {
+      "path": "mi/wallet-reconcile.mjs",
+      "blob": "4f748c718d7566159885a82e245e99d5d4a7c74c",
+      "bytes": 6245
+    },
+    {
+      "path": "mi/wallet-research-worker.mjs",
+      "blob": "cfc6be0387cc69e0c7505afb6588dabff9b6891f",
+      "bytes": 5643
+    },
+    {
+      "path": "mi/wallet-research-workers.mjs",
+      "blob": "0ad7c7c1eadee335f281b9b4550933f7edff6fb5",
+      "bytes": 8380
+    },
+    {
+      "path": "mi/wallet-research.mjs",
+      "blob": "899d176fe28e6005c1404b319a6c60fd776ed59c",
+      "bytes": 18026
+    },
+    {
+      "path": "mi/wallet-store.mjs",
+      "blob": "a964a5ed9be2f35ccfa5ceeb5060c08f6cf5c6cb",
+      "bytes": 9916
+    },
+    {
+      "path": "mi/web/app.js",
+      "blob": "25d1aecb0e8012b7084b760d3050eba272d60153",
+      "bytes": 8408
+    },
+    {
+      "path": "mi/web/index.html",
+      "blob": "e70c077416da4aeadb0958f1f4f6652a23c35cd1",
+      "bytes": 7279
+    },
+    {
+      "path": "mi/web/style.css",
+      "blob": "eb2da22d695fe7e3b04822580f65b1d56f972af3",
+      "bytes": 10925
+    },
+    {
+      "path": "mi/web/token-app.js",
+      "blob": "99de1717c1a36884959c900b187380cd3f020b00",
+      "bytes": 12949
+    },
+    {
+      "path": "mi/web/token-index.html",
+      "blob": "679fb7c66af870cf88112536cadb537764f1cfa7",
+      "bytes": 3050
+    },
+    {
+      "path": "mi/web/token-style.css",
+      "blob": "7c45e677b0e98d813426cae2059f798d03793f1e",
+      "bytes": 12425
+    },
+    {
+      "path": "mi/web/wallet-app.js",
+      "blob": "aaf4d3c110d21b00c3be17283241e696d943db08",
+      "bytes": 23736
+    },
+    {
+      "path": "mi/web/wallet-index.html",
+      "blob": "9c69e37d0dbaacf28a16159d014cde12d0c8644f",
+      "bytes": 5167
+    },
+    {
+      "path": "mi/web/wallet-style.css",
+      "blob": "8468e0ed8fdcb81838caa7c5d3087a9dd3acfe09",
+      "bytes": 4480
+    },
+    {
+      "path": "package.json",
+      "blob": "a8532ae335db49389bebe3559e42214ddce169eb",
+      "bytes": 2352
+    },
+    {
+      "path": "scripts/archive-mi-journal.mjs",
+      "blob": "f173c1bff5cdee69b844c0e78d80f63b33de4283",
+      "bytes": 668
+    },
+    {
+      "path": "scripts/audit-mi-local-replay.mjs",
+      "blob": "0980e3105c048a3630c3ce56f5ea3324d2dec807",
+      "bytes": 3495
+    },
+    {
+      "path": "scripts/benchmark-mi-perf.mjs",
+      "blob": "fef9b2ac1b140d597555de7de52bea229a8f342e",
+      "bytes": 4271
+    },
+    {
+      "path": "scripts/benchmark-mi3r8.mjs",
+      "blob": "f86b201fe739fe7ec454a0ea39be0ad22d1dbb54",
+      "bytes": 3535
+    },
+    {
+      "path": "scripts/export-mi-audit.ps1",
+      "blob": "ffa10f0c6cf3542dc6f4164da9975f349634c941",
+      "bytes": 5744
+    },
+    {
+      "path": "scripts/export-mi4-wallet.mjs",
+      "blob": "037e57cbdc47eb5327c27859b7bae4b80384a775",
+      "bytes": 5719
+    },
+    {
+      "path": "scripts/export-mi4-wallet.ps1",
+      "blob": "44ac378924ac69a0eaba492e4c706c0b8cc2529a",
+      "bytes": 2297
+    },
+    {
+      "path": "scripts/mi-perf-index.mjs",
+      "blob": "69f7bb863441b50bec5e2e14370c39e0569234f4",
+      "bytes": 1662
+    },
+    {
+      "path": "scripts/replay-mi3r.mjs",
+      "blob": "3f79188df5635d0efc1349ab79de8cb36f439e4a",
+      "bytes": 1849
+    },
+    {
+      "path": "scripts/verify-mi4-history.mjs",
+      "blob": "af05c152f8dbbcacee0aa6163a3ef7cc60957d93",
+      "bytes": 18834
+    },
+    {
+      "path": "test/mi-audit-export.test.mjs",
+      "blob": "5dabf9e3244666f1c3cd871babcf73654dd612cb",
+      "bytes": 2126
+    },
+    {
+      "path": "test/mi-cleanup.test.mjs",
+      "blob": "0da3c47b6723bc572cb8190e5c06b7c230c178e2",
+      "bytes": 1213
+    },
+    {
+      "path": "test/mi-collector.test.mjs",
+      "blob": "0ac3e189a0d5d278ec0287bb4ab730b309335d33",
+      "bytes": 9494
+    },
+    {
+      "path": "test/mi-disc4r1.test.mjs",
+      "blob": "329d7d53cff2663861a912d5bd5d4220d5522d72",
+      "bytes": 5676
+    },
+    {
+      "path": "test/mi-export-windows.integration.test.mjs",
+      "blob": "888b4c233f21c6bb5ef7ec7d436f39f1479d6244",
+      "bytes": 2736
+    },
+    {
+      "path": "test/mi-runtime-perf.test.mjs",
+      "blob": "d90354127bb18be6107520d6988b9abbd941c803",
+      "bytes": 8899
+    },
+    {
+      "path": "test/mi-server.integration.test.mjs",
+      "blob": "fab70c8607ac28953177380f8feb43fe415940fa",
+      "bytes": 7219
+    },
+    {
+      "path": "test/mi-token-intelligence.test.mjs",
+      "blob": "331542d62ace3826d397ee1dcbfd57f5c3eb4cd9",
+      "bytes": 7598
+    },
+    {
+      "path": "test/mi2b-launch-watch.test.mjs",
+      "blob": "651e66bf17ba3844bf5991f91c5cc7819f8233a4",
+      "bytes": 16535
+    },
+    {
+      "path": "test/mi2b-ui-static.test.mjs",
+      "blob": "2f0f024984c9dcbc089442f977e0aeb6afcc2d67",
+      "bytes": 4266
+    },
+    {
+      "path": "test/mi3-native.test.mjs",
+      "blob": "9a4f0508173d735d463ad006af4f238ead93a0f9",
+      "bytes": 12198
+    },
+    {
+      "path": "test/mi3r-repair.test.mjs",
+      "blob": "755f02eedf95133c192d24f80c2bfc275e1cb1af",
+      "bytes": 5047
+    },
+    {
+      "path": "test/mi3r8-throughput.test.mjs",
+      "blob": "2ec476fcb447ca408521808ec90d7e1d0125395a",
+      "bytes": 4150
+    },
+    {
+      "path": "test/mi4-discovery.test.mjs",
+      "blob": "c5c6e2ed226cbfc2f0eb20b32b07258158d47e1a",
+      "bytes": 8583
+    },
+    {
+      "path": "test/mi4-fingerprint.test.mjs",
+      "blob": "6c31b11448bccaf43f3367d58182b0b7525d8dab",
+      "bytes": 6358
+    },
+    {
+      "path": "test/mi4-history.test.mjs",
+      "blob": "2bdc40bb8f9e3b4178a759cb081969af48d19440",
+      "bytes": 29109
+    },
+    {
+      "path": "test/mi4-performance.test.mjs",
+      "blob": "7a6e5c27ca1d7c3be9f0543af1ee4fdd4f7a8929",
+      "bytes": 5129
+    },
+    {
+      "path": "test/mi4-wallet.test.mjs",
+      "blob": "990c454e83e45658591aee0d531924af9df981fa",
+      "bytes": 4299
+    }
+  ],
+  "note": "Git blob hashes, not SHA256 file content. Reference is immutable by commit ID."
+}

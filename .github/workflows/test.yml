@@ -1,7 +1,7 @@
 name: MEME Radar native intelligence tests
 on:
   push:
-    branches: [main, 'cleanup/**', 'feature/mi2b-token-discovery-and-stable-cards']
+    branches: [main, 'cleanup/**', 'rust/**', 'feature/mi2b-token-discovery-and-stable-cards']
   pull_request:
 permissions:
   contents: read
