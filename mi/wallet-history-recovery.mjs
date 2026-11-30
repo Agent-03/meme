@@ -130,7 +130,7 @@ export class HistoryRecovery{
  }
  applyFullPage(range,result){
   const data=result?.data,cursor=result?.paginationToken??null;
-  if(!Array.isArray(data)||data.length>this.pageSize||cursor!==null&&(typeof cursor!=='string'||!/^\d+:\d+$/.test(cursor)||cursor===range.cursor)||!data.length&&cursor!==null)throw Error('INVALID_FULL_PAGE');
+  if(!result||!Object.hasOwn(result,'paginationToken')||!Array.isArray(data)||data.length>this.pageSize||cursor!==null&&(typeof cursor!=='string'||!/^\d+:\d+$/.test(cursor)||cursor===range.cursor)||!data.length&&cursor!==null)throw Error('INVALID_FULL_PAGE');
   const seen=new Set(),last=this.st.rangeLast.get(range.id);let previous=last?[last.slot,last.transaction_index]:null;
   for(const tx of data){
    const signature=tx?.transaction?.signatures?.[0],slot=tx?.slot,index=tx?.transactionIndex;
@@ -182,7 +182,7 @@ export class HistoryRecovery{
       try{this.applyFullPage(range,x.result);return}catch(e){this.metrics.invalidPages++;this.metrics.lastIssue=String(e.message).slice(0,120);if(range.attempts>=4){this.fullSupported=false;this.metrics.fullFallbacks++}}
      }else if(r.status==='DENIED'||x?.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)){
       this.fullSupported=false;this.metrics.fullFallbacks++;this.metrics.lastIssue='FULL_HISTORY_METHOD_UNAVAILABLE';
-     }else{this.metrics.errors++;this.metrics.lastIssue=r.status==='OK'?'FULL_HISTORY_RPC_ERROR':r.status}
+     }else{this.metrics.errors++;this.metrics.lastIssue=r.status==='OK'?'FULL_HISTORY_RPC_ERROR':r.status;if(range.attempts>=4&&!['RATE_LIMIT','DEFERRED','RESPONSE_TOO_LARGE'].includes(r.status)){this.fullSupported=false;this.metrics.fullFallbacks++}}
      if(r.status==='RATE_LIMIT')this.metrics.rateLimits++;
      if(range.attempts>=2&&this.metrics.lastIssue==='RESPONSE_TOO_LARGE'&&this.pageSize>10)this.pageSize=Math.max(10,Math.floor(this.pageSize/2));
      this.st.rangeRetry.run(this.now()+Math.min(300000,1000*2**Math.min(range.attempts+1,8)),range.id);
@@ -198,7 +198,7 @@ export class HistoryRecovery{
     if(r.status==='BATCH_UNSUPPORTED'){this.batchSupported=false;this.metrics.batchFallbacks++}
     for(const [i,b] of blocks.entries()){
      const x=r.results?.[i],data=x?.result,signatures=data?.signatures;
-     if(x?.status==='OK'&&Array.isArray(signatures)&&signatures.length&&signatures.every(sig)&&new Set(signatures).size===signatures.length){
+     if(x?.status==='OK'&&key(data?.blockhash)&&Array.isArray(signatures)&&signatures.length&&signatures.every(sig)&&new Set(signatures).size===signatures.length){
       try{this.h.atomic(()=>{this.st.blockPut.run(b.slot,JSON.stringify({blockhash:data.blockhash??null,signatures}),this.now());
        const positions=new Map(signatures.map((s,i)=>[s,i]));
        for(const s of this.st.blockSigs.all(b.slot)){const index=positions.get(s.signature);if(index!==undefined)this.order(s.signature,b.slot,index,'FINALIZED_BLOCK_SIGNATURES')}
