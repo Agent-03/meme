@@ -19,6 +19,8 @@ export class HistoryRecovery{
    "CREATE TABLE IF NOT EXISTS wallet_history_block_order(slot INTEGER PRIMARY KEY,record TEXT NOT NULL,at INTEGER NOT NULL);"+
    "CREATE TABLE IF NOT EXISTS wallet_history_block_jobs(slot INTEGER PRIMARY KEY,next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,status TEXT NOT NULL DEFAULT 'PENDING');"+
    "CREATE TABLE IF NOT EXISTS wallet_history_owned_accounts(wallet TEXT NOT NULL,account TEXT NOT NULL,mint TEXT NOT NULL,first_slot INTEGER NOT NULL,last_slot INTEGER NOT NULL,PRIMARY KEY(wallet,account,mint));"+
+   "CREATE INDEX IF NOT EXISTS wallet_history_signature_slot ON wallet_history_signatures(slot,signature);"+
+   "CREATE INDEX IF NOT EXISTS wallet_history_range_position ON wallet_history_range_receipts(range_id,slot DESC,transaction_index DESC);"+
    "CREATE INDEX IF NOT EXISTS wallet_history_jobs_slot ON wallet_history_jobs(priority DESC,slot,signature);"+
    "CREATE INDEX IF NOT EXISTS wallet_history_order_slot ON wallet_history_order(slot,transaction_index);"+
    "UPDATE wallet_history_jobs SET status='PENDING' WHERE status='INFLIGHT'; UPDATE wallet_history_block_jobs SET status='PENDING' WHERE status='INFLIGHT';"
@@ -34,6 +36,7 @@ export class HistoryRecovery{
    rangeRead:q('SELECT * FROM wallet_history_ranges WHERE id=?'),
    rangeUpdate:q('UPDATE wallet_history_ranges SET cursor=?,done=?,next_at=?,attempts=0,pages=pages+1,transactions=transactions+? WHERE id=?'),
    rangeRetry:q('UPDATE wallet_history_ranges SET next_at=?,attempts=attempts+1 WHERE id=?'),
+   rangeLast:q('SELECT slot,transaction_index FROM wallet_history_range_receipts WHERE range_id=? ORDER BY slot DESC,transaction_index DESC LIMIT 1'),
    rangeReceipt:q('INSERT OR IGNORE INTO wallet_history_range_receipts VALUES(?,?,?,?)'),
    orderGet:q('SELECT * FROM wallet_history_order WHERE signature=?'),
    orderPut:q('INSERT OR IGNORE INTO wallet_history_order VALUES(?,?,?,?)'),
@@ -100,6 +103,7 @@ export class HistoryRecovery{
    const t=this.h.st.target.get(wallet);if(!t)return false;
    this.h.st.insertSig.run(wallet,signature,integer(slot)?slot:0,integer(tx.blockTime)?tx.blockTime:null,tx.meta.err===null?null:JSON.stringify(tx.meta.err),this.now());
    this.h.st.insertJob.run(signature,slot,t.priority,this.now());
+   this.db.prepare('UPDATE wallet_history_signatures SET block_time=? WHERE wallet=? AND signature=? AND slot=? AND block_time IS NULL').run(integer(tx.blockTime)?tx.blockTime:null,wallet,signature,slot);
   }
   // Keep the original indexed full-page receipt if a later plain RPC copy
   // lacks its canonical transaction index.
@@ -120,12 +124,14 @@ export class HistoryRecovery{
   }
   const current=this.st.state.get(signature),attempts=current?.attempts??0;
   if(current)this.h.st.finish.run(partial?(attempts>=5?'PARTIAL':'PENDING'):'RECOVERED',attempts,partial?this.now()+30000: this.now(),signature);
+  // Native receipts remain separate; this only reconciles already accepted live rows.
+  this.h.research.acceptTransaction(tx,{signature,slot});
   return true;
  }
  applyFullPage(range,result){
   const data=result?.data,cursor=result?.paginationToken??null;
   if(!Array.isArray(data)||data.length>this.pageSize||cursor!==null&&(typeof cursor!=='string'||!/^\d+:\d+$/.test(cursor)||cursor===range.cursor)||!data.length&&cursor!==null)throw Error('INVALID_FULL_PAGE');
-  const seen=new Set();let previous=null;
+  const seen=new Set(),last=this.st.rangeLast.get(range.id);let previous=last?[last.slot,last.transaction_index]:null;
   for(const tx of data){
    const signature=tx?.transaction?.signatures?.[0],slot=tx?.slot,index=tx?.transactionIndex;
    if(!sig(signature)||!integer(slot)||!integer(index)||slot<range.lo||slot>range.hi||!validTx(tx,signature,slot)||seen.has(signature)||previous&&(slot<previous[0]||slot===previous[0]&&index<=previous[1]))throw Error('INVALID_FULL_TRANSACTION_ORDER');
@@ -135,7 +141,7 @@ export class HistoryRecovery{
    const current=this.st.rangeRead.get(range.id);if(!current||current.done||current.cursor!==range.cursor)throw Error('STALE_RANGE');
    for(const tx of data){
     const signature=tx.transaction.signatures[0];
-    this.storeTx(tx,signature,tx.slot,{wallet:range.wallet,index:tx.transactionIndex});
+    if(!this.storeTx(tx,signature,tx.slot,{wallet:range.wallet,index:tx.transactionIndex}))throw Error('INVALID_RANGE_TRANSACTION');
     if(!this.st.rangeReceipt.run(range.id,signature,tx.slot,tx.transactionIndex).changes)throw Error('REPEATED_RANGE_SIGNATURE');
    }
    this.st.rangeUpdate.run(cursor,cursor===null?1:0,this.now(),data.length,range.id);
@@ -150,12 +156,13 @@ export class HistoryRecovery{
   if(attempts>=5)this.h.counters.unavailable++;
   this.metrics.lastIssue=status;
  }
- launch(kind,collector,calls,handler){
+ launch(kind,collector,calls,handler,cleanup=()=>{}){
   const id=++this.seq;this.metrics.dispatches++;this.active.set(id,{kind,started:this.now()});
-  const promise=collector.historyRpc(calls).then(response=>{if(this.closed)return;try{handler(response)}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120)}}).catch(()=>{this.metrics.errors++;this.metrics.lastIssue='RECOVERY_DISPATCH_FAILURE'}).finally(()=>this.active.delete(id));
+  const promise=collector.historyRpc(calls).then(response=>{if(this.closed)return;try{handler(response)}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120)}}).catch(()=>{this.metrics.errors++;this.metrics.lastIssue='RECOVERY_DISPATCH_FAILURE'}).finally(()=>{this.active.delete(id);if(!this.closed)try{cleanup()}catch{this.metrics.errors++}});
   this.active.get(id).promise=promise;return true;
  }
- dispatch(collector){
+ dispatch(collector){try{return this.dispatchReady(collector)}catch(e){this.metrics.errors++;this.metrics.lastIssue=String(e.message).slice(0,120);return false}}
+ dispatchReady(collector){
   if(this.closed||this.active.size>=this.concurrency||!collector.canNativeRpc())return false;
   const now=this.now();this.plan();
   const kinds=[...this.active.values()].map(x=>x.kind);
@@ -172,7 +179,7 @@ export class HistoryRecovery{
     const options={transactionDetails:'full',sortOrder:'asc',limit:this.pageSize,encoding:'jsonParsed',maxSupportedTransactionVersion:1,commitment:'finalized',filters:{slot:{gte:range.lo,lte:range.hi},status:'any',tokenAccounts:'balanceChanged'},...(range.cursor?{paginationToken:range.cursor}:{})};
     return this.launch('range:'+range.id,collector,[{method:'getTransactionsForAddress',params:[range.wallet,options]}],r=>{
      const x=r.results?.[0];if(r.status==='OK'&&x?.status==='OK'){
-      try{this.applyFullPage(range,x.result);return}catch(e){this.metrics.invalidPages++;this.metrics.lastIssue=String(e.message).slice(0,120)}
+      try{this.applyFullPage(range,x.result);return}catch(e){this.metrics.invalidPages++;this.metrics.lastIssue=String(e.message).slice(0,120);if(range.attempts>=4){this.fullSupported=false;this.metrics.fullFallbacks++}}
      }else if(r.status==='DENIED'||x?.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)){
       this.fullSupported=false;this.metrics.fullFallbacks++;this.metrics.lastIssue='FULL_HISTORY_METHOD_UNAVAILABLE';
      }else{this.metrics.errors++;this.metrics.lastIssue=r.status==='OK'?'FULL_HISTORY_RPC_ERROR':r.status}
@@ -200,7 +207,7 @@ export class HistoryRecovery{
      const attempts=b.attempts+(r.status==='DEFERRED'||r.status==='BATCH_UNSUPPORTED'||r.status==='RATE_LIMIT'?0:1);
      this.st.blockFinish.run(attempts>=5?'UNAVAILABLE':'PENDING',attempts,this.now()+30000,b.slot);
     }
-   });
+   },()=>{for(const b of blocks)this.db.prepare("UPDATE wallet_history_block_jobs SET status='PENDING',next_at=? WHERE slot=? AND status='INFLIGHT'").run(this.now()+30000,b.slot)});
   }
   const jobs=this.fullPages&&this.fullSupported?this.st.jobs.all(now,now,batch):this.st.jobsFallback.all(now,batch);
   const fetch=[];
@@ -225,7 +232,7 @@ export class HistoryRecovery{
     }
     this.retry(t,r.status==='OK'?x?.status||'INVALID_TX':r.status,i<(r.submitted||0)&&!['BATCH_UNSUPPORTED','RATE_LIMIT','DEFERRED'].includes(r.status));
    }
-  });
+  },()=>{for(const t of fetch)this.retry(t,'UNCOMMITTED_BATCH_RESULT',false)});
   if(jobs.length)return true; // local cache work, no additional RPC
   // Standard signature-only discovery is a fallback, never grow the queue
   // faster than it can be drained. Existing cursor is preserved.
