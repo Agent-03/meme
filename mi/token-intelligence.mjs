@@ -379,8 +379,8 @@ export class TokenIntelligence{
  }
  enforceSize(){
   if(this.tokens.size<=this.maxTokens)return;
-  const evict=[...this.tokens.values()].filter(t=>!t.watching)
-   .sort((a,b)=>(a.lastSeenAt||0)-(b.lastSeenAt||0))[0];
+  let evict=null;
+  for(const t of this.tokens.values())if(!t.watching&&(!evict||(t.lastSeenAt||0)<(evict.lastSeenAt||0)))evict=t;
   if(evict){this.onEvict?.(evict);this.tokens.delete(evict.mint);this.pending.delete(evict.mint)}
  }
  persistSoon(){
