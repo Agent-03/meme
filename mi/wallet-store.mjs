@@ -67,7 +67,7 @@ export class WalletStore{
   try{
    const result=this.st.insert.run(r.eventKey,r.wallet,r.mint,r.segment,r.slot,r.chainAt,r.receivedAt,r.side,r.grossUsd,JSON.stringify(r));
    if(!result.changes){this.counters.duplicates++;return false}
-   this.counters.accepted++;return true;
+   this.counters.accepted++;try{this.onReceipt?.(r)}catch{}return true;
   }catch{this.counters.writeErrors++;return false}
  }
  list({sort='recent',limit=50,offset=0}={}){
@@ -89,7 +89,7 @@ export class WalletStore{
   const accounting=accountObservedTrades(receipts,{marks});
   const behavior=fingerprint(receipts,accounting);
   // Holding-time samples are internal; publish their aggregates only.
-  const {matchedHoldingSeconds,...summary}=accounting;
+  const {matchedHoldingSeconds,matchedOutcomes,...summary}=accounting;
   return {wallet,firstSeen:p.first_seen,lastSeen:p.last_seen,observations:receipts.length,
    ...summary,behavior,positions:accounting.positions.slice(0,100),positionsTotal:accounting.positions.length,
    recentReceipts:receipts.slice(-20).reverse()};
