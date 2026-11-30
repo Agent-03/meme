@@ -10,6 +10,7 @@ export class WalletResearch{
  constructor({store,now=()=>Date.now(),workerFile=null,workers}){
   this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
   this.db.exec(
+   'CREATE TABLE IF NOT EXISTS wallet_forward_cohort(wallet TEXT PRIMARY KEY,selected_at INTEGER NOT NULL,cutoff_slot INTEGER NOT NULL,observations INTEGER NOT NULL);'+
    'CREATE TABLE IF NOT EXISTS wallet_reconcile_raw(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL,record TEXT NOT NULL,at INTEGER NOT NULL);'+
    "CREATE INDEX IF NOT EXISTS wallet_receipts_signature ON wallet_receipts(json_extract(record,'$.signature'));"+
    "CREATE TABLE IF NOT EXISTS wallet_watch(wallet TEXT PRIMARY KEY, added INTEGER NOT NULL);"+
@@ -26,6 +27,9 @@ export class WalletResearch{
   this.st={
    dirtyRecent:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY p.last_seen DESC,p.wallet LIMIT 8"),
    dirty:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY CASE WHEN r.wallet IS NULL THEN 0 ELSE 1 END,p.last_seen ASC,p.wallet LIMIT 8"),
+   cohortCount:q('SELECT COUNT(*) AS n FROM wallet_forward_cohort'),
+   addCohort:q('INSERT OR IGNORE INTO wallet_forward_cohort VALUES(?,?,?,?)'),
+   cohort:q('SELECT selected_at AS selectedAt,cutoff_slot AS cutoffSlot,observations AS selectedObservations FROM wallet_forward_cohort WHERE wallet=?'),
    save:q('INSERT OR REPLACE INTO wallet_research VALUES(?,?,?,?,?,?,?,?,?,?)'),
    whale:q('SELECT r.record'+current+' AND r.whale IS NOT NULL ORDER BY r.whale DESC,r.wallet LIMIT 50'),
    systematic:q('SELECT r.record'+current+' AND r.systematic=1 ORDER BY r.last_seen DESC,r.wallet LIMIT 50'),
@@ -82,6 +86,10 @@ export class WalletResearch{
  }
  saveResearch(r){
   if(r.status==='HISTORY_QUERY_LIMIT'){this.st.save.run(r.wallet,r.observations,VERSION,0,null,0,0,0,null,JSON.stringify(r));return}
+  if(r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'&&Number.isSafeInteger(r.maxObservedSlot)){
+   this.st.addCohort.run(r.wallet,this.now(),r.maxObservedSlot,r.observations);
+   if(!r.forward){const c=this.st.cohort.get(r.wallet);r.forward={...c,status:'COLLECTING_FORWARD_OBSERVATIONS',futureReceipts:0,first20MintOutcomes:0,netProfitVerified:false,statisticalEdgeVerified:false}}
+  }
   this.st.save.run(r.wallet,r.observations,VERSION,r.lastSeen,r.whale?.usd??null,Number(r.systematic),Number(r.fast),Number(r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'),r.qualification.grossPnlUsd,JSON.stringify(r));
   if(r.whale&&!this.st.reconExists.get(r.whale.signature,r.wallet))this.enqueue(r.whale.signature,r.whale.slot,2);
   this.counters.scanned++;
@@ -193,7 +201,7 @@ export class WalletResearch{
   return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
    progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
    performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
-   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
+   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
