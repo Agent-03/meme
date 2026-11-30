@@ -94,7 +94,11 @@ async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,mut stop:wa
             // Two bounded account batches in flight, independent of metadata.
             let groups=24;
             let selected:Vec<_>=selected.into_iter().take(if settings.rpc_per_minute>=120{48}else{24}).collect();
-            let tasks=selected.chunks(groups).map(|batch|async{(batch,accounts(&client,&settings,batch).await)});
+            let tasks=selected.chunks(groups).map(|batch|{
+                let client=&client;
+                let settings=&settings;
+                async move{(batch,accounts(client,settings,batch).await)}
+            });
             let results=futures_util::future::join_all(tasks).await;
             let mut records=Vec::new();let mut limited=false;
             for (batch,(responses,rate_limited)) in results{
