@@ -20,10 +20,10 @@ const hash=createHash('sha256'),counts={},revisions=new Map(),analyses=new Map()
 const issues=[];let issueCount=0,manifest=null,footer=null;
 const temp=mkdtempSync(join(tmpdir(),'mi4-replay-')),db=new DatabaseSync(join(temp,'receipts.sqlite'));
 process.on('exit',()=>{try{db.close()}catch{}try{rmSync(temp,{recursive:true,force:true})}catch{}});
-db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE receipts(event_key TEXT PRIMARY KEY,wallet TEXT NOT NULL,record TEXT NOT NULL); CREATE TABLE raw(signature TEXT PRIMARY KEY,slot INTEGER,record TEXT); CREATE TABLE evidence(wallet TEXT,signature TEXT,version TEXT,record TEXT,PRIMARY KEY(wallet,signature)); CREATE TABLE history(wallet TEXT,signature TEXT,slot INTEGER,block_time INTEGER,PRIMARY KEY(wallet,signature)); CREATE TABLE ord(signature TEXT PRIMARY KEY,slot INTEGER,idx INTEGER,source TEXT,UNIQUE(slot,idx)); CREATE TABLE blocks(slot INTEGER PRIMARY KEY,record TEXT); CREATE TABLE ranges(id INTEGER PRIMARY KEY,wallet TEXT,lo INTEGER,hi INTEGER,done INTEGER,pages INTEGER,transactions INTEGER); CREATE TABLE range_receipts(range_id INTEGER,signature TEXT,slot INTEGER,idx INTEGER,PRIMARY KEY(range_id,signature)); CREATE TABLE candidates(wallet TEXT,account TEXT,mint TEXT,signature TEXT,slot INTEGER,status TEXT,PRIMARY KEY(wallet,account,mint,signature)); CREATE TABLE ownership_snapshots(wallet TEXT,program TEXT,slot INTEGER,record TEXT,PRIMARY KEY(wallet,program,slot)); BEGIN');
+db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE receipts(event_key TEXT PRIMARY KEY,wallet TEXT NOT NULL,record TEXT NOT NULL); CREATE TABLE raw(signature TEXT PRIMARY KEY,slot INTEGER,record TEXT); CREATE TABLE evidence(wallet TEXT,signature TEXT,version TEXT,record TEXT,PRIMARY KEY(wallet,signature)); CREATE TABLE history(wallet TEXT,signature TEXT,slot INTEGER,block_time INTEGER,PRIMARY KEY(wallet,signature)); CREATE TABLE ord(signature TEXT PRIMARY KEY,slot INTEGER,idx INTEGER,source TEXT,UNIQUE(slot,idx)); CREATE TABLE blocks(slot INTEGER PRIMARY KEY,record TEXT); CREATE TABLE ranges(id INTEGER PRIMARY KEY,wallet TEXT,lo INTEGER,hi INTEGER,done INTEGER,pages INTEGER,transactions INTEGER,kind TEXT,cursor TEXT); CREATE TABLE range_splits(parent_id INTEGER PRIMARY KEY,resume_slot INTEGER,parts INTEGER); CREATE TABLE range_children(parent_id INTEGER,child_id INTEGER PRIMARY KEY); CREATE TABLE range_receipts(range_id INTEGER,signature TEXT,slot INTEGER,idx INTEGER,PRIMARY KEY(range_id,signature)); CREATE TABLE candidates(wallet TEXT,account TEXT,mint TEXT,signature TEXT,slot INTEGER,status TEXT,PRIMARY KEY(wallet,account,mint,signature)); CREATE TABLE ownership_snapshots(wallet TEXT,program TEXT,slot INTEGER,record TEXT,PRIMARY KEY(wallet,program,slot)); BEGIN');
 const insert=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?,?)');
 const putCandidate=db.prepare('INSERT INTO candidates VALUES(?,?,?,?,?,?)'),putOwnerSnapshot=db.prepare('INSERT INTO ownership_snapshots VALUES(?,?,?,?)');
-const putRaw=db.prepare('INSERT INTO raw VALUES(?,?,?)'),putEvidence=db.prepare('INSERT INTO evidence VALUES(?,?,?,?)'),putHistory=db.prepare('INSERT INTO history VALUES(?,?,?,?)'),putOrder=db.prepare('INSERT INTO ord VALUES(?,?,?,?)'),putBlock=db.prepare('INSERT INTO blocks VALUES(?,?)'),putRange=db.prepare('INSERT INTO ranges VALUES(?,?,?,?,?,?,?)'),putRangeReceipt=db.prepare('INSERT INTO range_receipts VALUES(?,?,?,?)');
+const putRaw=db.prepare('INSERT INTO raw VALUES(?,?,?)'),putEvidence=db.prepare('INSERT INTO evidence VALUES(?,?,?,?)'),putHistory=db.prepare('INSERT INTO history VALUES(?,?,?,?)'),putOrder=db.prepare('INSERT INTO ord VALUES(?,?,?,?)'),putBlock=db.prepare('INSERT INTO blocks VALUES(?,?)'),putRange=db.prepare('INSERT INTO ranges VALUES(?,?,?,?,?,?,?,?,?)'),putSplit=db.prepare('INSERT INTO range_splits VALUES(?,?,?)'),putChild=db.prepare('INSERT INTO range_children VALUES(?,?)'),putRangeReceipt=db.prepare('INSERT INTO range_receipts VALUES(?,?,?,?)');
 function issue(code,detail){issueCount++;if(issues.length<100)issues.push({code,detail})}
 for await(const line of lines()){
  if(!line)continue;
@@ -44,7 +44,9 @@ for await(const line of lines()){
  case 'wallet_history_signatures':putHistory.run(r.wallet,r.signature,r.slot,r.block_time);break;
  case 'wallet_history_order':putOrder.run(r.signature,r.slot,r.transaction_index,r.source);break;
  case 'wallet_history_block_order':putBlock.run(r.slot,JSON.stringify(r.record));break;
- case 'wallet_history_ranges':putRange.run(r.id,r.wallet,r.lo,r.hi,r.done,r.pages,r.transactions);break;
+ case 'wallet_history_ranges':putRange.run(r.id,r.wallet,r.lo,r.hi,r.done,r.pages,r.transactions,r.kind,r.cursor);break;
+ case 'wallet_history_range_splits':putSplit.run(r.parent_id,r.resume_slot,r.parts);break;
+ case 'wallet_history_range_children':putChild.run(r.parent_id,r.child_id);break;
  case 'wallet_history_range_receipts':putRangeReceipt.run(r.range_id,r.signature,r.slot,r.transaction_index);break;
  case 'wallet_history_account_candidates':putCandidate.run(r.wallet,r.account,r.mint,r.signature,r.slot,r.status);break;
  case 'wallet_history_owned_snapshot_receipts':putOwnerSnapshot.run(r.wallet,r.program,r.slot,JSON.stringify(r.record));break;
@@ -77,7 +79,7 @@ for(const [wallet,p] of research){
  const {compute,forward,maxObservedSlot,...expected}=p.record;
  if(!equal(replay,expected))issue('GROSS_RESEARCH_REPLAY_DIFFERENCE',wallet);else grossReplays++;
 }
-let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0,orderedChecks=0,rangeChecks=0,matchedSales=0,nonemptyLedgers=0,ownershipChecks=0,ownerSnapshotChecks=0;
+let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0,orderedChecks=0,rangeChecks=0,rangeSplitChecks=0,matchedSales=0,nonemptyLedgers=0,ownershipChecks=0,ownerSnapshotChecks=0;
 const getRaw=db.prepare('SELECT slot,record FROM raw WHERE signature=?'),getReceipt=db.prepare('SELECT record FROM receipts WHERE event_key=?'),getBlock=db.prepare('SELECT record FROM blocks WHERE slot=?');
 for(const row of db.prepare('SELECT * FROM ord ORDER BY slot,idx').iterate()){
  const raw=getRaw.get(row.signature);
@@ -94,6 +96,21 @@ for(const r of db.prepare('SELECT rr.*,r.wallet,r.lo,r.hi,o.idx AS proven_index,
  if(!r.participant||r.slot<r.lo||r.slot>r.hi||r.proven_slot!==r.slot||r.proven_index!==r.idx)issue('RANGE_RECEIPT_PROOF_MISMATCH',r.signature);else rangeChecks++;
 }
 for(const r of db.prepare('SELECT r.id,r.transactions,COUNT(rr.signature) AS n FROM ranges r LEFT JOIN range_receipts rr ON rr.range_id=r.id GROUP BY r.id').iterate())if(r.transactions!==r.n)issue('RANGE_TRANSACTION_COUNT_MISMATCH',r.id);
+// Independently verify that a superseded range retains its checkpoint and
+// that its children cover every remaining slot exactly once. The boundary
+// slot is fetched again, never inferred complete from a partial page.
+const children=db.prepare('SELECT c.child_id,r.wallet,r.lo,r.hi,r.kind FROM range_children c LEFT JOIN ranges r ON r.id=c.child_id WHERE c.parent_id=? ORDER BY r.lo,r.hi');
+const lastSlot=db.prepare('SELECT MAX(slot) AS last_slot FROM range_receipts WHERE range_id=?');
+for(const p of db.prepare('SELECT s.*,r.wallet,r.lo,r.hi,r.done,r.pages,r.kind,r.cursor FROM range_splits s LEFT JOIN ranges r ON r.id=s.parent_id').iterate()){
+ const parts=children.all(p.parent_id),last=lastSlot.get(p.parent_id).last_slot;
+ let ok=typeof p.wallet==='string'&&p.done===0&&p.parts>=2&&p.parts===parts.length&&p.resume_slot>=p.lo&&p.resume_slot<=p.hi&&
+  (p.pages===0?last===null&&p.resume_slot===p.lo:typeof p.cursor==='string'&&last===p.resume_slot);
+ let next=p.resume_slot;
+ for(const c of parts){if(c.wallet!==p.wallet||c.kind!==p.kind||c.lo!==next||c.hi<c.lo||c.hi>p.hi||c.child_id===p.parent_id)ok=false;next=c.hi+1}
+ if(next!==p.hi+1)ok=false;
+ if(ok)rangeSplitChecks++;else issue('RANGE_SPLIT_COVERAGE_MISMATCH',p.parent_id);
+}
+for(const c of db.prepare('SELECT c.child_id FROM range_children c LEFT JOIN range_splits s ON s.parent_id=c.parent_id WHERE s.parent_id IS NULL').iterate())issue('ORPHAN_RANGE_CHILD',c.child_id);
 for(const row of db.prepare("SELECT c.*,h.signature AS participant FROM candidates c LEFT JOIN history h ON h.wallet=c.wallet AND h.signature=c.signature AND h.slot=c.slot WHERE c.status IN ('VERIFIED_PARTICIPANT','OTHER_OWNER_AT_TRANSACTION')").iterate()){
  const raw=getRaw.get(row.signature),tx=raw?JSON.parse(raw.record):null,keys=tx?.transaction?.message?.accountKeys?.map(k=>typeof k==='string'?k:k?.pubkey)||[];
  const b=[...(tx?.meta?.preTokenBalances||[]),...(tx?.meta?.postTokenBalances||[])].filter(x=>keys[x.accountIndex]===row.account&&x.mint===row.mint);
@@ -131,7 +148,7 @@ const acceptance={checksumAndReplayPassed:issueCount===0,rawEvidenceNonempty:rep
  status:issueCount?'REPLAY_FAILED':reproduced===0?'NO_CURRENT_HISTORICAL_EVIDENCE':orderedChecks===0?'ORDER_NOT_EXERCISED':matchedSales===0?'NO_MATCHED_CASH_FLOW':'NONEMPTY_REPLAY_PASSED',fullHistoryVerified:false,netProfitVerified:false};
 const report={version:'MI4C-DISC3R-REPLAY-2',exportedAt:manifest?.exportedAt??null,gitCommit:manifest?.gitCommit??null,checksum:digest,
  passed:issueCount===0,issueCount,issues,counts,profileReceipts,uniqueReceiptKeys:receiptKeys.size,currentDirty,
- grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidenceCount,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks,orderedChecks,rangeChecks,matchedSales,nonemptyLedgers,ownershipChecks,ownerSnapshotChecks},acceptance,
+ grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidenceCount,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks,orderedChecks,rangeChecks,rangeSplitChecks,matchedSales,nonemptyLedgers,ownershipChecks,ownerSnapshotChecks},acceptance,
  note:'Reproduces current stored implementation from exported inputs. Does not verify full history, native provider completeness, true net profit, statistical independence or future results.'};
 db.close();rmSync(temp,{recursive:true,force:true});
 writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
