@@ -45,9 +45,12 @@ export class WalletStore{
  }
  setConnected(yes){
   if(this.connected===yes)return;
-  this.connected=yes;
-  if(yes){this.segment=randomUUID();this.st.start.run(this.segment,this.now(),'CONNECTED')}
-  else{this.st.end.run(this.now(),'DISCONNECTED',this.segment);this.counters.gaps++}
+  this.connected=false;
+  try{
+   if(yes){this.segment=randomUUID();this.st.start.run(this.segment,this.now(),'CONNECTED');this.connected=true}
+   else{this.st.end.run(this.now(),'DISCONNECTED',this.segment);this.counters.gaps++}
+   this.cached=null;
+  }catch{this.counters.writeErrors++}
  }
  observe(r){
   if(!this.connected||r.segment!==this.segment||!key(r.wallet)||!key(r.mint)||!key(r.pair)||
@@ -55,7 +58,7 @@ export class WalletStore{
    typeof r.signature!=='string'||!/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(r.signature)||
    !['buy','sell'].includes(r.side)||!['pumpfun','pumpswap'].includes(r.program)||
    !amount(r.baseRaw)||!amount(r.quoteRaw)||!Number.isSafeInteger(r.slot)||r.slot<0||
-   !Number.isSafeInteger(r.chainAt)||!Number.isSafeInteger(r.receivedAt)||r.chainAt>r.receivedAt||
+   !Number.isSafeInteger(r.chainAt)||!Number.isSafeInteger(r.receivedAt)||r.chainAt>r.receivedAt||r.chainAt<0||
    typeof r.quoteSymbol!=='string'||!(r.grossUsd===null||typeof r.grossUsd==='number'&&Number.isFinite(r.grossUsd)&&r.grossUsd>=0)){
    this.counters.rejected++;return false
   }
