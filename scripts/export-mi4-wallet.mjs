@@ -33,7 +33,7 @@ if(!args.includes('--no-live')&&Number.isInteger(port)&&port>0&&port<=65535){
   // credentials, URLs, raw config or arbitrary provider response errors.
   live={at:Date.now(),walletIntelligence:s.walletIntelligence,native:s.native?{connected:s.native.connected,counters:s.native.counters}:null,
    identityRecovery:s.identityRecovery,identityStore:s.identityStore,tokens:s.tokens,activeTotal:s.activeTotal,
-   research:{version:r.version,performanceVersion:r.performanceVersion,progress:r.progress,performance:r.performance,clustering:r.clustering,counters:r.counters,reconciliation:r.reconciliation,
+   research:{version:r.version,performanceVersion:r.performanceVersion,progress:r.progress,performance:r.performance,clustering:r.clustering,observedHistoryCoverage:r.observedHistoryCoverage,categoryCounts:r.categoryCounts,forwardCohorts:r.forwardCohorts,counters:r.counters,reconciliation:r.reconciliation,
     qualifiedWallets:r.qualifiedWallets,totalWallets:r.totalWallets,indexedEver:r.indexedEver,historyLimitExcluded:r.historyLimitExcluded}};
  }catch{live={unavailable:true}}
 }
