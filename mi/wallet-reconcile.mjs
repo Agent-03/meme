@@ -48,3 +48,39 @@ export function reconcileTransaction(tx,{signature,slot,wallet}){
   tradeSpendVerified:false,netProfitVerified:false,
   note:'Confirmed transaction-wide account changes. Rent, transfers, wrapped SOL, other swaps and tips may contribute; not per-swap spend or net P&L.'};
 }
+
+const WSOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
+const normalized=m=>m===ZERO?WSOL:m;
+// Compare the net of all accepted program events for this participant and
+// signature against transaction-wide balance changes. Differences can be
+// legitimate (fees, transfers, account creation, other instructions).
+export function compareObservedFlows(record,rows){
+ const expected=new Map(),issues=[];
+ function add(mint,decimals,amount){
+  mint=normalized(mint);
+  if(!key(mint)||!Number.isInteger(decimals)||decimals<0||decimals>18){issues.push('UNKNOWN_ASSET_OR_DECIMALS');return}
+  const p=expected.get(mint)||{mint,decimals,expected:0n,valid:true};
+  if(p.decimals!==decimals){p.valid=false;issues.push('DECIMAL_CONFLICT')}
+  p.expected+=amount;expected.set(mint,p);
+ }
+ for(const r of rows){
+  if(r.wallet!==record.wallet||r.signature!==record.signature||r.slot!==record.slot)continue;
+  if(!raw(r.baseRaw)||!raw(r.quoteRaw)||!['buy','sell'].includes(r.side)){issues.push('INVALID_OBSERVED_QUANTITY');continue}
+  const sign=r.side==='buy'?1n:-1n;
+  add(r.mint,r.baseDecimals??6,sign*BigInt(r.baseRaw));
+  add(r.quoteSymbol==='SOL'?WSOL:r.quoteMint,r.quoteDecimals??(r.quoteSymbol==='SOL'?9:undefined),-sign*BigInt(r.quoteRaw));
+ }
+ const flows=[...expected.values()].map(e=>{
+  const token=record.tokenDeltas.find(x=>x.mint===e.mint);
+  let actual=null;
+  if(e.valid&&!record.tokenEvidencePartial){
+   if(e.mint===WSOL&&e.decimals===9&&record.nativeDeltaExcludingNetworkFee!==null&&(!token||token.decimals===9)){
+    actual=BigInt(record.nativeDeltaExcludingNetworkFee)+BigInt(token?.delta??'0');
+   }else if(e.mint!==WSOL&&token?.decimals===e.decimals)actual=BigInt(token.delta);
+  }
+  return {mint:e.mint,decimals:e.decimals,observedNetRaw:e.expected.toString(),confirmedNetRaw:actual?.toString()??null,
+   differenceRaw:actual===null?null:(actual-e.expected).toString(),status:actual===null?'UNKNOWN':actual===e.expected?'EXACT_NET_BALANCE_MATCH':'DIFFERS'};
+ });
+ return {flows,issues:[...new Set(issues)],observedEvents:rows.length,tradeSpendVerified:false,
+  note:'SOL combines wallet native change excluding network fee and owned wrapped SOL changes; rent and unrelated flows may remain. Matching net balances does not prove individual swap costs.'};
+}
