@@ -141,7 +141,7 @@ mod tests {
         }
         let signed = SignedAtoms(i128::MIN);
         assert_eq!(serde_json::from_str::<SignedAtoms>(&serde_json::to_string(&signed).unwrap()).unwrap(), signed);
-        assert!(SignedAtoms::try_from("-0".into()).is_err());
+        assert!(SignedAtoms::try_from(String::from("-0")).is_err());
     }
     #[test]
     fn unknown_cost_inputs_stay_unknown_and_deltas_are_exact() {
