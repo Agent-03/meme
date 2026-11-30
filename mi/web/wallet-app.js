@@ -34,11 +34,11 @@ async function refresh(){
   research=r;if(initialWatchRevision===watchRevision&&!watchBusy)watching=new Set(r.watch.map(w=>w.wallet));watchLabel();
   const w=status.walletIntelligence||{};
   $('walletCount').textContent=fmt(w.wallets);$('receiptCount').textContent=fmt(w.receipts);
-  $('indexedCount').textContent=fmt(r.scannedWallets);$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
+  $('indexedCount').textContent=fmt(r.scannedWallets);$('indexProgress').value=r.progress?.percent??0;const perf=r.performance||{};$('indexDetail').textContent=fmt(r.progress?.percent)+'% · '+fmt(r.progress?.pending)+' pending · '+fmt(perf.activeWorkers)+'/'+fmt(perf.workers)+' workers · '+fmt(perf.completed)+' completed · '+fmt(perf.errors)+' errors';$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
   $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);$('queueCount').title=r.reconciliation.jobs.map(x=>x.status+': '+x.n).join(' · ');
   $('capture').textContent=w.connected?'CONNECTED':'OFFLINE';
   const items=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
-  $('listNote').textContent=standard?'Observed native participants':sort==='leaderboard'?'Gross research candidates, not verified winners':sort==='clusters'?'Bounded descriptive clusters, not ownership links':sort==='whales'?'Gross transaction buy events ≥ $1,000; reconcile to inspect balances':sort==='watch'?'Monitored through existing native observations':'Descriptive research patterns';
+  $('listNote').textContent=standard?'Observed native participants':sort==='leaderboard'?'Gross research candidates, not verified winners':sort==='clusters'?'Approximate population-wide search · '+fmt(r.clustering?.eligibleProfiles)+' eligible at snapshot · no ownership links':sort==='whales'?'Gross transaction buy events ≥ $1,000; reconcile to inspect balances':sort==='watch'?'Monitored through existing native observations':'Descriptive research patterns';
   const keep=new Set();
   for(const [index,item] of items.entries()){
    keep.add(item.wallet);let b=entries.get(item.wallet);
@@ -74,7 +74,7 @@ async function refreshRecon(){
  finally{if(id===reconId&&address===selected)$('refreshRecon').disabled=false}
 }
 async function inspect(address){
- selected=address;watchLabel();$('refreshProfile').disabled=false;$('refreshRecon').disabled=false;reconId++;$('recon').replaceChildren();$('qualification').replaceChildren();$('address').value=address;const id=++requestId;
+ selected=address;watchLabel();$('refreshProfile').disabled=false;$('refreshRecon').disabled=false;reconId++;$('recon').replaceChildren();$('qualification').replaceChildren();$('forward').replaceChildren();$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
  $('behavior').replaceChildren();$('patterns').replaceChildren();$('similar').replaceChildren();
@@ -90,6 +90,8 @@ async function inspect(address){
   ].map(([l,v])=>stat(l,v)));
   const q=d.research?.qualification;
   if(q)$('qualification').replaceChildren(...[['Status',q.status],['Matched sales',fmt(q.pricedMatchedSells)],['Matched tokens',fmt(q.matchedMints)],['Sale match share',pct(q.matchShare)],['Earlier gross P&L',usd(q.earlyGrossUsd)],['Later gross P&L',usd(q.lateGrossUsd)],['New-mint holdout',fmt(q.holdoutNewMints)],['Exploratory sign p',Number.isFinite(q.exploratorySignP)?q.exploratorySignP.toPrecision(3):'—'],...Object.entries(q.gates).map(([k,v])=>[k,v?'Pass':'Not met'])].map(([l,v])=>stat(l,v)));
+  const fw=d.forward;
+  $('forward').replaceChildren(...(fw?[['Status',fw.status],['Selected',date(fw.selectedAt)],['Future receipts',fmt(fw.futureReceipts)],['New-mint outcomes',fmt(fw.first20MintOutcomes)+'/20'],['Gross P&L',usd(fw.grossPnlUsd)],['Exploratory sign p',Number.isFinite(fw.exploratorySignP)?fw.exploratorySignP.toPrecision(3):'—']]:[['Status',d.researchIndexCurrent?'Not selected':'Awaiting current index']]).map(([l,v])=>stat(l,v)));
   const b=d.behavior;
   if(b){
    const fixed=b.fixedSizing.byQuote[0],f=b.frequency,h=b.holding,e=b.entryTiming,c=b.capital;
