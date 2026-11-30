@@ -381,7 +381,7 @@ export class TokenIntelligence{
   if(this.tokens.size<=this.maxTokens)return;
   const evict=[...this.tokens.values()].filter(t=>!t.watching)
    .sort((a,b)=>(a.lastSeenAt||0)-(b.lastSeenAt||0))[0];
-  if(evict){this.tokens.delete(evict.mint);this.pending.delete(evict.mint)}
+  if(evict){this.onEvict?.(evict);this.tokens.delete(evict.mint);this.pending.delete(evict.mint)}
  }
  persistSoon(){
   if(this.persistTimer)return;
@@ -632,7 +632,7 @@ export class TokenIntelligence{
       if(this.tokens.get(token.mint)!==token||token.metadataUri!==uri)return;
       token.imageUrl=result.image;token.imageSource='PUMP_TOKEN_METADATA';
       token.metadataResolvedAt=this.now();token.metadataNextTryAt=0;
-      token.metadataLastErrors=[];this.counters.metadataResolved++;
+      token.metadataLastErrors=[];this.counters.metadataResolved++;this.onMetadataResolved?.(token);
       this.journal.append({type:'mi2_image_metadata',at:this.now(),source:'PUMP_URI_JSON',mint:token.mint,
        imageUrl:result.image,metadataUri:result.url});resolved=true;
      }catch{}
