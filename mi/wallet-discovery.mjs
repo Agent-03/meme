@@ -35,11 +35,11 @@ export function researchSummary(wallet,rows,b,a){
  const gates={sample:n>=30,diversity:mints>=10,matchCoverage:matchShare!==null&&matchShare>=.8,
   chronologicalConsistency:early.length>=15&&late.length>=15&&pnl(early)>0&&pnl(late)>0};
  const eligible=Object.values(gates).every(Boolean);
- const fixed=b.fixedSizing.byQuote.find(x=>x.fixedSizeEvidence);
+ const fixed=b.fixedSizing.byQuote.find(x=>x.fixedSizeEvidence&&new Set(rows.filter(r=>r.side==='buy'&&r.quoteSymbol===x.quote&&r.quoteRaw===x.modalRaw).map(r=>r.signature)).size>=5);
  const f=b.frequency;
  const fast=f.rateTransactions>=10&&f.observedSpanSeconds>=10&&f.transactionsPerMinute>=20;
  return {wallet,observations:rows.length,lastSeen:Math.max(...rows.map(r=>r.chainAt)),behavior:b,
-  whale:whale&&whale.usd>=1000?whale:null,systematic:!!fixed,fast,
+  whale:whale&&whale.usd>=1000?whale:null,systematic:!!fixed,systematicQuote:fixed?.quote??null,fast,
   qualification:{status:eligible?'DESCRIPTIVE_RESEARCH_ELIGIBLE':'INSUFFICIENT_OR_FAILED_GATES',gates,
    pricedMatchedSells:n,saleEvents:sales,matchShare,matchedMints:mints,earlyGrossUsd:pnl(early),lateGrossUsd:pnl(late),
    holdoutNewMints:newMintPnl.size,holdoutMintWins:mintWins,holdoutMintLosses:mintLosses,exploratorySignP:exploratoryP,
