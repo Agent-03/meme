@@ -67,8 +67,8 @@ export class ResearchWorkers{
  }
  seedStep(){
   if(this.seedDone||this.closed)return;
-  const rows=this.seedRead.all(this.seedCursor);let cursor=this.seedCursor;
-  this.db.exec('BEGIN IMMEDIATE');try{for(const row of rows){if(this.seedCheck.get(row.wallet,this.version))this.seedRemove.run(row.wallet);else this.seedAdd.run(row.wallet,row.first_seen);cursor=row.cursor}const done=rows.length<256;this.seedMeta.run(this.seedKey,done?'DONE':String(cursor));this.db.exec('COMMIT');this.seedCursor=cursor;this.seedDone=done}catch{this.db.exec('ROLLBACK');this.metrics.errors++}
+  let cursor=this.seedCursor,opened=false;
+  try{const rows=this.seedRead.all(this.seedCursor);this.db.exec('BEGIN IMMEDIATE');opened=true;for(const row of rows){if(this.seedCheck.get(row.wallet,this.version))this.seedRemove.run(row.wallet);else this.seedAdd.run(row.wallet,row.first_seen);cursor=row.cursor}const done=rows.length<256;this.seedMeta.run(this.seedKey,done?'DONE':String(cursor));this.db.exec('COMMIT');this.seedCursor=cursor;this.seedDone=done}catch{if(opened)try{this.db.exec('ROLLBACK')}catch{}this.metrics.errors++}
  }
  tick(){
   if(this.closed)return;
