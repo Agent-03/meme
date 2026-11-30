@@ -1,3 +1,33 @@
+# MEME RADAR 2.0 — MI.2B LIVE TOKEN DISCOVERY (ACTIVE)
+
+Only token cards are shown: compact Pump.fun-style UI, true launch
+announcements, source-attributed market caps and buy/sell counts, and
+verified source labels. Images are loaded from real Pump metadata or
+market-data providers with bounded retries; card nodes never flash.
+
+The free PumpDev launch feed provides more token discovery. Helius RPC
+verifies a capped subset. The high-volume Helius program-wide stream
+is off by default. The Watch button uses batched market snapshots;
+optional real watched-token trade subscriptions require an explicit
+setting and have conservative quota protection. No orders or strategies.
+
+Run this branch:
+
+    git fetch origin
+    git switch feature/mi2b-token-discovery-and-stable-cards
+    git pull --ff-only origin feature/mi2b-token-discovery-and-stable-cards
+    notepad .env
+    npm.cmd run mi:test
+    npm.cmd test
+    npm.cmd start
+
+View: http://127.0.0.1:8788/
+Audit: npm.cmd run audit:export
+Full setup, source caveats, image and optional trade-stream limits:
+MI2B-LIVE-TOKEN-DISCOVERY.md
+
+---
+
 # MEME RADAR 2.0 — MI.2 VERIFIED TOKEN INTELLIGENCE (ACTIVE)
 
 **New main screen: decoded token cards ONLY.** Every visible mint must be

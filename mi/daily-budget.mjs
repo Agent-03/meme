@@ -5,10 +5,13 @@ import {dirname} from 'node:path';
 const utcDay=x=>new Date(x).toISOString().slice(0,10);
 export class DailyUsageBudget{
  constructor({file='.data/mi2/daily-usage.json',now=()=>Date.now(),
-  dailyMb=256,rpcDailyCap=400}={}){
+  dailyMb=256,rpcDailyCap=400,tradeDailyCap=120}={}){
   this.file=file;this.now=now;this.dailyMb=Math.max(1,Math.min(20000,Number(dailyMb)||256));
-  this.rpcDailyCap=rpcDailyCap;this.day=utcDay(now());
-  this.bytes=0;this.rpcAttempts=0;this.lastWriteAt=0;this.dirty=false;
+  this.rpcDailyCap=rpcDailyCap;
+  this.tradeDailyCap=Math.max(0,Math.min(10000,Number(tradeDailyCap)||0));
+  this.day=utcDay(now());
+  this.bytes=0;this.rpcAttempts=0;this.tradeMessages=0;
+  this.lastWriteAt=0;this.dirty=false;
   this.problem=null;
   if(existsSync(file)){
    try{
@@ -19,6 +22,8 @@ export class DailyUsageBudget{
      throw Error('BAD_USAGE_LEDGER');
     if(data.day===this.day){
      this.bytes=data.bytes;this.rpcAttempts=data.rpcAttempts;
+     this.tradeMessages=Number.isSafeInteger(data.tradeMessages)&&
+      data.tradeMessages>=0?data.tradeMessages:0;
     }
    }catch{
     this.problem='DAILY_USAGE_LEDGER_UNREADABLE';
@@ -30,7 +35,7 @@ export class DailyUsageBudget{
   if(today!==this.day){
    // Do not roll into a fresh budget before persisting the old accounting.
    this.persist();
-   this.day=today;this.bytes=0;this.rpcAttempts=0;
+   this.day=today;this.bytes=0;this.rpcAttempts=0;this.tradeMessages=0;
    this.persist();
   }
  }
@@ -56,13 +61,24 @@ export class DailyUsageBudget{
   this.persist();
   return this.problem===null;
  }
+ canTrade(){
+  this.rollover();
+  return this.problem===null&&this.tradeDailyCap>0&&
+   this.tradeMessages<this.tradeDailyCap;
+ }
+ recordTradeMessage(){
+  this.rollover();
+  if(!this.canTrade())return false;
+  this.tradeMessages++;this.dirty=true;this.persist();
+  return this.problem===null;
+ }
  persist(){
   if(!this.dirty&&!this.problem)return true;
   try{
    mkdirSync(dirname(this.file),{recursive:true});
    const tmp=this.file+'.tmp';
    writeFileSync(tmp,JSON.stringify({version:1,day:this.day,
-    bytes:this.bytes,rpcAttempts:this.rpcAttempts,
+    bytes:this.bytes,rpcAttempts:this.rpcAttempts,tradeMessages:this.tradeMessages,
     savedAt:this.now()}),'utf8');
    renameSync(tmp,this.file);
    this.lastWriteAt=this.now();this.dirty=false;
@@ -75,6 +91,7 @@ export class DailyUsageBudget{
   return {day:this.day,receivedBytes:this.bytes,
    receivedBytesCap:Math.floor(this.dailyMb*1048576),
    rpcAttempts:this.rpcAttempts,rpcDailyCap:this.rpcDailyCap,
+   tradeMessages:this.tradeMessages,tradeDailyCap:this.tradeDailyCap,
    paused:!this.canConnect(),problem:this.problem,
    note:'Local input-byte and RPC-attempt budget. Not actual provider billing. Persists across app restarts for the same UTC day.'};
  }

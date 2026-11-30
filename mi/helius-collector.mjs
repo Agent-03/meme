@@ -63,17 +63,22 @@ const makeCounters=()=>({sourceMessages:0,observations:0,
 export class HeliusCollector{
  constructor({apiKey='',journal,wsFactory=url=>new WebSocket(url),
   fetchFn=fetch,now=()=>Date.now(),config={},
-  budget=null,onTransaction=null}={}){
+  budget=null,onTransaction=null,programStreamEnabled=true,
+  onProgramLogs=null,onFullTransaction=null,onConnection=null,oracleAccounts={},onOracle=null,fullStream=false}={}){
   if(!journal||typeof journal.append!=='function')throw Error('Journal required');
   this.apiKey=apiKey;this.journal=journal;this.wsFactory=wsFactory;
   this.fetchFn=fetchFn;this.now=now;this.budget=budget;
   this.onTransaction=typeof onTransaction==='function'?onTransaction:null;
+  this.programStreamEnabled=programStreamEnabled;
+  this.onProgramLogs=onProgramLogs;this.onFullTransaction=onFullTransaction;this.onConnection=onConnection;
+  this.oracleAccounts=Object.entries(oracleAccounts);this.onOracle=onOracle;this.fullStream=fullStream;
+  this.expectedSubscriptions=(fullStream?1:2)+this.oracleAccounts.length;this.oracleBootstrapBusy=false;
   this.config={
    sampleEvery:clamp(config.sampleEvery,1,100000,512),
    createSampleEvery:clamp(config.createSampleEvery,1,100000,16),
    maxTaskAgeMs:clamp(config.maxTaskAgeMs,5000,120000,45000),
-   rpcPerMinute:clamp(config.rpcPerMinute,0,30,5),
-   rpcDailyCap:clamp(config.rpcDailyCap,0,10000,400),
+   rpcPerMinute:clamp(config.rpcPerMinute,0,600,5),
+   rpcDailyCap:clamp(config.rpcDailyCap,0,10000000,400),
    rpcQueueCap:clamp(config.rpcQueueCap,5,500,30),
    maxFrameBytes:clamp(config.maxFrameBytes,4096,4194304,1048576),
    wssSessionMbCap:clamp(config.wssSessionMbCap,16,10000,512),
@@ -115,7 +120,7 @@ export class HeliusCollector{
  }
  start(){
   if(this.started)return;this.started=true;
-  if(this.budget&&!this.budget.canConnect()){
+  if(this.programStreamEnabled&&this.budget&&!this.budget.canConnect()){
    this.bandwidthPaused=true;this.connectionState='BANDWIDTH_BUDGET_PAUSED';
    this.lastIssue='HELIUS_DAILY_BANDWIDTH_CAP_REACHED';
    this.record({type:'coverage_budget_pause',at:this.now(),
@@ -128,8 +133,9 @@ export class HeliusCollector{
     note:'Set HELIUS_API_KEY in .env; no historical feed is implied.'});
    return;
   }
-  this.connect();
-  this.rpcTimer=setInterval(()=>{void this.tickRpc()},1000);
+  if(this.programStreamEnabled)this.connect();
+  else this.connectionState='RPC_VERIFICATION_ONLY';
+  this.rpcTimer=setInterval(()=>{void this.tickRpc()},Math.max(100,Math.min(1000,Math.floor(60000/Math.max(1,this.config.rpcPerMinute)))));
   this.rpcTimer.unref?.();
   this.watchdogTimer=setInterval(()=>{
    if(this.connected&&this.now()-(this.lastMessageAt||0)>90000){
@@ -170,11 +176,15 @@ export class HeliusCollector{
     }
    },16000);
    this.subscribeTimer.unref?.();
-   for(const [program,address] of Object.entries(PROGRAMS)){
+   const requests=this.fullStream?[['native-full','transactionSubscribe',[
+    {accountInclude:Object.values(PROGRAMS),vote:false,failed:false},
+    {commitment:'confirmed',encoding:'jsonParsed',transactionDetails:'full',showRewards:false,maxSupportedTransactionVersion:1}
+   ]]]:Object.entries(PROGRAMS).map(([program,address])=>[program,'logsSubscribe',
+    [{mentions:[address]},{commitment:'confirmed'}]]);
+   for(const [symbol,account] of this.oracleAccounts)requests.push(['native-oracle:'+symbol,'accountSubscribe',[account,{encoding:'base64',commitment:'confirmed'}]]);
+   for(const [program,method,params] of requests){
     const id=++this.reqIndex;this.pendingSubscribe.set(id,program);
-    try{socket.send(JSON.stringify({jsonrpc:'2.0',id,
-     method:'logsSubscribe',
-     params:[{mentions:[address]},{commitment:'confirmed'}]}))}
+    try{socket.send(JSON.stringify({jsonrpc:'2.0',id,method,params}))}
     catch{this.lastIssue='SUBSCRIPTION_SEND_FAILURE';try{socket.close()}catch{};return}
    }
   });
@@ -193,7 +203,7 @@ export class HeliusCollector{
    clearTimeout(this.handshakeTimer);
    clearTimeout(this.subscribeTimer);
    this.lastDisconnectAt=this.now();
-   this.connected=false;
+   this.connected=false;this.onConnection?.(false);
    this.connectionState=this.bandwidthPaused?
     'BANDWIDTH_BUDGET_PAUSED':'DISCONNECTED';
    this.subscriptions.clear();this.pendingSubscribe.clear();
@@ -206,7 +216,7 @@ export class HeliusCollector{
    if(!this.bandwidthPaused)this.scheduleReconnect();
   });
   this.record({type:'source_connection_attempt',at:startAt,
-   source:'HELIUS',transport:'STANDARD_LOGS_SUBSCRIBE',commitment:'confirmed'},
+   source:'HELIUS',transport:this.fullStream?'RAW_FULL_TRANSACTION_SUBSCRIBE':'STANDARD_LOGS_SUBSCRIBE',commitment:'confirmed'},
    {visible:false});
  }
  processMessage(raw){
@@ -252,8 +262,9 @@ export class HeliusCollector{
    this.record({type:'subscription_confirmed',source:'HELIUS',at:received,
     program,subscriptionId:m.result,coverageComplete:false},
     {visible:false});
-   if(this.subscriptions.size===Object.keys(PROGRAMS).length){
-    this.connectionState='ACTIVE';
+   if(program.startsWith('native-oracle:'))void this.bootstrapOracle();
+   if(this.subscriptions.size===this.expectedSubscriptions){
+    this.connectionState='ACTIVE';this.onConnection?.(true);
     this.reconnectAttempt=0;
     clearTimeout(this.subscribeTimer);
     if(this.gapSince!==null){
@@ -264,6 +275,20 @@ export class HeliusCollector{
      this.gapSince=null;
     }
    }
+   return;
+  }
+  const subscription=this.subscriptions.get(m?.params?.subscription);
+  if(m?.method==='accountNotification'&&subscription?.startsWith('native-oracle:')){
+   try{this.onOracle?.(m.params.result?.value,subscription.slice(14))}catch{this.counters.oracleErrors=(this.counters.oracleErrors||0)+1}
+   return;
+  }
+  if(m?.method==='transactionNotification'&&subscription==='native-full'){
+   const r=m.params.result,tx=r?.transaction;
+   if(!signatureOK(r?.signature)||!Number.isSafeInteger(r?.slot)||r.slot<0||tx?.meta?.err!==null)return;
+   this.counters.observations++;this.lastEventAt=received;
+   this.counters.nativeFullTransactions=(this.counters.nativeFullTransactions||0)+1;
+   try{this.onFullTransaction?.(tx,{signature:r.signature,slot:r.slot,at:received})}
+   catch{this.counters.tokenDecodeErrors=(this.counters.tokenDecodeErrors||0)+1}
    return;
   }
   if(m?.method!=='logsNotification')return;
@@ -308,7 +333,9 @@ export class HeliusCollector{
   if(this.minuteCounts.size>120)
    this.minuteCounts.delete(this.minuteCounts.keys().next().value);
   this.lastSlot[program]=slot;this.lastEventAt=received;
-  this.record({
+  // Keep compact mention/failure counters; the native runtime journals only
+  // successful invoked program observations. This reduces disk load, not network bytes.
+  if(!this.onProgramLogs||invoked&&successful)this.record({
    type:'program_log',source:'HELIUS_STANDARD_WSS',at:received,
    program,programId:PROGRAMS[program],slot,signature,
    observedSuccess:successful,err:value.err??null,
@@ -317,18 +344,78 @@ export class HeliusCollector{
    instructionHints:hints,classification:!invoked?'PROGRAM_MENTION_ONLY':
     successful?'SUCCESSFUL_PROGRAM_INVOCATION':'FAILED_PROGRAM_INVOCATION',
    commitment:'confirmed',providerBlockTime:null,
-   coverageComplete:this.connectionState==='ACTIVE'
+   coverageComplete:!this.onProgramLogs&&this.connectionState==='ACTIVE'
   });
-  if(invoked&&successful)this.scheduleEnrichment(
-   signature,program,received,{createHint});
+  if(invoked&&successful){
+   // Both program subscriptions can deliver the same transaction. The native
+   // callback decodes all program frames, so only dispatch once per signature.
+   if(this.onProgramLogs){this.nativeLogSeen??=new Set();if(this.nativeLogSeen.has(signature))return;
+    this.nativeLogSeen.add(signature);if(this.nativeLogSeen.size>50000)this.nativeLogSeen.delete(this.nativeLogSeen.values().next().value)}
+   let decoded=false;
+   if(this.onProgramLogs){
+    try{decoded=this.onProgramLogs(logs,{signature,slot,at:received,program})===true}
+    catch{this.counters.tokenDecodeErrors=(this.counters.tokenDecodeErrors||0)+1}
+   }
+   if(!decoded)this.scheduleEnrichment(signature,program,received,{createHint});
+  }
  }
- scheduleEnrichment(signature,program,at,{createHint=false}={}){
-  if(this.enrichmentSeen.has(signature))return;
+ canNativeRpc({allowLiveBusy=false}={}){
+  if(this.stopped||!this.apiKey||!allowLiveBusy&&this.rpcDraining||this.config.rpcPerMinute===0||this.config.rpcDailyCap===0)return false;
+  const day=new Date(this.now()).toISOString().slice(0,10);
+  if(day!==this.currentDay){this.currentDay=day;this.rpcToday=0}
+  return this.rpcToday<this.config.rpcDailyCap&&(!this.budget||this.budget.canRpc())&&
+   this.now()-this.lastRpcAt>=60000/Math.max(1,this.config.rpcPerMinute);
+ }
+ canHistoryRpc(){return this.canNativeRpc({allowLiveBusy:true})}
+ async nativeAccounts(addresses){
+  if(!Array.isArray(addresses)||!addresses.length||addresses.length>100||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.rpcDraining=true;this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  try{
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),
+    {method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
+     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getMultipleAccounts',params:[addresses,{encoding:'base64',commitment:'confirmed'}]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;throw Error('RPC_RATE_LIMIT')}
+   if(!r.ok)throw Error('RPC_HTTP');
+   const wire=await r.text();if(Buffer.byteLength(wire)>4000000)throw Error('RPC_SIZE');
+   const result=JSON.parse(wire).result;
+   if(!Array.isArray(result?.value)||result.value.length!==addresses.length||!Number.isSafeInteger(result.context?.slot))throw Error('RPC_SCHEMA');
+   return result;
+  }catch{this.counters.nativeAccountErrors=(this.counters.nativeAccountErrors||0)+1;return null}
+  finally{this.rpcDraining=false}
+ }
+ async bootstrapOracle(){
+  if(!this.oracleAccounts.length||this.oracleBootstrapBusy||this.stopped||!this.apiKey)return;
+  if(this.config.rpcPerMinute===0||this.config.rpcDailyCap===0||this.rpcDraining)return;
+  if(this.now()-this.lastRpcAt<60000/Math.max(1,this.config.rpcPerMinute))return;
+  const day=new Date(this.now()).toISOString().slice(0,10);
+  if(day!==this.currentDay){this.currentDay=day;this.rpcToday=0}
+  if(this.rpcToday>=this.config.rpcDailyCap||this.budget&&!this.budget.recordRpc())return;
+  this.oracleBootstrapBusy=true;this.rpcDraining=true;this.lastRpcAt=this.now();this.rpcToday++;
+  this.counters.rpcRequests++;
+  try{
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),
+    {method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(8000),
+     body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getMultipleAccounts',params:[this.oracleAccounts.map(x=>x[1]),{encoding:'base64',commitment:'confirmed'}]})});
+   if(!r.ok)throw Error('ORACLE_HTTP');
+   const wire=await r.text();if(Buffer.byteLength(wire)>16000)throw Error('ORACLE_SIZE');
+   const data=JSON.parse(wire);if(!Array.isArray(data.result?.value)||data.result.value.length!==this.oracleAccounts.length)throw Error('ORACLE_MISSING');
+   if(!this.stopped)for(let i=0;i<this.oracleAccounts.length;i++)this.onOracle?.(data.result.value[i],this.oracleAccounts[i][0]);
+  }catch{this.counters.oracleErrors=(this.counters.oracleErrors||0)+1}
+  finally{this.oracleBootstrapBusy=false;this.rpcDraining=false}
+ }
+ requestVerification({signature,program='pumpfun',at=this.now()}={}){
+  if(!signatureOK(signature)||!Object.hasOwn(PROGRAMS,program))return false;
+  return this.scheduleEnrichment(signature,program,at,
+   {createHint:true,force:true});
+ }
+ scheduleEnrichment(signature,program,at,{createHint=false,force=false}={}){
+  if(this.enrichmentSeen.has(signature))return false;
   this.enrichmentSeen.add(signature);
   if(this.enrichmentSeen.size>35000)
    this.enrichmentSeen.delete(this.enrichmentSeen.values().next().value);
   const stride=createHint?this.config.createSampleEvery:this.config.sampleEvery;
-  if(hashSignature(signature)%stride!==0){
+  if(!force&&hashSignature(signature)%stride!==0){
    this.counters.rpcSkippedSampling++;return;
   }
   if(this.config.rpcPerMinute===0||this.config.rpcDailyCap===0){
@@ -349,9 +436,103 @@ export class HeliusCollector{
   }
   this.rpcQueue.push({signature,program,at,tries:0,
    createHint,readyAt:this.now()+600});
+  return true;
+ }
+ // Concurrent read-only historical RPC lane. Shares the same logical request
+ // pacing and persistent budget as live RPC; HTTP batches are not free calls.
+ async historyRpc(calls){
+  if(!Array.isArray(calls)||!calls.length||calls.length>100||!calls.every(c=>['getTransaction','getBlock','getTransactionsForAddress','getSlot','getTokenAccountsByOwner','getSignaturesForAddress'].includes(c.method))||!this.canHistoryRpc())return {status:'DEFERRED',results:[]};
+  const maxBatch=Math.max(1,Math.floor(this.config.rpcPerMinute/60));
+  if(calls.length>maxBatch)return {status:'DEFERRED',results:[]};
+  let n=0;for(;n<calls.length&&this.rpcToday<this.config.rpcDailyCap;n++){if(this.budget&&!this.budget.recordRpc())break;this.rpcToday++;this.counters.rpcRequests++}
+  if(!n)return {status:'DEFERRED',results:[]};
+  const started=this.now(),interval=60000/Math.max(1,this.config.rpcPerMinute);
+  this.lastRpcAt=started+(n-1)*interval;
+  const batch=calls.slice(0,n).map((c,i)=>({jsonrpc:'2.0',id:i+1,method:c.method,params:c.params}));
+  this.historyInflight=(this.historyInflight||0)+1;this.counters.historyHttpRequests=(this.counters.historyHttpRequests||0)+1;
+  let bytes=0,bodyMs=0,parseMs=0,headersMs=0;
+  const result=(status,results=[],reason=null)=>({status,results,submitted:n,bytes,headersMs,bodyMs,parseMs,...(reason?{reason}:{})});
+  try{
+   const response=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),body:JSON.stringify(batch.length===1?batch[0]:batch)});
+   headersMs=Math.max(0,this.now()-started);
+   if(response.status===429){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return result('RATE_LIMIT',[],'HTTP_429')}
+   if(!response.ok)return result(response.status===401||response.status===403?'DENIED':batch.length>1&&[400,405,413,415,422].includes(response.status)?'BATCH_UNSUPPORTED':'HTTP_ERROR',[],'HTTP_'+String(response.status));
+   const bodyStart=performance.now(),cap=64*1024*1024;
+   let wire;
+   // Bound actual decompressed bytes while reading, not after allocating a
+   // huge string. Test transports without ReadableStream retain text fallback.
+   if(response.body?.getReader){
+    const reader=response.body.getReader(),chunks=[];
+    try{while(true){const {done,value}=await reader.read();if(done)break;bytes+=value.byteLength;if(bytes>cap){void reader.cancel().catch(()=>{});return result('RESPONSE_TOO_LARGE',[],'BODY_LIMIT')}chunks.push(value)}}
+    finally{reader.releaseLock()}
+    wire=Buffer.concat(chunks,bytes).toString('utf8');
+   }else{wire=await response.text();bytes=Buffer.byteLength(wire);if(bytes>cap)return result('RESPONSE_TOO_LARGE',[],'BODY_LIMIT')}
+   bodyMs=performance.now()-bodyStart;
+   const parseStart=performance.now();let data;
+   try{data=this.performanceTimer?this.performanceTimer('history RPC JSON parse',()=>JSON.parse(wire)):JSON.parse(wire)}catch{return result('INVALID_JSON',[],'JSON_PARSE')}
+   parseMs=performance.now()-parseStart;
+   if(batch.length>1&&!Array.isArray(data))return result('BATCH_UNSUPPORTED',[],'NON_ARRAY_BATCH');
+   const reply=Array.isArray(data)?data:[data],byId=new Map(),duplicates=new Set();
+   for(const x of reply){if(!Number.isSafeInteger(x?.id)||x.id<1||x.id>n)continue;if(byId.has(x.id))duplicates.add(x.id);byId.set(x.id,x)}
+   const results=batch.map(c=>{const x=byId.get(c.id);return !x||duplicates.has(c.id)?{status:'MISSING_RESPONSE'}:x.error?{status:'RPC_ERROR',code:Number.isInteger(x.error.code)?x.error.code:null}:Object.hasOwn(x,'result')?{status:'OK',result:x.result}:{status:'MISSING_RESPONSE'}});
+   if(results.some(x=>x.status==='RPC_ERROR'&&[429,-32429].includes(x.code))){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return result('RATE_LIMIT',[],'RPC_RATE_LIMIT')}
+   if(batch.length>1&&results.every(x=>x.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)))return result('BATCH_UNSUPPORTED',results,'RPC_BATCH_REJECTED');
+   return result('OK',results);
+  }catch(e){this.counters.rpcErrors++;const code=e?.cause?.code||e?.code;const reason=e?.name==='TimeoutError'||['UND_ERR_CONNECT_TIMEOUT','UND_ERR_HEADERS_TIMEOUT','UND_ERR_BODY_TIMEOUT','ETIMEDOUT'].includes(code)?'TIMEOUT':['ECONNRESET','ECONNREFUSED','ENOTFOUND','EAI_AGAIN','UND_ERR_SOCKET'].includes(code)?code:e?.name==='AbortError'?'ABORTED':'NETWORK_FAILURE';return result('TRANSPORT_ERROR',[],reason)}
+  finally{this.historyInflight--;this.counters.historyLastLatencyMs=Math.max(0,this.now()-started)}
+ }
+ async nativeSignatures(address,before){
+  if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)||before&&!signatureOK(before)||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.rpcDraining=true;this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  try{
+   const options={commitment:'finalized',limit:1000,...(before?{before}:{})};
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getSignaturesForAddress',params:[address,options]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;this.lastIssue='HELIUS_RPC_RATE_LIMIT'}
+   if(!r.ok)throw Error('HISTORY_HTTP');const wire=await r.text();if(Buffer.byteLength(wire)>2000000)throw Error('HISTORY_SIZE');
+   const rows=JSON.parse(wire).result;
+   if(!Array.isArray(rows)||rows.length>1000||rows.some((x,i)=>!signatureOK(x.signature)||!Number.isSafeInteger(x.slot)||x.slot<0||!Object.hasOwn(x,'err')||i&&x.slot>rows[i-1].slot)||new Set(rows.map(x=>x.signature)).size!==rows.length||before&&rows.some(x=>x.signature===before))throw Error('HISTORY_SCHEMA');
+   return rows;
+  }catch{this.counters.walletHistoryRpcErrors=(this.counters.walletHistoryRpcErrors||0)+1;return null}finally{this.rpcDraining=false}
+ }
+ async nativeTransaction(signature,commitment='confirmed'){
+  if(!signatureOK(signature)||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;this.rpcDraining=true;
+  try{
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getTransaction',params:[signature,{encoding:'jsonParsed',commitment:commitment==='finalized'?'finalized':'confirmed',maxSupportedTransactionVersion:1}]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;this.lastIssue='HELIUS_RPC_RATE_LIMIT'}
+   if(!r.ok)return null;
+   const wire=await r.text();if(Buffer.byteLength(wire)>750000)return null;
+   const tx=JSON.parse(wire).result;if(!tx||tx.transaction?.signatures?.[0]!==signature)return null;
+   this.counters.transactionDetails++;
+   this.record({type:'wallet_reconciliation_transaction',source:'HELIUS_JSON_RPC',at:this.now(),signature,slot:tx.slot,rawTransaction:tx,coverageComplete:false});
+   return tx;
+  }catch{this.counters.rpcErrors++;return null}finally{this.rpcDraining=false}
  }
  async tickRpc(){
-  if(this.rpcDraining||this.stopped||!this.rpcQueue.length)return;
+  if(this.stopped)return;
+  // Historical HTTP is independent of the live in-flight mutex. The global
+  // start-time pacing and persistent RPC allowance are still shared.
+  // Every fourth eligible dispatch while live is idle reserves a live turn.
+  const fast=this.walletHistory?.fastRecovery;
+  if(fast&&this.canHistoryRpc()){
+   this.historyTurn=(this.historyTurn||0)+1;
+   if((this.rpcDraining||this.historyTurn%4!==0)&&fast.dispatch(this))return;
+  }
+  if(this.rpcDraining)return;
+  if(!fast&&this.walletHistory&&this.canNativeRpc()&&await this.walletHistory.tick(this))return;
+  // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
+  if(this.walletResearch&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletResearch.lastRpc>=2*60000/Math.max(1,this.config.rpcPerMinute))){
+   if(await this.walletResearch.tickRpc(this))return;
+  }
+  // Alternate native account recovery with transaction enrichment on the
+  // same rate limiter. Recovery cannot consume an independent quota.
+  if(this.nativeRecovery?.pending.size&&this.canNativeRpc()&&(!this.rpcQueue.length||!this.lastRpcWasRecovery)){
+   const beforeCalls=this.rpcToday;await this.nativeRecovery.tick();
+   if(this.rpcToday!==beforeCalls){this.lastRpcWasRecovery=true;return}
+  }
+  if(!this.rpcQueue.length){this.walletHistory?.fastRecovery?.dispatch(this);return}
   const before=this.rpcQueue.length;
   this.rpcQueue=this.rpcQueue.filter(x=>x.at>=this.now()-this.config.maxTaskAgeMs);
   this.counters.rpcEvicted+=before-this.rpcQueue.length;
@@ -372,7 +553,7 @@ export class HeliusCollector{
   if(this.budget&&!this.budget.recordRpc()){
    this.counters.rpcSkippedBudget++;return;
   }
-  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;
+  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;this.lastRpcWasRecovery=false;
   this.rpcDraining=true;
   try{
    const response=await this.fetchFn(
@@ -407,6 +588,10 @@ export class HeliusCollector{
     observedTokenMints:summary.observedTokenMints,
     blockTime:summary.blockTime,summary,
     rawTransaction:data.result,classification:'RECEIVED_RPC_TRANSACTION_NOT_TRADE_DECODING'});
+   if(this.onFullTransaction){
+    try{this.onFullTransaction(data.result,{signature:task.signature,slot:data.result.slot,at:this.now()})}
+    catch{this.counters.tokenDecodeErrors=(this.counters.tokenDecodeErrors||0)+1}
+   }
    if(this.onTransaction){
     try{this.onTransaction(data.result,{signature:task.signature,
      program:task.program,at:this.now(),priorityCreate:task.createHint})}
@@ -450,10 +635,11 @@ export class HeliusCollector{
   return {
    source:'HELIUS',mode:'MARKET_INTELLIGENCE_ONLY',at:this.now(),
    configured:!!this.apiKey,connectionState:this.connectionState,
+   programStreamEnabled:this.programStreamEnabled,
    connected:this.connected&&this.connectionState==='ACTIVE',
    subscriptions:[...this.subscriptions.values()].sort(),
    programs:Object.entries(PROGRAMS).map(([name,id])=>({
-    name,programId:id,subscribed:[...this.subscriptions.values()].includes(name),
+    name,programId:id,subscribed:[...this.subscriptions.values()].includes(name)||[...this.subscriptions.values()].includes('native-full'),
     observations:this.programCounts[name],lastSlot:this.lastSlot[name]
    })),
    started:this.started,lastEventAt:this.lastEventAt,
@@ -465,7 +651,7 @@ export class HeliusCollector{
     sampledTransactionStride:this.config.sampleEvery,
     rpcPerMinuteCap:this.config.rpcPerMinute,
     rpcDailyCap:this.config.rpcDailyCap,rpcCallsToday:this.rpcToday,
-    rpcQueueDepth:this.rpcQueue.length,
+    rpcQueueDepth:this.rpcQueue.length,historyHttpInflight:this.historyInflight||0,
     dailyBudget:this.budget?.status()||null,
     wssReceivedBytesCapPerProcess:this.config.wssSessionMbCap*1048576,
     wssBudgetPaused:this.bandwidthPaused},
@@ -475,7 +661,7 @@ export class HeliusCollector{
     return {minute,count:this.minuteCounts.get(minute)||0};
    }),
    noTrading:true,transactionsDecoded:false,
-   coverageCaveat:'Program logs omit parsed trade amounts, FDV and verified wallet roles. Data is live-only with documented gaps; no historical market completeness.'
+   coverageCaveat:this.onProgramLogs||this.onFullTransaction?'Native event decoder is attached; subscription acknowledgement is not proof of complete event coverage.':'Program logs omit parsed trade amounts, FDV and verified wallet roles. Data is live-only with documented gaps; no historical market completeness.'
   };
  }
  async stop(){
@@ -483,7 +669,7 @@ export class HeliusCollector{
   clearTimeout(this.handshakeTimer);clearTimeout(this.subscribeTimer);
   clearTimeout(this.reconnectTimer);clearInterval(this.watchdogTimer);
   try{this.ws?.close()}catch{}
-  this.connected=false;this.connectionState='STOPPED';
+  this.connected=false;this.onConnection?.(false);this.connectionState='STOPPED';
   this.budget?.close();
   await this.journal.close();
  }
