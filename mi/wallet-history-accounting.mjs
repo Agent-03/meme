@@ -15,7 +15,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  if(!m||!msg||tx.slot!==slot||tx.transaction.signatures?.[0]!==signature)return null;
  const keys=msg.accountKeys?.map(k=>typeof k==='string'?k:k?.pubkey);
  if(!Array.isArray(keys)||keys.some(k=>!key(k)))return null;
- if(m.err!==null){if(!keys.includes(wallet)&&![...(m.preTokenBalances||[]),...(m.postTokenBalances||[])].some(b=>b.owner===wallet))return null;return {version:HISTORY_VERSION,wallet,signature,slot,status:'FAILED_TRANSACTION',feeLamports:keys[0]===wallet&&safe(m.fee)?String(m.fee):null,blockTime:tx.blockTime??null};}
+ if(m.err!==null){if(!keys.includes(wallet)&&![...(m.preTokenBalances||[]),...(m.postTokenBalances||[])].some(b=>b.owner===wallet))return null;return {version:HISTORY_VERSION,wallet,signature,slot,status:'FAILED_TRANSACTION',feePayer:keys[0]===wallet,feeLamports:keys[0]===wallet&&safe(m.fee)?String(m.fee):null,blockTime:tx.blockTime??null};}
  const r=reconcileTransaction(tx,{wallet,signature,slot});if(!r)return null;
  const decoded=decodeTransactionEvents(tx);
  const allTrades=decoded.events.filter(e=>(e.program==='pumpfun'&&e.name==='TradeEvent'||e.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(e.name)));
@@ -117,7 +117,7 @@ export function reconstructHistory(records,{includeExternalTransfers=false,preso
   if(!ordered)ambiguous++;
   if(raw(r.externalNativeTransferLamports))explicitTransfers+=BigInt(r.externalNativeTransferLamports);
   for(const [k,x] of Object.entries(r.trade?.feeFields||{}))if(raw(x)){const field=r.trade.program+':'+k;feeFields.set(field,(feeFields.get(field)||0n)+BigInt(x))}
-  if(r.status==='FAILED_TRANSACTION'){if(raw(r.feeLamports))failedFees+=BigInt(r.feeLamports);else if(r.feeLamports!==null)unknownNetworkFees++;continue}
+  if(r.status==='FAILED_TRANSACTION'){if(raw(r.feeLamports))failedFees+=BigInt(r.feeLamports);else if(r.feePayer)unknownNetworkFees++;continue}
   if(!r.balance||r.balance.tokenEvidencePartial){missing++;for(const s of states.values()){reset(s);s.accounts.clear()}continue}
   if(raw(r.balance.networkFeeLamports))fees+=BigInt(r.balance.networkFeeLamports);
   if(r.balance.feePayer&&!raw(r.balance.networkFeeLamports))unknownNetworkFees++;
