@@ -15,6 +15,10 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 base64 = "0.22"
 sha2 = "0.10"
 hex = "0.4"
+rusqlite = { version = "0.32", features = ["bundled"] }
+bs58.workspace = true
+curve25519-dalek = "4"
+
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

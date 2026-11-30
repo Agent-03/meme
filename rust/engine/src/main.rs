@@ -20,22 +20,33 @@ fn main() -> Result<(), Box<dyn Error>> {
         let (stop_tx,stop_rx) = watch::channel(false);
         let collector = config.live.clone().map(|settings|tokio::spawn(
             meme_engine::ingestion::run(settings,storage.clone(),state.compute(),state.ingestion(),stop_rx)));
+        let token_monitor=state.tokens().expect("storage initialized");
+        let index=tokio::task::spawn_blocking({
+            let dir=config.storage_directory.clone();let monitor=token_monitor.clone();let stop=stop_tx.subscribe();
+            move||{if let Err(e)=meme_engine::tokens::run(&dir,monitor.clone(),stop){
+                monitor.failed();tracing::error!(error=%e,"token index stopped");
+            }}
+        });
+        let recovery=config.live.clone().map(|settings|tokio::spawn(meme_engine::token_recovery::run(
+            settings,storage.clone(),token_monitor,stop_tx.subscribe())));
         drop(storage);
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.4 engine started");
+            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5 engine started");
         let signal_tx = stop_tx.clone();
         let http = axum::serve(listener,router(state)).with_graceful_shutdown(async move{
             shutdown_signal().await;
             let _=signal_tx.send(true);
         }).await;
         let _=stop_tx.send(true);
+        if let Some(task)=recovery {let _=task.await;}
+        let _=index.await;
         if let Some(task)=collector {
             if !matches!(task.await,Ok(Ok(()))){
                 tracing::error!("RUST.4 collector failed; verify durable evidence and coverage before restart");
                 return Err(std::io::Error::other("collector failed"));
             }
         }
-        tracing::info!("RUST.4 stopped");
+        tracing::info!("RUST.5 stopped");
         http
     });
     let closed = store.close();

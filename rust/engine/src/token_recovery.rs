@@ -1,0 +1,95 @@
+//! Independent bounded enrichment worker. Only Helius native account reads and
+//! content-addressed metadata. Every result is a durable source receipt.
+use crate::{ingestion::Settings,token_identity as ident,tokens::{self,Job,Monitor}};
+use meme_storage::{Handle,Prepared};
+use serde_json::{json,Value};
+use std::{collections::HashMap,net::{IpAddr,Ipv4Addr,SocketAddr},time::Duration};
+use tokio::sync::watch;
+
+fn public(ip:Ipv4Addr)->bool{
+    let [a,b,c,_]=ip.octets();
+    !(a==0||a==10||a==127||a>=224||(a==169&&b==254)||(a==172&&(16..=31).contains(&b))||
+        (a==192&&(b==0||b==168))||(a==100&&(64..=127).contains(&b))||
+        (a==198&&(b==18||b==19||b==51&&c==100))||(a==203&&b==0&&c==113))
+}
+async fn bounded(mut response:reqwest::Response,limit:usize)->Option<(String,Value)>{
+    if !response.status().is_success(){return None;}
+    let mut bytes=Vec::new();
+    while let Some(chunk)=response.chunk().await.ok()?{
+        if bytes.len()+chunk.len()>limit{return None;}bytes.extend_from_slice(&chunk);
+    }
+    let wire=String::from_utf8(bytes).ok()?;
+    let value=serde_json::from_str(&wire).ok()?;Some((wire,value))
+}
+async fn metadata(job:&Job)->Option<Value>{
+    let uri=job.uri.as_deref()?;
+    for url in ident::metadata_urls(uri){
+        let u=reqwest::Url::parse(&url).ok()?;let host=u.host_str()?.to_owned();
+        let addresses=match tokio::time::timeout(Duration::from_secs(3),tokio::net::lookup_host((host.as_str(),443))).await{
+            Ok(Ok(a))=>a.collect::<Vec<_>>(),_=>continue,
+        };
+        let ips:Vec<_>=addresses.into_iter().filter_map(|a|match a.ip(){IpAddr::V4(ip)=>Some(ip),_=>None}).collect();
+        if ips.is_empty()||ips.iter().any(|ip|!public(*ip)){continue;}
+        let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5)).resolve(&host,SocketAddr::new(IpAddr::V4(ips[0]),443)).build().ok()?;
+        let Ok(res)=client.get(&url).header("Accept","application/json").send().await else{continue;};
+        let Some((wire,value))=bounded(res,128*1024).await else{continue;};
+        if value["image"].as_str().is_none_or(|s|ident::metadata_urls(s).is_empty()){continue;}
+        return Some(json!({"type":"rust_token_metadata","source":"CONTENT_ADDRESSED_METADATA","at":tokens::now(),
+            "key":job.key,"uri":uri,"gateway":url,"wire":wire,"metadata":value,"coverageComplete":false}));
+    }
+    None
+}
+async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->Vec<Value>{
+    let mut keys=Vec::new();let mut plans=Vec::new();
+    for j in jobs{
+        let addresses=if j.kind=="mint"{
+            let (Some(curve),Some(meta))=(ident::curve(&j.key),ident::metadata(&j.key))else{continue;};
+            vec![j.key.clone(),curve,meta]
+        }else if j.kind=="pool"&&ident::key(&j.key).is_some(){vec![j.key.clone()]}else{continue;};
+        if keys.len()+addresses.len()>36{break;}
+        let offset=keys.len();let count=addresses.len();keys.extend(addresses);plans.push((j,offset,count));
+    }
+    if keys.is_empty(){return vec![];}
+    let response=client.post("https://mainnet.helius-rpc.com/").query(&[("api-key",settings.key.as_str())])
+        .json(&json!({"jsonrpc":"2.0","id":1,"method":"getMultipleAccounts","params":[keys,{"encoding":"base64","commitment":"confirmed"}]})).send().await;
+    let Some((_,v))=(match response{Ok(res)=>bounded(res,2*1024*1024).await,Err(_)=>None})else{return vec![];};
+    if v["id"]!=1||v.get("error").is_some(){return vec![];}
+    let (Some(slot),Some(values))=(v["result"]["context"]["slot"].as_u64(),v["result"]["value"].as_array())else{return vec![];};
+    if values.len()!=keys.len(){return vec![];}
+    plans.into_iter().map(|(j,offset,count)|json!({"type":"rust_token_account_recovery","source":"HELIUS_NATIVE_ACCOUNTS",
+        "kind":j.kind,"key":j.key,"at":tokens::now(),"slot":slot,"addresses":&keys[offset..offset+count],
+        "result":{"context":{"slot":slot},"value":&values[offset..offset+count]},"coverageComplete":false})).collect()
+}
+async fn persist(store:&Handle,record:Value)->bool{
+    let Ok(bytes)=serde_json::to_vec(&record)else{return false;};
+    let Ok(p)=tokio::task::spawn_blocking(move||Prepared::from_raw(bytes)).await else{return false;};
+    let Ok(p)=p else{return false;};
+    store.submit(vec![p]).await.is_ok()
+}
+fn error(job:&Job)->Value{json!({"type":"rust_token_recovery_error","source":"RUST_TOKEN_RECOVERY","at":tokens::now(),"kind":job.kind,"key":job.key,"coverageComplete":false})}
+pub async fn run(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
+    let Ok(client)=reqwest::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
+    let mut recent=HashMap::<(String,String),i64>::new();
+    while !*stop.borrow(){
+        let at=tokens::now();recent.retain(|_,v|*v>at);
+        let jobs=monitor.jobs();
+        let due:Vec<_>=jobs.into_iter().filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).collect();
+        let selected:Vec<_>=due.iter().filter(|j|j.kind!="metadata").take(12).cloned().collect();
+        if settings.rpc_per_minute>0&&!selected.is_empty(){
+            let records=accounts(&client,&settings,&selected).await;
+            for job in &selected{
+                recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
+                let result=records.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned().unwrap_or_else(||error(job));
+                if !persist(&store,result).await{return;}
+            }
+        }
+        if *stop.borrow(){break;}
+        if let Some(job)=due.iter().find(|j|j.kind=="metadata"){
+            recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
+            let record=metadata(job).await.unwrap_or_else(||error(job));
+            if !persist(&store,record).await{return;}
+        }
+        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+    }
+}

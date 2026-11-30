@@ -1,6 +1,9 @@
 //! Standalone Rust runtime. Native read-only live intake with isolated Rust storage.
 pub mod config;
 pub mod ingestion;
+pub mod tokens;
+mod token_identity;
+pub mod token_recovery;
 
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
 use config::Config;
@@ -17,6 +20,7 @@ struct Inner {
     // Retain a dedicated CPU pool for future decoding and replay; no fake workload.
     compute: Arc<rayon::ThreadPool>,
     ingestion: ingestion::Monitor,
+    tokens: Option<tokens::Monitor>,
     storage: Option<meme_storage::Handle>,
 }
 impl EngineState {
@@ -25,10 +29,11 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::new(config.live.as_ref()), storage }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::new(config.live.as_ref()), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }
+    pub fn tokens(&self) -> Option<tokens::Monitor> { self.inner.tokens.clone() }
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -54,7 +59,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         runtime: "rust",
-        phase: "RUST.4",
+        phase: "RUST.5",
         mode: if s.inner.ingestion.snapshot().enabled { "LIVE_COLLECTION" } else { "STORAGE_FOUNDATION" },
         alive: true,
         ready: false,
@@ -67,16 +72,37 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
         storage_enabled: s.inner.storage.as_ref().is_some_and(|h| h.status().metrics.healthy),
         trading_enabled: false,
         bandwidth_policy: "UNLIMITED_LOCAL",
-        reason: "Collection readiness is separate from full application readiness; token intelligence and dashboard pending",
+        reason: "Collection readiness is separate from full application readiness; dashboard integration pending",
     })
 }
 async fn readiness() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
-        "ready": false, "reason": "TOKEN_INTELLIGENCE_AND_DASHBOARD_PENDING"
+        "ready": false, "reason": "DASHBOARD_INTEGRATION_PENDING"
     })))
 }
 async fn ingestion_status(State(s): State<EngineState>) -> Json<ingestion::Snapshot> {
     Json(s.inner.ingestion.snapshot())
+}
+#[derive(serde::Deserialize)]
+struct TokenQuery { q:Option<String>,active:Option<String>,sort:Option<String>,limit:Option<usize> }
+async fn token_list(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<TokenQuery>)->(StatusCode,Json<serde_json::Value>){
+    let Some(m)=s.tokens()else{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_OPEN"})));};
+    let status=m.status();
+    if !status.healthy{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_READY","status":status}))); }
+    let mut list=m.tokens();
+    let search=q.q.unwrap_or_default().to_lowercase();
+    list.retain(|t|(q.active.as_deref()!=Some("1")||t.active)&&(search.is_empty()||t.mint.to_lowercase().contains(&search)||t.name.as_ref().is_some_and(|n|n.to_lowercase().contains(&search))||t.symbol.as_ref().is_some_and(|n|n.to_lowercase().contains(&search))));
+    match q.sort.as_deref(){
+        Some("marketcap"|"fdv")=>list.sort_by(|a,b|b.fdv_usd.unwrap_or(-1.0).total_cmp(&a.fdv_usd.unwrap_or(-1.0))),
+        Some("volume")=>list.sort_by(|a,b|b.windows["5m"].observed_priced_volume_usd.total_cmp(&a.windows["5m"].observed_priced_volume_usd)),
+        _=>list.sort_by(|a,b|b.last_seen_at.cmp(&a.last_seen_at).then(a.mint.cmp(&b.mint))),
+    }
+    let total=list.len();list.truncate(q.limit.unwrap_or(100).clamp(1,500));
+    (StatusCode::OK,Json(serde_json::json!({"tokens":list,"total":total,"status":status,"coverageComplete":false})))
+}
+async fn token_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){
+    match s.tokens(){Some(m)=>{let v=m.status();(if v.healthy{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(serde_json::json!(v)))},
+        None=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_OPEN"})))}
 }
 async fn storage_status(State(s): State<EngineState>) -> (StatusCode, Json<serde_json::Value>) {
     match &s.inner.storage {
@@ -102,6 +128,8 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/status", get(status))
         .route("/api/mi/storage", get(storage_status))
         .route("/api/mi/ingestion", get(ingestion_status))
+        .route("/api/mi/tokens", get(token_list))
+        .route("/api/mi/token-intelligence", get(token_status))
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -130,7 +158,7 @@ mod tests {
     async fn readiness_is_fail_closed_and_future_routes_unavailable() {
         for (uri, expected) in [("/health/ready", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/health", StatusCode::SERVICE_UNAVAILABLE),
-            ("/api/mi/tokens", StatusCode::NOT_FOUND),
+            ("/api/mi/tokens", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/live", StatusCode::NOT_FOUND),
             ("/api/mi/wallets", StatusCode::NOT_FOUND)] {
             let response = app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();

@@ -81,3 +81,7 @@ See [RUST.3](migration/RUST3.md) for the storage writer, runtime diagnostics, of
 ## RUST.4 — Native Helius ingestion
 
 See [RUST.4](migration/RUST4.md) for explicit live enable, subscription modes, diagnostics, and real-data acceptance. No Node server or trade execution.
+
+## RUST.5 — Native token intelligence
+
+See [RUST.5](migration/RUST5.md) for the derived token index, native account recovery, rolling metrics, metadata, and acceptance. UI integration remains RUST.6.
