@@ -13,7 +13,8 @@ use tokio::{sync::{mpsc, watch}, time::{Instant, MissedTickBehavior}};
 use tokio_tungstenite::{connect_async_with_config, tungstenite::{Message, protocol::WebSocketConfig}};
 
 const MAX_WIRE: usize = 1024 * 1024;
-const INPUT_QUEUE: usize = 128;
+const INPUT_QUEUE: usize = 256;
+const PREPARED_QUEUE:usize=2;
 const RPC_QUEUE: usize = 512;
 const SOL_ACCOUNT: &str = "7UVimffxr9ow1uXYxsr4LHAcV58mLzhmwaeKvJ1pjLiE";
 const USDC_ACCOUNT: &str = "Dpw1EAVrSB1ibxiDQyTAW6Zip3J4Btk2x4SgApQCeFbX";
@@ -116,6 +117,19 @@ pub struct Snapshot {
     pub input_queue_wait_ms:f64,
     pub max_input_queue_wait_ms:f64,
     pub pipeline_failed: bool,
+    pub prepared_queue_depth:usize,
+    pub prepared_queue_capacity:usize,
+    pub decode_batches:u64,
+    pub decoded_receipts:u64,
+    pub total_decode_ms:f64,
+    pub max_decode_ms:f64,
+    pub total_commit_ack_ms:f64,
+    pub max_commit_ack_ms:f64,
+    pub gap_reasons:HashMap<String,u64>,
+    pub last_gap_reason:Option<&'static str>,
+    pub last_gap_at_ms:Option<u64>,
+    pub last_session_ms:Option<u64>,
+    pub max_poll_gap_ms:f64,
     pub rpc_per_minute: usize,
     pub rpc_sample_every: usize,
     pub rpc_queued: u64,
@@ -149,6 +163,8 @@ impl Monitor {
             last_market_commit_at_ms:None,last_slot:None,received_messages:0,received_bytes:0,market_receipts:0,
             failed_market_receipts:0,invalid_messages:0,committed_market_receipts:0,inserted_receipts:0,inserted_events:0,
             rejected_events:0,duplicate_receipts:0,input_queue_depth:0,input_queue_capacity:INPUT_QUEUE,input_queue_high_water:0,input_queue_full_waits:0,input_queue_wait_ms:0.0,max_input_queue_wait_ms:0.0,pipeline_failed:false,
+            prepared_queue_depth:0,prepared_queue_capacity:PREPARED_QUEUE,decode_batches:0,decoded_receipts:0,total_decode_ms:0.0,max_decode_ms:0.0,total_commit_ack_ms:0.0,max_commit_ack_ms:0.0,
+            gap_reasons:HashMap::new(),last_gap_reason:None,last_gap_at_ms:None,last_session_ms:None,max_poll_gap_ms:0.0,
             rpc_per_minute:settings.map_or(0,|s|s.rpc_per_minute),rpc_sample_every:settings.map_or(0,|s|s.sample_every),
             rpc_queued:0,rpc_skipped_queue:0,rpc_skipped_sampling:0,rpc_skipped_duplicate:0,rpc_abandoned_on_stop:0,
             rpc_requests:0,rpc_success:0,rpc_errors:0,rpc_rate_limited:0,oracle_receipts:0,oracle_rejected:0,
@@ -336,7 +352,16 @@ async fn session(ctx: Session<'_>) -> End {
             }
             item=ws.next()=>item,
         };
-        let Some(Ok(msg))=msg else{return End::Retry("WEBSOCKET_DISCONNECTED");};
+        let msg=match msg{
+            Some(Ok(msg))=>msg,
+            Some(Err(tokio_tungstenite::tungstenite::Error::Capacity(_)))=>return End::Retry("WEBSOCKET_CAPACITY"),
+            Some(Err(tokio_tungstenite::tungstenite::Error::Io(_)))=>return End::Retry("WEBSOCKET_IO"),
+            Some(Err(tokio_tungstenite::tungstenite::Error::Protocol(_)))=>return End::Retry("WEBSOCKET_PROTOCOL"),
+            Some(Err(_))=>return End::Retry("WEBSOCKET_ERROR"),
+            None=>return End::Retry("WEBSOCKET_EOF"),
+        };
+        let poll_gap=last.elapsed().as_secs_f64()*1000.0;
+        m.update(|s|s.max_poll_gap_ms=s.max_poll_gap_ms.max(poll_gap));
         last=Instant::now();
         if matches!(msg,Message::Close(_)){return End::Retry("WEBSOCKET_CLOSED");}
         if matches!(msg,Message::Ping(_)){
@@ -390,7 +415,7 @@ async fn produce(settings:&Settings,tx:&mpsc::Sender<Item>,jobs:&mpsc::Sender<Rp
             End::Stop=>break,
             End::Fatal=>return Err(IntakeError::Pipeline),
             End::Retry(reason)=>{
-                m.update(|s|{s.connected=false;s.acknowledged_subscriptions=0;s.connection_state="RECONNECT_WAIT";s.last_issue=Some(reason);s.coverage_gaps+=1;s.reconnects+=1;});
+                m.update(|s|{s.connected=false;s.acknowledged_subscriptions=0;s.connection_state="RECONNECT_WAIT";s.last_issue=Some(reason);s.last_gap_reason=Some(reason);s.last_gap_at_ms=Some(now());s.last_session_ms=Some(started.elapsed().as_millis() as u64);*s.gap_reasons.entry(reason.to_owned()).or_default()+=1;s.coverage_gaps+=1;s.reconnects+=1;});
                 marker(tx,m,"rust_coverage_gap",reason).await?;
                 if started.elapsed()>Duration::from_secs(60){delay=1;}
                 if *stop.borrow(){break;}
@@ -480,8 +505,11 @@ async fn commit_group(store:&Handle,m:&Monitor,group:Vec<(Prepared,bool,Option<O
     let mut markets=0_u64;
     let mut prices=Vec::new();
     for (p,market,oracle) in group{prepared.push(p);markets+=u64::from(market);if let Some(o)=oracle{prices.push(o);}}
+    let started=Instant::now();
     let result=store.submit(prepared).await.map_err(|_|IntakeError::Pipeline)?;
+    let elapsed=started.elapsed().as_secs_f64()*1000.0;
     m.update(|s|{
+        s.total_commit_ack_ms+=elapsed;s.max_commit_ack_ms=s.max_commit_ack_ms.max(elapsed);
         s.inserted_receipts+=result.inserted_receipts;s.inserted_events+=result.inserted_events;
         s.rejected_events+=result.rejected_events;s.duplicate_receipts+=result.duplicate_receipts;
         s.committed_market_receipts+=markets;
@@ -493,13 +521,17 @@ async fn commit_group(store:&Handle,m:&Monitor,group:Vec<(Prepared,bool,Option<O
     });
     Ok(())
 }
-async fn pipeline(mut rx:mpsc::Receiver<Item>,store:Handle,pool:Arc<rayon::ThreadPool>,m:Monitor)->Result<(),IntakeError>{
+type DecodedGroup=Vec<(Prepared,bool,Option<Oracle>)>;
+async fn decode_stage(mut rx:mpsc::Receiver<Item>,tx:mpsc::Sender<DecodedGroup>,pool:Arc<rayon::ThreadPool>,m:Monitor)->Result<(),IntakeError>{
     use rayon::prelude::*;
     while let Some(first)=rx.recv().await{
+        let pressure=rx.len();
+        // Catch bursts with larger commits; light traffic keeps short latency.
+        let (target,delay)=if pressure>=128{(MAX_BATCH_RECORDS,75)}else if pressure>=32{(128,50)}else{(128,25)};
         let mut group=vec![first];
-        let deadline=Instant::now()+Duration::from_millis(50);
+        let deadline=Instant::now()+Duration::from_millis(delay);
         let mut bytes=group[0].raw.len();
-        while group.len()<MAX_BATCH_RECORDS && bytes<4*1024*1024{
+        while group.len()<target && bytes<4*1024*1024{
             match tokio::time::timeout_at(deadline,rx.recv()).await{
                 Ok(Some(item))=>{bytes+=item.raw.len();group.push(item);}
                 _=>break,
@@ -507,18 +539,36 @@ async fn pipeline(mut rx:mpsc::Receiver<Item>,store:Handle,pool:Arc<rayon::Threa
         }
         m.update(|s|s.input_queue_depth=rx.len());
         let pool=Arc::clone(&pool);
+        let started=Instant::now();let count=group.len() as u64;
         let decoded=tokio::task::spawn_blocking(move||pool.install(||group.into_par_iter().map(|item|{
             Prepared::from_raw(item.raw).map(|p|(p,item.market,item.oracle))
         }).collect::<Result<Vec<_>,_>>())).await.map_err(|_|IntakeError::Task)?.map_err(|_|IntakeError::Pipeline)?;
+        let ms=started.elapsed().as_secs_f64()*1000.0;
+        m.update(|s|{s.decode_batches+=1;s.decoded_receipts+=count;s.total_decode_ms+=ms;s.max_decode_ms=s.max_decode_ms.max(ms);});
         let mut out=Vec::new();let mut weight=0_usize;
         for item in decoded{
             if !out.is_empty() && (out.len()>=MAX_BATCH_RECORDS || weight+item.0.weight()>MAX_BATCH_BYTES){
-                commit_group(&store,&m,std::mem::take(&mut out)).await?;weight=0;
+                tx.send(std::mem::take(&mut out)).await.map_err(|_|IntakeError::Pipeline)?;weight=0;
+                m.update(|s|s.prepared_queue_depth=tx.max_capacity()-tx.capacity());
             }
             weight+=item.0.weight();out.push(item);
         }
-        if !out.is_empty(){commit_group(&store,&m,out).await?;}
+        if !out.is_empty(){tx.send(out).await.map_err(|_|IntakeError::Pipeline)?;m.update(|s|s.prepared_queue_depth=tx.max_capacity()-tx.capacity());}
     }
+    Ok(())
+}
+async fn commit_stage(mut rx:mpsc::Receiver<DecodedGroup>,store:Handle,m:Monitor)->Result<(),IntakeError>{
+    while let Some(group)=rx.recv().await{
+        m.update(|s|s.prepared_queue_depth=rx.len());
+        commit_group(&store,&m,group).await?;
+    }
+    Ok(())
+}
+async fn pipeline(rx:mpsc::Receiver<Item>,store:Handle,pool:Arc<rayon::ThreadPool>,m:Monitor)->Result<(),IntakeError>{
+    let (tx,prepared)=mpsc::channel(PREPARED_QUEUE);
+    // Both futures own their channel endpoints. On failure the other endpoint
+    // is dropped, and the supervisor records an incomplete coverage interval.
+    tokio::try_join!(decode_stage(rx,tx,pool,m.clone()),commit_stage(prepared,store,m))?;
     Ok(())
 }
 /// Owns every sender and joins the pipeline before returning. On fatal errors

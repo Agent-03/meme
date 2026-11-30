@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot};
 pub const DB_NAME: &str = "meme-rust-v1.sqlite";
 pub const MAX_RECEIPT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_BATCH_BYTES: usize = 32 * 1024 * 1024;
-pub const MAX_BATCH_RECORDS: usize = 128;
+pub const MAX_BATCH_RECORDS: usize = 256;
 const APP_ID: i64 = 0x4d525533;
 const SCHEMA: &str = r#"
 CREATE TABLE receipts (
@@ -182,6 +182,24 @@ pub struct Metrics {
     pub max_commit_ms: f64,
     pub total_commit_ms: f64,
     pub error: Option<&'static str>,
+    pub live_batches: u64,
+    pub enrichment_batches: u64,
+    pub live_receipts: u64,
+    pub enrichment_receipts: u64,
+    pub last_batch_records: usize,
+    pub max_batch_records: usize,
+    pub total_queue_wait_ms: f64,
+    pub max_queue_wait_ms: f64,
+    pub total_sql_write_ms: f64,
+    pub total_sync_commit_ms: f64,
+    pub max_sync_commit_ms: f64,
+    pub checkpoint_runs: u64,
+    pub checkpoint_errors: u64,
+    pub checkpoint_busy: u64,
+    pub wal_bytes: u64,
+    pub wal_frames: i64,
+    pub checkpointed_frames: i64,
+    pub max_checkpoint_ms: f64,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -191,6 +209,8 @@ pub struct Status {
     pub synchronous: &'static str,
     pub queue_batches: usize,
     pub queued_batches: usize,
+    pub enrichment_queue_batches: usize,
+    pub enrichment_queued_batches: usize,
     pub max_batch_bytes: usize,
     #[serde(flatten)]
     pub metrics: Metrics,
@@ -210,23 +230,30 @@ pub struct Verification {
 }
 
 enum Command {
-    Write(Vec<Prepared>, oneshot::Sender<Result<Commit, StorageError>>),
+    Write(Vec<Prepared>, Instant, oneshot::Sender<Result<Commit, StorageError>>),
     Verify(oneshot::Sender<Result<Verification, StorageError>>),
 }
 #[derive(Clone)]
 pub struct Handle {
     tx: mpsc::Sender<Command>,
+    enrichment: mpsc::Sender<Command>,
     metrics: Arc<Mutex<Metrics>>,
 }
 impl Handle {
     pub async fn submit(&self, batch: Vec<Prepared>) -> Result<Commit, StorageError> {
+        self.submit_to(batch, &self.tx).await
+    }
+    pub async fn submit_enrichment(&self, batch: Vec<Prepared>) -> Result<Commit, StorageError> {
+        self.submit_to(batch, &self.enrichment).await
+    }
+    async fn submit_to(&self, batch: Vec<Prepared>, lane: &mpsc::Sender<Command>) -> Result<Commit, StorageError> {
         if batch.is_empty() || batch.len() > MAX_BATCH_RECORDS ||
             batch.iter().try_fold(0_usize, |n, p| n.checked_add(p.weight)).unwrap_or(usize::MAX) > MAX_BATCH_BYTES {
             return Err(StorageError::Bounds);
         }
         let (tx, rx) = oneshot::channel();
         // Backpressure: await capacity; never silently discard an accepted batch.
-        self.tx.send(Command::Write(batch, tx)).await.map_err(|_| StorageError::Closed)?;
+        lane.send(Command::Write(batch, Instant::now(), tx)).await.map_err(|_| StorageError::Closed)?;
         rx.await.map_err(|_| StorageError::Closed)?
     }
     pub async fn verify(&self) -> Result<Verification, StorageError> {
@@ -239,7 +266,7 @@ impl Handle {
         let mut metrics = self.metrics.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if self.tx.is_closed() { metrics.healthy = false; }
         Status { schema_version: 1, journal_mode: "WAL", synchronous: "FULL",
-            queue_batches: cap, queued_batches: cap - self.tx.capacity(), max_batch_bytes: MAX_BATCH_BYTES, metrics }
+            queue_batches: cap, queued_batches: cap - self.tx.capacity(), enrichment_queue_batches: self.enrichment.max_capacity(), enrichment_queued_batches: self.enrichment.max_capacity()-self.enrichment.capacity(), max_batch_bytes: MAX_BATCH_BYTES, metrics }
     }
 }
 pub struct Store {
@@ -250,6 +277,7 @@ impl Store {
     pub fn open(opts: Options) -> Result<Self, StorageError> {
         if !(1..=32).contains(&opts.queue_batches) { return Err(StorageError::Bounds); }
         let (tx, rx) = mpsc::channel(opts.queue_batches);
+        let (enrichment, enrichment_rx) = mpsc::channel(2);
         let metrics = Arc::new(Mutex::new(Metrics::default()));
         let writer_metrics = Arc::clone(&metrics);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
@@ -266,14 +294,25 @@ impl Store {
                 Err(e) => { let _ = ready_tx.send(Err(e)); return Ok(()); }
             }
             if ready_tx.send(Ok(())).is_err() { return Ok(()); }
-            let result = writer_loop(&mut conn, rx, &writer_metrics);
+            let result = thread::scope(|scope| {
+                let finished=Arc::new(AtomicBool::new(false));
+                let checkpoint_stop=Arc::clone(&finished);
+                let checkpoint_dir=opts.directory.clone();
+                let checkpoint_metrics=Arc::clone(&writer_metrics);
+                let checkpoint=scope.spawn(move || checkpoint_loop(&checkpoint_dir,&checkpoint_metrics,&checkpoint_stop));
+                let result=writer_loop(&mut conn, rx, enrichment_rx, &writer_metrics);
+                finished.store(true,Ordering::Release);
+                checkpoint.join().map_err(|_|StorageError::Panicked)?;
+                if result.is_ok(){conn.query_row("PRAGMA wal_checkpoint(PASSIVE)",[],|_|Ok(()))?;}
+                result
+            });
             let mut m = writer_metrics.lock().unwrap_or_else(|p| p.into_inner());
             m.healthy = false;
             if result.is_err() { m.error = Some("STORAGE_WRITER_FAILED"); }
             result
         })?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self { handle: Handle { tx, metrics }, join }),
+            Ok(Ok(())) => Ok(Self { handle: Handle { tx, enrichment, metrics }, join }),
             Ok(Err(e)) => { let _ = join.join(); Err(e) }
             Err(_) => { let _ = join.join(); Err(StorageError::Panicked) }
         }
@@ -330,7 +369,7 @@ fn open_database(directory: &Path) -> Result<(Connection, File), StorageError> {
     }
     let mode: String = conn.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
     if !mode.eq_ignore_ascii_case("wal") { return Err(StorageError::ForeignStore); }
-    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=1000;")?;
+    conn.execute_batch("PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=32768;")?;
     Ok((conn, lock))
 }
 fn counts(conn: &Connection) -> Result<(u64, u64), StorageError> {
@@ -341,7 +380,12 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default().as_millis().min(i64::MAX as u128) as i64
 }
+#[cfg(test)]
 fn write_batch(conn: &mut Connection, batch: Vec<Prepared>) -> Result<Commit, StorageError> {
+    write_profiled_batch(conn,batch).map(|(result,_,_)|result)
+}
+fn write_profiled_batch(conn: &mut Connection, batch: Vec<Prepared>) -> Result<(Commit,f64,f64), StorageError> {
+    let started=Instant::now();
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let mut result = Commit::default();
     let at = now_ms();
@@ -359,8 +403,10 @@ fn write_batch(conn: &mut Connection, batch: Vec<Prepared>) -> Result<Commit, St
         result.malformed_receipts += u64::from(p.status == "MALFORMED");
         result.rejected_events += p.rejected as u64;
     }
+    let sql_ms=started.elapsed().as_secs_f64()*1000.0;
+    let sync_started=Instant::now();
     tx.commit()?;
-    Ok(result)
+    Ok((result,sql_ms,sync_started.elapsed().as_secs_f64()*1000.0))
 }
 fn verify_database(conn: &Connection) -> Result<Verification, StorageError> {
     let quick_check = {
@@ -398,13 +444,67 @@ fn verify_database(conn: &Connection) -> Result<Verification, StorageError> {
         receipt_event_count_mismatches: mismatches, report_event_mismatches: report_mismatches, hashes_checked: checked, hash_mismatches: bad,
         passed: quick_check && foreign_key_violations == 0 && mismatches == 0 && report_mismatches == 0 && bad == 0 && checked == receipts })
 }
-fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, metrics: &Mutex<Metrics>) -> Result<(), StorageError> {
-    while let Some(command) = rx.blocking_recv() {
+// Routine passive checkpoints run on a separate connection. The foreground
+// 32768-page autocheckpoint remains a fallback; WAL is never deleted manually.
+fn checkpoint_loop(directory:&Path,metrics:&Mutex<Metrics>,stop:&AtomicBool){
+    let path=directory.join(DB_NAME);
+    let Ok(conn)=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)else{
+        metrics.lock().unwrap_or_else(|p|p.into_inner()).checkpoint_errors+=1;return;
+    };
+    if conn.execute_batch("PRAGMA busy_timeout=250; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;").is_err(){
+        metrics.lock().unwrap_or_else(|p|p.into_inner()).checkpoint_errors+=1;return;
+    }
+    let wal=directory.join(format!("{DB_NAME}-wal"));
+    while !stop.load(Ordering::Acquire){
+        for _ in 0..20{
+            if stop.load(Ordering::Acquire){return;}
+            thread::sleep(Duration::from_millis(100));
+        }
+        let size=fs::metadata(&wal).map(|m|m.len()).unwrap_or(0);
+        metrics.lock().unwrap_or_else(|p|p.into_inner()).wal_bytes=size;
+        if size<8*1024*1024{continue;}
+        let start=Instant::now();
+        let result=conn.query_row("PRAGMA wal_checkpoint(PASSIVE)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)));
+        let ms=start.elapsed().as_secs_f64()*1000.0;
+        let mut m=metrics.lock().unwrap_or_else(|p|p.into_inner());
+        m.checkpoint_runs+=1;m.max_checkpoint_ms=m.max_checkpoint_ms.max(ms);
+        match result{
+            Ok((busy,log,done))=>{m.wal_frames=log;m.checkpointed_frames=done;if busy!=0{m.checkpoint_busy+=1;}},
+            Err(_)=>m.checkpoint_errors+=1,
+        }
+    }
+}
+fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, mut enrichment: mpsc::Receiver<Command>, metrics: &Mutex<Metrics>) -> Result<(), StorageError> {
+    // Dedicated OS thread; this runtime only waits on the two bounded channels.
+    // Prefer live receipts; a bounded 16-command burst guarantees enrichment
+    // progress even under a continuous live load.
+    let runtime=tokio::runtime::Builder::new_current_thread().build()?;
+    let mut live_closed=false;
+    let mut low_closed=false;
+    let mut burst=0_usize;
+    while !live_closed||!low_closed{
+        let (is_live,command)=runtime.block_on(async{
+            if burst>=16{
+                tokio::select!{biased;
+                    cmd=enrichment.recv(),if !low_closed=>(false,cmd),
+                    cmd=rx.recv(),if !live_closed=>(true,cmd),
+                }
+            }else{
+                tokio::select!{biased;
+                    cmd=rx.recv(),if !live_closed=>(true,cmd),
+                    cmd=enrichment.recv(),if !low_closed=>(false,cmd),
+                }
+            }
+        });
+        let Some(command)=command else{if is_live{live_closed=true;}else{low_closed=true;}continue;};
+        if is_live{burst=burst.saturating_add(1);}else{burst=0;}
         match command {
-            Command::Write(batch, ack) => {
+            Command::Write(batch, queued_at, ack) => {
                 let start = Instant::now();
-                match write_batch(conn, batch) {
-                    Ok(result) => {
+                let queue_ms=queued_at.elapsed().as_secs_f64()*1000.0;
+                let records=batch.len();
+                match write_profiled_batch(conn, batch) {
+                    Ok((result,sql_ms,sync_ms)) => {
                         let ms = start.elapsed().as_secs_f64() * 1000.0;
                         let mut m = metrics.lock().unwrap_or_else(|p| p.into_inner());
                         m.committed_receipts += result.inserted_receipts;
@@ -412,6 +512,11 @@ fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, metrics: 
                         m.duplicate_receipts_this_run += result.duplicate_receipts;
                         m.batches_committed += 1; m.last_commit_ms = ms;
                         m.max_commit_ms = m.max_commit_ms.max(ms); m.total_commit_ms += ms;
+                        m.last_batch_records=records;m.max_batch_records=m.max_batch_records.max(records);
+                        m.total_queue_wait_ms+=queue_ms;m.max_queue_wait_ms=m.max_queue_wait_ms.max(queue_ms);
+                        m.total_sql_write_ms+=sql_ms;m.total_sync_commit_ms+=sync_ms;m.max_sync_commit_ms=m.max_sync_commit_ms.max(sync_ms);
+                        if is_live{m.live_batches+=1;m.live_receipts+=result.inserted_receipts;}
+                        else{m.enrichment_batches+=1;m.enrichment_receipts+=result.inserted_receipts;}
                         drop(m);
                         let _ = ack.send(Ok(result));
                     }
@@ -424,16 +529,11 @@ fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, metrics: 
                     }
                 }
             }
-            Command::Verify(ack) => {
-                let _ = ack.send(verify_database(conn));
-            }
+            Command::Verify(ack) => {let _ = ack.send(verify_database(conn));}
         }
     }
-    // The WAL is valid even if checkpoint cannot move all pages. Do not delete sidecars.
-    conn.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()))?;
     Ok(())
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,6 +605,14 @@ mod tests {
         assert!(v.passed);
         assert_eq!((v.receipts,v.events),(2,1));
         drop(h); store.close().unwrap();
+    }
+    #[tokio::test]
+    async fn priority_lanes_drain_and_preserve_acknowledgements() {
+        let dir=tempfile::tempdir().unwrap();let store=Store::open(Options::new(dir.path())).unwrap();let h=store.handle();
+        let (live,low)=tokio::join!(h.submit(vec![raw("live")]),h.submit_enrichment(vec![raw("enrichment")]));
+        assert_eq!(live.unwrap().inserted_receipts,1);assert_eq!(low.unwrap().inserted_receipts,1);
+        let status=h.status();assert_eq!(status.metrics.live_batches,1);assert_eq!(status.metrics.enrichment_batches,1);
+        assert!(h.verify().await.unwrap().passed);drop(h);store.close().unwrap();
     }
     #[tokio::test]
     async fn bounds_do_not_enqueue_or_discard_accepted_batches() {
