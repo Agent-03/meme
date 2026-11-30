@@ -78,32 +78,51 @@ export function decodeMetadata(a,mint){
  return strings(b,65);
 }
 export class NativeIdentityRecovery{
- constructor({market,collector,journal,now=()=>Date.now(),maxPending=500}){
-  Object.assign(this,{market,collector,journal,now,maxPending});this.pending=new Map();this.retry=new Map();
-  this.busy=false;this.last=0;this.counters={queued:0,recovered:0,rejected:0,requests:0,errors:0,evicted:0};
+ constructor({market,collector,journal,store=null,now=()=>Date.now(),maxPending=4000}){
+  Object.assign(this,{market,collector,journal,store,now,maxPending});this.pending=new Map();this.retry=new Map();
+  this.busy=false;this.last=0;this.counters={queued:0,recovered:0,rejected:0,requests:0,errors:0,evicted:0,accountsRequested:0,maxBatch:0,negativeHits:0,poolsRecovered:0,quoteDiscovered:0};
  }
  enqueue(kind,key){
-  if(!['mint','pool','quote'].includes(kind))return;
+  if(!['mint','pool','quote','quote-discovery'].includes(kind))return;
   try{pk(key)}catch{return}
   const id=kind+':'+key,now=this.now();
   if((this.retry.get(id)||0)>now)return;
+  if(this.store?.negative(id)){this.counters.negativeHits++;return}
   const old=this.pending.get(id);
   if(old){old.count++;old.last=now;return}
-  if(this.pending.size>=this.maxPending){this.pending.delete(this.pending.keys().next().value);this.counters.evicted++}
-  this.pending.set(id,{id,kind,key,count:1,last:now});this.counters.queued++;
+  if(this.pending.size>=this.maxPending){
+   // Preserve frequent and dependency work; do not evict hot targets FIFO.
+   const victim=[...this.pending.values()].filter(x=>x.kind!=='quote'&&x.kind!=='mint').sort((a,b)=>a.count-b.count||a.last-b.last)[0];
+   if(!victim){this.counters.evicted++;return}
+   this.pending.delete(victim.id);this.counters.evicted++;
+  }
+  this.pending.set(id,{id,kind,key,count:1,last:now,first:now});this.counters.queued++;
  }
  async tick(){
-  if(this.busy||this.now()-this.last<12000||!this.pending.size)return;
+  if(this.busy||this.now()-this.last<1000||!this.pending.size)return;
   // Share one RPC scheduler/budget with verification and oracle requests.
   if(!this.collector.connected||!this.collector.canNativeRpc())return;
   this.busy=true;this.last=this.now();
-  const jobs=[...this.pending.values()].sort((a,b)=>Number(b.kind==='quote')-Number(a.kind==='quote')||b.count-a.count||b.last-a.last).slice(0,12);
+  const now=this.now();
+  const score=j=>Math.log2(1+j.count)*10+Math.min(30,(now-j.first)/1000)-Math.min(40,(now-j.last)/1000);
+  const order=(a,b)=>score(b)-score(a);
+  const all=[...this.pending.values()];
+  const jobs=[...all.filter(j=>j.kind==='quote').sort(order),
+   ...all.filter(j=>j.kind==='mint').sort(order).slice(0,20),
+   ...all.filter(j=>j.kind==='pool').sort(order).slice(0,40),
+   ...all.filter(j=>j.kind==='quote-discovery').sort(order).slice(0,5),
+   ...all.sort(order)];
+  const used=new Set();
   try{
    const addresses=[],plans=[];
    for(const job of jobs){
+    if(used.has(job.id))continue;used.add(job.id);
+    const cost=job.kind==='mint'?3:1;if(addresses.length+cost>100)continue;
     const keys=job.kind!=='mint'?[job.key]:[job.key,curveOf(job.key),metadataOf(job.key)];
     plans.push({job,keys,offset:addresses.length});addresses.push(...keys);
    }
+   if(!addresses.length)return;
+   this.counters.accountsRequested+=addresses.length;this.counters.maxBatch=Math.max(this.counters.maxBatch,addresses.length);
    const result=await this.collector.nativeAccounts(addresses);
    if(!result)return;
    this.counters.requests++;
@@ -112,6 +131,12 @@ export class NativeIdentityRecovery{
     this.retry.set(job.id,this.now()+60000);
     if(this.retry.size>5000)this.retry.delete(this.retry.keys().next().value);
     const accounts=result.value.slice(offset,offset+keys.length);
+    if(job.kind==='quote-discovery'){
+     const mint=decodeMint(accounts[0],job.key);
+     if(mint){this.store?.putQuote(job.key,{decimals:mint.decimals,supplyRaw:mint.supplyRaw,slot:result.context.slot,priceStatus:'NO_VERIFIED_USD_ROUTE'});this.counters.quoteDiscovered++}
+     else this.counters.rejected++;
+     this.store?.reject(job.id,'QUOTE_DISCOVERY_CHECKED',86400000);continue;
+    }
     if(job.kind==='quote'){
      const mint=decodeMint(accounts[0],job.key);
      if(mint&&this.market.verifyQuote(job.key,mint.decimals))this.counters.verifiedQuotes=(this.counters.verifiedQuotes||0)+1;
@@ -120,12 +145,12 @@ export class NativeIdentityRecovery{
     }
     if(job.kind==='pool'){
      const pool=decodePool(accounts[0],job.key);
-     if(pool){this.market.recoverPool(pool,result.context.slot);this.enqueue('mint',pool.mint)}
-     else this.counters.rejected++;
+     if(pool){this.store?.putPool({...pool,accountReadSlot:result.context.slot});this.counters.poolsRecovered++;this.market.recoverPool(pool,result.context.slot)}
+     else {this.counters.rejected++;this.store?.reject(job.id,accounts[0]?'NOT_VERIFIED_CANONICAL_POOL':'POOL_ACCOUNT_MISSING',accounts[0]?86400000:60000);this.market.discardRecovery?.('pool',job.key)}
      continue;
     }
     const mint=decodeMint(accounts[0],job.key),curve=decodeCurve(accounts[1]);
-    if(!mint||!curve||mint.decimals!==6||BigInt(curve.supplyRaw)<=0n){this.counters.rejected++;continue}
+    if(!mint||!curve||mint.decimals!==6||BigInt(curve.supplyRaw)<=0n){this.counters.rejected++;this.store?.reject(job.id,'MINT_OR_CURVE_UNVERIFIED',300000);this.market.discardRecovery?.('mint',job.key);continue}
     const metadata=mint.metadata||decodeMetadata(accounts[2],job.key);
     if(this.market.recoverIdentity({mint:job.key,curve:keys[1],...curve,mintSupplyRaw:mint.supplyRaw,
      metadata,slot:result.context.slot}))this.counters.recovered++;else this.counters.rejected++;
@@ -133,5 +158,5 @@ export class NativeIdentityRecovery{
   }catch{this.counters.errors++}
   finally{this.busy=false}
  }
- status(){return {...this.counters,pending:this.pending.size}}
+ status(){return {...this.counters,pending:this.pending.size,maxPending:this.maxPending}}
 }
