@@ -64,6 +64,10 @@ export class WalletHistory{
   // Order evidence tables also exist in offline tests; native recovery is only
   // enabled when the server supplies recoveryOptions.
   this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_order(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL,transaction_index INTEGER NOT NULL,source TEXT NOT NULL,UNIQUE(slot,transaction_index)); CREATE TABLE IF NOT EXISTS wallet_history_ranges(id INTEGER PRIMARY KEY,wallet TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,kind TEXT NOT NULL,cursor TEXT,done INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0,transactions INTEGER NOT NULL DEFAULT 0,UNIQUE(wallet,lo,hi))');
+  // A superseded range remains immutable for audit. Its completed prefix
+  // ends strictly before the last observed slot; children re-fetch that slot.
+  this.db.exec("CREATE TABLE IF NOT EXISTS wallet_history_range_splits(parent_id INTEGER PRIMARY KEY,resume_slot INTEGER NOT NULL,parts INTEGER NOT NULL,at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS wallet_history_range_children(parent_id INTEGER NOT NULL,child_id INTEGER PRIMARY KEY); CREATE VIEW IF NOT EXISTS wallet_history_effective_ranges AS SELECT r.id,r.wallet,r.lo,CASE WHEN s.parent_id IS NULL THEN r.hi ELSE s.resume_slot-1 END AS hi,CASE WHEN s.parent_id IS NULL THEN r.done ELSE 1 END AS done,r.kind FROM wallet_history_ranges r LEFT JOIN wallet_history_range_splits s ON s.parent_id=r.id WHERE s.parent_id IS NULL OR s.resume_slot>r.lo");
+  this.db.exec("CREATE INDEX IF NOT EXISTS wallet_receipts_wallet_signature ON wallet_receipts(wallet,json_extract(record,'$.signature'))");
   this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
   const ver=this.db.prepare("SELECT value FROM wallet_history_meta WHERE key='evidence_version'").get()?.value;
   if(ver!==HISTORY_VERSION){this.atomic(()=>{this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.db.prepare("INSERT OR REPLACE INTO wallet_history_meta VALUES('evidence_version',?)").run(HISTORY_VERSION)})}
