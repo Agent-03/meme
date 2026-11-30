@@ -221,11 +221,12 @@ export class NativeMarket{
   }else if(event.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(event.name)){
    pair=f.pool;mint=this.pools.get(pair);
    if(!mint&&this.store){
-    const cached=this.store.pool(pair);
+    const cached=this.recoveredPools.get(pair)||this.store.pool(pair);
     if(cached){
+     this.recoveredPools.set(pair,cached);if(this.recoveredPools.size>2000)this.recoveredPools.delete(this.recoveredPools.keys().next().value);
      const token=this.tokenFor(cached.mint);
      if(token?.nativeLifecycle?.pool===pair){this.pools.set(pair,cached.mint);mint=cached.mint}
-     else {this.deferRecovery('pool',pair,event,ctx);this.recovery?.pending.delete('pool:'+pair);this.recovery?.enqueue('mint',cached.mint);return false}
+     else {this.deferRecovery('pool',pair,event,ctx);this.recovery?.pending?.delete('pool:'+pair);this.recovery?.enqueue('mint',cached.mint);return false}
     }
    }
    if(!mint){this.counters.unknownPool++;this.deferRecovery('pool',pair,event,ctx);return false}
