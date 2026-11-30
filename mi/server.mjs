@@ -1,5 +1,6 @@
 // MI.1 fresh read-only application. No imports from the old strategy server.
 import {createServer} from 'node:http';
+import {RuntimePerformance,SnapshotCache} from './runtime-performance.mjs';
 import {createReadStream,existsSync,readFileSync} from 'node:fs';
 import {readdir,stat} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
@@ -38,6 +39,7 @@ const root=fileURLToPath(new URL('../',import.meta.url));
 const webRoot=fileURLToPath(new URL('./web/',import.meta.url));
 const env=readLocalEnv(join(root,'.env'));
 const port=env.PORT==='0'?0:int(env.PORT,1025,65535,8788);
+const perf=new RuntimePerformance();
 const journalFolder=resolve(root,env.MI_JOURNAL_DIR||'.data/mi1/journal');
 const journal=new MarketJournal({
  directory:journalFolder,
@@ -49,12 +51,16 @@ const usage=new DailyUsageBudget({
  rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000000,400),
  tradeDailyCap:int(env.MI_WATCH_TRADE_DAILY_CAP,0,10000,120)
 });
+perf.mark('journal and usage ledger');
 const tokenRegistry=new TokenIntelligence({
  journal,stateFile:resolve(root,env.MI_NATIVE_TOKEN_STATE||(env.MI_OFFLINE==='1'?env.MI_TOKEN_STATE:null)||'.data/mi3/tokens.json'),
  dexEnabled:false,buyerEnabled:false,metadataEnabled:env.MI_METADATA_ENABLED!=='0'
 });
-const nativeStore=new NativeStore({file:env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_NATIVE_DB||'.data/mi3/native.sqlite'),
+perf.mark('token state loaded');
+const nativeFile=env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_NATIVE_DB||'.data/mi3/native.sqlite');
+const nativeStore=new NativeStore({file:nativeFile,
  maxPending:int(env.MI_NATIVE_PENDING_ROWS,10000,1000000,250000)});
+perf.mark('native database opened');
 for(const t of tokenRegistry.tokens.values())if(t.nativeIdentity&&t.verifiedOnchain){
  const saved=nativeStore.identity(t.mint);
  if(!saved)nativeStore.putIdentity(t);
@@ -69,14 +75,18 @@ for(const t of tokenRegistry.tokens.values())if(t.nativeIdentity&&t.verifiedOnch
   tokenRegistry.tokens.set(t.mint,merged);nativeStore.putIdentity(merged);
  }
 }
+perf.mark('native identity checkpoint reconciliation');
 tokenRegistry.onEvict=t=>nativeStore.putIdentity(t);
 tokenRegistry.onMetadataResolved=t=>nativeStore.putIdentity(t);
 const oracleAccounts=configureQuoteOracles(env.MI_NATIVE_QUOTE_ORACLES||'[]');
 const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
 const walletFile=env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_WALLET_DB||'.data/mi4/wallets.sqlite');
 const walletStore=new WalletStore({file:walletFile});
+perf.mark('wallet database opened');
 const walletResearch=new WalletResearch({store:walletStore,workerFile:walletFile===':memory:'?null:walletFile,workers:env.MI_RESEARCH_WORKERS===undefined?undefined:int(env.MI_RESEARCH_WORKERS,1,8,4)});
+perf.mark('wallet research initialized');
 const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25),workerFile:walletFile===':memory:'?null:walletFile,recoveryOptions:walletFile===':memory:'?null:{focusWallet:env.MI_HISTORY_FOCUS_WALLET,concurrency:int(env.MI_HISTORY_CONCURRENCY,1,32,8),batchSize:int(env.MI_HISTORY_BATCH_SIZE,1,100,10),pageSize:int(env.MI_HISTORY_PAGE_SIZE,1,1000,100),maxPageSize:int(env.MI_HISTORY_MAX_PAGE_SIZE,10,1000,1000),adaptive:env.MI_HISTORY_ADAPTIVE!=='0',focusPartitions:int(env.MI_HISTORY_FOCUS_PARTITIONS,1,32,8),backlogLimit:int(env.MI_HISTORY_BACKLOG_LIMIT,1000,1000000,5000),fullPages:env.MI_HISTORY_FULL_PAGES!=='0'}});
+perf.mark('wallet history initialized');
 walletStore.onReceipt=r=>walletResearch.onReceipt(r);
 const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
@@ -106,7 +116,9 @@ const recovery=new NativeIdentityRecovery({market:native,collector,journal,store
 native.recovery=recovery;collector.nativeRecovery=recovery;collector.walletResearch=walletResearch;collector.walletHistory=walletHistory;
 for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
-let marketTimer=null,liveTimer=null;
+perf.mark('native collector initialized');
+const researchCache=new SnapshotCache({ttlMs:5000}),historyCache=new SnapshotCache({ttlMs:2000});
+let marketTimer=null,liveTimer=null,perfTimer=null;
 const liveClients=new Set();
 let liveSequence=0,lastLiveKey='',lastLiveHeartbeat=0;
 // One shared local sampler, independent of upstream API request budgets.
@@ -180,6 +192,7 @@ async function archiveIndex(){
 const server=createServer(async(req,res)=>{
  try{
   const u=new URL(req.url||'/', 'http://localhost');
+  perf.request(u.pathname.startsWith('/api/mi/')?u.pathname.slice(0,80):'static',res);
   if(req.method==='POST'&&['/api/mi/wallet-watch','/api/mi/wallet-reconcile','/api/mi/wallet-history-track'].includes(u.pathname)){
    const origin=req.headers.origin;
    if(origin&&origin!==('http://127.0.0.1:'+server.address().port))return json(res,403,{error:'CROSS_ORIGIN_BLOCKED'});
@@ -187,6 +200,7 @@ const server=createServer(async(req,res)=>{
    let body='';for await(const piece of req){body+=piece.toString();if(body.length>1024)return json(res,413,{error:'REQUEST_TOO_LARGE'})}
    let d;try{d=JSON.parse(body)}catch{return json(res,400,{error:'INVALID_JSON'})}
    const result=u.pathname==='/api/mi/wallet-history-track'?(typeof d?.enabled==='boolean'?walletHistory.track(d.wallet,{enabled:d.enabled}):null):u.pathname==='/api/mi/wallet-watch'?walletResearch.watch(d?.wallet,d?.watching):walletResearch.request(d?.wallet,d?.signature);
+   historyCache.invalidate();researchCache.invalidate();
    return json(res,result&&!result.error?200:400,result||{error:'INVALID_OR_UNOBSERVED_REQUEST'});
   }
   if(req.method==='POST'&&u.pathname==='/api/mi/watch'){
@@ -212,13 +226,15 @@ const server=createServer(async(req,res)=>{
     tradeStreamEnabled:false,tradeProviderAcknowledged:false});
   }
   if(req.method!=='GET')return json(res,405,{error:'READ_ONLY_EXCEPT_LOCAL_WATCH_PREFERENCES'});
-  if(u.pathname==='/api/mi/status')
+  if(u.pathname==='/api/mi/performance')return json(res,200,perf.snapshot());
+  if(u.pathname==='/api/mi/status'){
+   const view=native.view({limit:1});
    return json(res,200,{...collector.status(),transactionsDecoded:native.counters.trades>0||native.counters.launches>0,
-    native:native.view({limit:1}).coverage,
-    tokens:native.view({limit:1}).counters,identityRecovery:recovery.status(),identityStore:nativeStore.status(),walletIntelligence:walletStore.status(),activeTotal:native.view({limit:1}).activeTotal,
+    native:view.coverage,
+    tokens:view.counters,identityRecovery:recovery.status(),identityStore:nativeStore.status(),walletIntelligence:walletStore.status(),activeTotal:view.activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
      note:'Native event-driven observations; local delivery at 100ms.'},
-    serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
+    serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});}
   if(u.pathname==='/api/mi/live'){
    if(liveClients.size>=8)return json(res,503,{error:'LIVE_CLIENT_LIMIT'});
    res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8',
@@ -237,9 +253,9 @@ const server=createServer(async(req,res)=>{
     limit:int(u.searchParams.get('limit')??NaN,1,150,100)
    }));
   }
-  if(u.pathname==='/api/mi/wallet-research')return json(res,200,{...walletResearch.snapshot(),history:walletHistory.snapshot()});
+  if(u.pathname==='/api/mi/wallet-research')return json(res,200,researchCache.get(()=>perf.time('wallet research snapshot',()=>({...walletResearch.snapshot(),history:historyCache.get(()=>walletHistory.snapshot())}))));
   if(u.pathname==='/api/mi/wallet-history'){
-   const wallet=u.searchParams.get('address');if(!wallet)return json(res,200,walletHistory.snapshot());
+   const wallet=u.searchParams.get('address');if(!wallet)return json(res,200,historyCache.get(()=>perf.time('wallet history snapshot',()=>walletHistory.snapshot())));
    const profile=walletHistory.profile(wallet);return json(res,profile?200:404,profile||{error:'HISTORY_NOT_TRACKED'});
   }
   if(u.pathname==='/api/mi/wallet-reconciliation'){
@@ -301,16 +317,19 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.4C-DISC.3R native token console: http://127.0.0.1:'+server.address().port);
+ perf.ready=true;perf.mark('HTTP listening');
+ console.log('Meme Radar PERF native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
   env.MI_OFFLINE==='1'?'Offline mode enabled.':'HELIUS_API_KEY missing: native feed unavailable.');
  collector.start();
+ const sample=()=>{perf.sample();void perf.sampleStorage({walletFile,nativeFile,journalFolder})};
+ void sample();perfTimer=setInterval(sample,15000);perfTimer.unref?.();
  liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
-   void tokenRegistry.fetchMetadata();nativeStore.prune();walletResearch.scan();walletHistory.auto();
+   void tokenRegistry.fetchMetadata();perf.time('native prune',()=>nativeStore.prune());perf.time('wallet research dispatch',()=>walletResearch.scan());perf.time('history maintenance',()=>walletHistory.auto());
   },500);
   marketTimer.unref?.();
  }
@@ -318,7 +337,7 @@ server.listen(port,'127.0.0.1',()=>{
 let stopping=false;
 async function shutdown(){
  if(stopping)return;stopping=true;
- clearInterval(marketTimer);clearInterval(liveTimer);
+ clearInterval(marketTimer);clearInterval(liveTimer);clearInterval(perfTimer);perf.close();
  for(const client of liveClients)client.end();liveClients.clear();
 
  tokenRegistry.close();
