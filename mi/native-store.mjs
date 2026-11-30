@@ -34,7 +34,7 @@ export class NativeStore {
    putPending:q('INSERT OR IGNORE INTO native_pending VALUES(?,?,?,?,?,?)'),
    pending:q('SELECT record FROM native_pending WHERE session=? AND target=? AND received>=? ORDER BY slot,received,rowid'),
    clearTarget:q('DELETE FROM native_pending WHERE session=? AND target=?'),
-   expire:q('DELETE FROM native_pending WHERE received<?'),
+   expire:q('DELETE FROM native_pending WHERE event_key IN (SELECT event_key FROM native_pending WHERE received<? ORDER BY received LIMIT 1000)'),
    expireNegative:q('DELETE FROM native_negative WHERE until_ms<=?'),
    count:q('SELECT COUNT(*) AS n FROM native_pending'),
    trim:q('DELETE FROM native_pending WHERE event_key IN (SELECT event_key FROM native_pending WHERE session<>? OR received<? ORDER BY received,rowid LIMIT ?)'),
@@ -43,7 +43,7 @@ export class NativeStore {
    identityCount:q('SELECT COUNT(*) AS n FROM native_identity'),poolCount:q('SELECT COUNT(*) AS n FROM native_pool'),
    negativeCount:q('SELECT COUNT(*) AS n FROM native_negative'),pendingCount:q('SELECT COUNT(*) AS n FROM native_pending WHERE session=?')
   };
-  this.pendingSize=Number(this.st.count.get().n);this.prune(true);
+  this.pendingSize=Number(this.st.count.get().n);
  }
  read(stmt,key){try{const row=stmt.get(key);return row?JSON.parse(row.record):null}catch{return null}}
  identity(mint){const t=this.read(this.st.identity,mint);if(t)this.counters.cacheHits++;return t}
@@ -72,6 +72,7 @@ export class NativeStore {
   const now=this.now();if(!force&&now-this.lastPrune<60000)return;
   this.lastPrune=now;
   const n=Number(this.st.expire.run(now-this.retentionMs).changes);
+  if(n===1000)this.lastPrune=now-59000;
   this.pendingSize-=n;this.counters.pendingExpired+=n;
   this.st.expireNegative.run(now);
   // Capacity pressure may trim only prior sessions or expired live-window
