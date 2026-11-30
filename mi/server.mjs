@@ -3,6 +3,8 @@ import {createServer} from 'node:http';
 import {RuntimePerformance,SnapshotCache} from './runtime-performance.mjs';
 import {createReadStream,existsSync,readFileSync} from 'node:fs';
 import {readdir,stat} from 'node:fs/promises';
+import {createGunzip} from 'node:zlib';
+import {pipeline} from 'node:stream/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MarketJournal,safeDay} from './journal.mjs';
@@ -119,7 +121,7 @@ native.recovery=recovery;collector.nativeRecovery=recovery;collector.walletResea
 for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
 perf.mark('native collector initialized');
-const researchCache=new SnapshotCache({ttlMs:5000}),historyCache=new SnapshotCache({ttlMs:2000});
+const researchCache=new SnapshotCache({ttlMs:15000}),historyCache=new SnapshotCache({ttlMs:5000});
 let marketTimer=null,liveTimer=null,perfTimer=null;
 const liveClients=new Set();
 let liveSequence=0,lastLiveKey='',lastLiveHeartbeat=0;
@@ -181,14 +183,16 @@ const staticFiles=new Map([
 async function archiveIndex(){
  try{
   const files=await readdir(journalFolder);
-  const days=[];
+  const days=new Map();
   for(const file of files){
-   const day=file.endsWith('.ndjson')?file.slice(0,-7):null;
+   const compressed=file.endsWith('.ndjson.gz'),day=compressed?file.slice(0,-10):file.endsWith('.ndjson')?file.slice(0,-7):null;
    if(!safeDay(day))continue;
-   const info=await stat(join(journalFolder,file));
-   days.push({day,bytes:info.size});
+   const info=await stat(join(journalFolder,file));if(!info.isFile())continue;
+   const row=days.get(day)||{day,bytes:0,rawBytes:null,compressedBytes:null};
+   if(compressed)row.compressedBytes=info.size;else row.rawBytes=info.size;
+   row.bytes=row.rawBytes??row.compressedBytes??0;days.set(day,row);
   }
-  return days.sort((a,b)=>b.day.localeCompare(a.day)).slice(0,180);
+  return [...days.values()].sort((a,b)=>b.day.localeCompare(a.day)).slice(0,180);
  }catch{return []}
 }
 const server=createServer(async(req,res)=>{
@@ -297,11 +301,13 @@ const server=createServer(async(req,res)=>{
    const day=u.searchParams.get('day');
    if(!safeDay(day))return json(res,400,{error:'EXPECTED_UTC_DAY_YYYY_MM_DD'});
    const p=join(journalFolder,day+'.ndjson');
-   if(!existsSync(p))return json(res,404,{error:'NO_RETAINED_JOURNAL_FOR_DAY'});
+   const rawExists=existsSync(p),compressed=!rawExists&&existsSync(p+'.gz');
+   if(!rawExists&&!compressed)return json(res,404,{error:'NO_RETAINED_JOURNAL_FOR_DAY'});
    res.writeHead(200,{'Content-Type':'application/x-ndjson',
     'Content-Disposition':'attachment; filename="mi1-helius-'+day+'.ndjson"',
     'X-Content-Type-Options':'nosniff','Cache-Control':'no-store'});
-   const stream=createReadStream(p);
+   const stream=createReadStream(compressed?p+'.gz':p);
+   if(compressed){await pipeline(stream,createGunzip(),res).catch(()=>res.destroy());return}
    stream.on('error',()=>{res.destroy()});
    stream.pipe(res);return;
   }
