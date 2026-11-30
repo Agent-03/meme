@@ -78,8 +78,18 @@ export class HistoryRecovery{
   // Re-evaluate old evidence under the new derivation version, using local raw
   // transactions first. Do not discard historical data or restart cursors.
   // Versioned local migration is handled independently of RPC scheduling.
-  this.db.prepare("INSERT OR IGNORE INTO wallet_history_jobs(signature,slot,priority,next_at,status) SELECT s.signature,s.slot,MAX(t.priority),0,'PENDING' FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE t.enabled=1 AND e.signature IS NULL AND NOT EXISTS(SELECT 1 FROM wallet_history_raw r WHERE r.signature=s.signature AND r.slot=s.slot) GROUP BY s.signature,s.slot").run(history.version);
+  this.repairKey='job-repair:'+history.version;
+  this.repairMeta=this.db.prepare('INSERT OR REPLACE INTO wallet_history_meta VALUES(?,?)');
+  const checkpoint=this.db.prepare('SELECT value FROM wallet_history_meta WHERE key=?').get(this.repairKey)?.value;
+  this.repairDone=checkpoint==='DONE';this.repairCursor=this.repairDone?0:Number(checkpoint||0);
+  this.repairRows=this.db.prepare('SELECT rowid AS cursor,wallet,signature,slot FROM wallet_history_signatures WHERE rowid>? ORDER BY rowid LIMIT 256');
+  this.repairOne=this.db.prepare("INSERT OR IGNORE INTO wallet_history_jobs(signature,slot,priority,next_at,status) SELECT ?,?,t.priority,0,'PENDING' FROM wallet_history_targets t WHERE t.wallet=? AND t.enabled=1 AND NOT EXISTS(SELECT 1 FROM wallet_history_jobs j WHERE j.signature=?) AND NOT EXISTS(SELECT 1 FROM wallet_history_raw r WHERE r.signature=? AND r.slot=?) AND NOT EXISTS(SELECT 1 FROM wallet_history_evidence e WHERE e.wallet=? AND e.signature=? AND e.version=?)");
   this.promoteFocus();this.lastPlan=0;this.lastStatus=0;this.lastBlockScan=0;this.statusCache=null;
+ }
+ repairJobs(){
+  if(this.closed||this.repairDone)return;
+  const rows=this.repairRows.all(this.repairCursor);let cursor=this.repairCursor;
+  try{this.h.atomic(()=>{for(const r of rows){this.repairOne.run(r.signature,r.slot,r.wallet,r.signature,r.signature,r.slot,r.wallet,r.signature,this.h.version);cursor=r.cursor}this.repairMeta.run(this.repairKey,rows.length<256?'DONE':String(cursor))});this.repairCursor=cursor;this.repairDone=rows.length<256}catch{this.metrics.errors++}
  }
  promoteFocus(){
   if(!this.focus)return;
@@ -328,7 +338,7 @@ export class HistoryRecovery{
   this.recentTransfers=this.recentTransfers.filter(x=>x.at>=now-60000);
   const seconds=Math.max(1,Math.min(60,elapsed/1000));
   const ready=this.recentTransfers.reduce((a,x)=>a+x.n,0),focusReady=this.recentTransfers.reduce((a,x)=>a+x.focus,0);
-  return {version:RECOVERY_VERSION,...this.statusCache,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
+  return {version:RECOVERY_VERSION,...this.statusCache,startupJobRepairComplete:this.repairDone,startupJobRepairCursor:this.repairCursor,concurrency:this.concurrency,effectiveConcurrency:this.effectiveConcurrency,inflight:this.active.size,focusInflight:[...this.active.values()].filter(x=>x.wallet&&x.wallet===this.focus).length,rollingTransactionsPerSecond:ready/seconds,rollingFocusTransactionsPerSecond:focusReady/seconds,avgNetworkMs:this.metrics.networkSamples?this.metrics.networkMs/this.metrics.networkSamples:null,avgHeadersMs:this.metrics.networkSamples?(this.metrics.headerMs||0)/this.metrics.networkSamples:null,avgBodyMs:this.metrics.networkSamples?(this.metrics.bodyMs||0)/this.metrics.networkSamples:null,avgParseMs:this.metrics.networkSamples?(this.metrics.parseMs||0)/this.metrics.networkSamples:null,avgIngestMs:this.metrics.ingestSamples?this.metrics.ingestMs/this.metrics.ingestSamples:null,adaptivePageLimits:[...new Set([...this.rangeTuning.values()].map(t=>t.limit))].sort((a,b)=>a-b),maxPageSize:this.maxPageSize,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
  }
  async close(){this.closed=true;await Promise.allSettled([...this.active.values()].map(x=>x.promise))}
 }
