@@ -437,6 +437,33 @@ export class HeliusCollector{
    createHint,readyAt:this.now()+600});
   return true;
  }
+ // Concurrent read-only historical RPC lane. Shares the same logical request
+ // pacing and persistent budget as live RPC; HTTP batches are not free calls.
+ async historyRpc(calls){
+  if(!Array.isArray(calls)||!calls.length||calls.length>100||!calls.every(c=>['getTransaction','getBlock','getTransactionsForAddress','getSlot'].includes(c.method))||!this.canNativeRpc())return {status:'DEFERRED',results:[]};
+  const maxBatch=Math.max(1,Math.floor(this.config.rpcPerMinute/60));
+  if(calls.length>maxBatch)return {status:'DEFERRED',results:[]};
+  let n=0;for(;n<calls.length&&this.rpcToday<this.config.rpcDailyCap;n++){if(this.budget&&!this.budget.recordRpc())break;this.rpcToday++;this.counters.rpcRequests++}
+  if(!n)return {status:'DEFERRED',results:[]};
+  const started=this.now(),interval=60000/Math.max(1,this.config.rpcPerMinute);
+  this.lastRpcAt=started+(n-1)*interval;
+  const batch=calls.slice(0,n).map((c,i)=>({jsonrpc:'2.0',id:i+1,method:c.method,params:c.params}));
+  this.historyInflight=(this.historyInflight||0)+1;this.counters.historyHttpRequests=(this.counters.historyHttpRequests||0)+1;
+  try{
+   const response=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(30000),body:JSON.stringify(batch.length===1?batch[0]:batch)});
+   if(response.status===429){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return {status:'RATE_LIMIT',results:[],submitted:n}}
+   if(!response.ok)return {status:response.status===401||response.status===403?'DENIED':batch.length>1&&[400,405,413,415,422].includes(response.status)?'BATCH_UNSUPPORTED':'HTTP_ERROR',results:[],submitted:n};
+   const wire=await response.text();if(Buffer.byteLength(wire)>64*1024*1024)return {status:'RESPONSE_TOO_LARGE',results:[],submitted:n};
+   const data=JSON.parse(wire);
+   if(batch.length>1&&!Array.isArray(data))return {status:'BATCH_UNSUPPORTED',results:[],submitted:n};
+   const reply=Array.isArray(data)?data:[data],byId=new Map(),duplicates=new Set();
+   for(const x of reply){if(!Number.isSafeInteger(x?.id)||x.id<1||x.id>n)continue;if(byId.has(x.id))duplicates.add(x.id);byId.set(x.id,x)}
+   const results=batch.map(c=>{const x=byId.get(c.id);return !x||duplicates.has(c.id)?{status:'MISSING_RESPONSE'}:x.error?{status:'RPC_ERROR',code:Number.isInteger(x.error.code)?x.error.code:null}:Object.hasOwn(x,'result')?{status:'OK',result:x.result}:{status:'MISSING_RESPONSE'}});
+   if(batch.length>1&&results.every(x=>x.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)))return {status:'BATCH_UNSUPPORTED',results,submitted:n};
+   return {status:'OK',results,submitted:n};
+  }catch{this.counters.rpcErrors++;return {status:'TRANSPORT_ERROR',results:[],submitted:n}}
+  finally{this.historyInflight--;this.counters.historyLastLatencyMs=Math.max(0,this.now()-started)}
+ }
  async nativeSignatures(address,before){
   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(address)||before&&!signatureOK(before)||!this.canNativeRpc())return null;
   if(this.budget&&!this.budget.recordRpc())return null;
@@ -468,9 +495,13 @@ export class HeliusCollector{
  }
  async tickRpc(){
   if(this.rpcDraining||this.stopped)return;
-  // History and reconciliation alternate with native discovery.
-  if(this.walletHistory&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length&&(!this.walletResearch||this.now()-this.walletResearch.lastRpc<2*60000/Math.max(1,this.config.rpcPerMinute))||this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute))){
-   if(await this.walletHistory.tick(this))return;
+  // History may have multiple in-flight HTTP requests, without holding the live RPC mutex.
+  // Reserve regular dispatch opportunities for native recovery/reconciliation.
+  if(this.walletHistory&&this.canNativeRpc()){
+   this.historyTurn=(this.historyTurn||0)+1;
+   if(this.walletHistory.fastRecovery){
+    if(this.historyTurn%4!==0&&this.walletHistory.fastRecovery.dispatch(this))return;
+   }else if(await this.walletHistory.tick(this))return;
   }
   // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
   if(this.walletResearch&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletResearch.lastRpc>=2*60000/Math.max(1,this.config.rpcPerMinute))){
@@ -482,7 +513,7 @@ export class HeliusCollector{
    const beforeCalls=this.rpcToday;await this.nativeRecovery.tick();
    if(this.rpcToday!==beforeCalls){this.lastRpcWasRecovery=true;return}
   }
-  if(!this.rpcQueue.length)return;
+  if(!this.rpcQueue.length){this.walletHistory?.fastRecovery?.dispatch(this);return}
   const before=this.rpcQueue.length;
   this.rpcQueue=this.rpcQueue.filter(x=>x.at>=this.now()-this.config.maxTaskAgeMs);
   this.counters.rpcEvicted+=before-this.rpcQueue.length;
@@ -601,7 +632,7 @@ export class HeliusCollector{
     sampledTransactionStride:this.config.sampleEvery,
     rpcPerMinuteCap:this.config.rpcPerMinute,
     rpcDailyCap:this.config.rpcDailyCap,rpcCallsToday:this.rpcToday,
-    rpcQueueDepth:this.rpcQueue.length,
+    rpcQueueDepth:this.rpcQueue.length,historyHttpInflight:this.historyInflight||0,
     dailyBudget:this.budget?.status()||null,
     wssReceivedBytesCapPerProcess:this.config.wssSessionMbCap*1048576,
     wssBudgetPaused:this.bandwidthPaused},
