@@ -380,6 +380,122 @@ pub fn get(root:&Path,id:u64,mut out:impl Write)->Result<()>{
     out.write_all(&raw.ok_or_else(||invalid("receipt not archived"))?)?;out.flush()?;Ok(())
 }
 
+
+// Controlled offline write-path comparison. Both sinks retain the same source
+// bytes; SQLite additionally maintains its decoded rows. No live cutover.
+#[derive(Default,Serialize)]
+#[serde(rename_all="camelCase")]
+struct BenchStats{records:u64,batches:u64,raw_bytes:u64,event_rows:u64,write_ms:f64,decode_ms:f64,p50_batch_ms:f64,p95_batch_ms:f64,p99_batch_ms:f64,max_batch_ms:f64,final_checkpoint_ms:f64,file_bytes:u64}
+fn quantile(samples:&[f64],p:f64)->f64{
+    if samples.is_empty(){return 0.0;}
+    samples[((samples.len() as f64*p).ceil() as usize).saturating_sub(1).min(samples.len()-1)]
+}
+fn finish_stats(s:&mut BenchStats,times:&mut [f64]){
+    times.sort_unstable_by(f64::total_cmp);
+    s.p50_batch_ms=quantile(times,0.50);s.p95_batch_ms=quantile(times,0.95);
+    s.p99_batch_ms=quantile(times,0.99);s.max_batch_ms=times.last().copied().unwrap_or(0.0);
+}
+fn bounded_records(source:&Source,after:u64,limit:u64)->Result<Vec<Record>>{
+    let mut q=source.db.prepare_cached("SELECT id,sha256,raw FROM receipts WHERE id>?1 ORDER BY id LIMIT ?2")?;
+    let mut rows=q.query(rusqlite::params![after,limit])?;
+    let mut records=Vec::new();let mut bytes=BODY_HEADER;
+    while let Some(row)=rows.next()?{
+        let id:u64=row.get(0)?;let sha=parse_hash(&row.get::<_,String>(1)?)?;let raw:Vec<u8>=row.get(2)?;
+        require(!raw.is_empty()&&raw.len()<=MAX_RECEIPT_BYTES,"benchmark receipt bound")?;
+        if bytes+FRAME_HEADER+raw.len()>MAX_PLAIN{break;}
+        bytes+=FRAME_HEADER+raw.len();require(hash(&raw)==sha,"source hash mismatch")?;
+        records.push(Record{id,sha,raw});
+    }
+    Ok(records)
+}
+fn directory_bytes(root:&Path)->Result<u64>{
+    let mut n=0_u64;for entry in fs::read_dir(root)?{let m=entry?.metadata()?;if m.is_file(){n+=m.len();}}
+    Ok(n)
+}
+pub fn benchmark(source_dir:&Path,dest:&Path,after:u64,limit:u64,batch_size:u64)->Result<()>{
+    require((1..=100_000).contains(&limit)&&(1..=super::MAX_BATCH_RECORDS as u64).contains(&batch_size)&&after<=i64::MAX as u64,"benchmark bounds")?;
+    let source=Source::open(source_dir)?;
+    let manifest=source.boundary(after)?;
+    // New directory only. Never overwrite existing evidence or results.
+    fs::create_dir(dest)?;
+    let dest=dest.canonicalize()?;
+    let archive_dir=dest.join("archive");let sqlite_dir=dest.join("sqlite");
+    let mut stats_archive=BenchStats::default();let mut stats_sqlite=BenchStats::default();
+    let mut archive_times=Vec::new();let mut sqlite_times=Vec::new();
+    let started=Instant::now();
+    let mut archive=Archive::open(&archive_dir,Some(&manifest))?;
+    let mut cursor=after;let mut prev_hash=ZERO;
+    while stats_archive.records<limit{
+        let records=bounded_records(&source,cursor,(limit-stats_archive.records).min(batch_size))?;
+        if records.is_empty(){break;}
+        let time=Instant::now();
+        let body=encode_body(cursor,prev_hash,&records)?;let file=encode_file(&body)?;
+        let name=filename(records[0].id,records.last().expect("nonempty").id);
+        atomic_create(&archive.root,&name,&file)?;
+        let checked=read_segment(&archive.root.join(&name),cursor,prev_hash)?;
+        require(checked.records.len()==records.len()&&checked.records.iter().zip(&records).all(|(a,b)|a.id==b.id&&a.sha==b.sha&&a.raw==b.raw),"benchmark archive readback mismatch")?;
+        archive.advance_head(Head{last_id:checked.info.last_id,plain_sha256:hex::encode(checked.digest),
+            records:stats_archive.records+records.len() as u64,segments:stats_archive.batches+1})?;
+        let ms=time.elapsed().as_secs_f64()*1000.0;archive_times.push(ms);stats_archive.write_ms+=ms;
+        stats_archive.records+=records.len() as u64;stats_archive.batches+=1;stats_archive.raw_bytes+=checked.info.raw_bytes;
+        cursor=checked.info.last_id;prev_hash=checked.digest;
+    }
+    require(stats_archive.records==limit,"source range shorter than requested")?;
+    let archive_elapsed=started.elapsed().as_secs_f64();
+    let mut replay=Replay::default();let scan=archive.scan(false,|s|source_compare(&source,s,&mut replay))?;
+    require(scan.records==limit&&replay.records==limit&&replay.source_mismatches==0&&replay.decoder_mismatches==0&&replay.event_row_mismatches==0,"benchmark archive parity failed")?;
+    stats_archive.event_rows=replay.events;stats_archive.file_bytes=directory_bytes(&archive_dir)?;
+    finish_stats(&mut stats_archive,&mut archive_times);
+    let archive_last=cursor;drop(archive);
+    let started=Instant::now();
+    let (mut db,lock)=super::open_database(&sqlite_dir)?;
+    cursor=after;
+    while stats_sqlite.records<limit{
+        let records=bounded_records(&source,cursor,(limit-stats_sqlite.records).min(batch_size))?;
+        if records.is_empty(){break;}
+        cursor=records.last().expect("nonempty").id;
+        let time=Instant::now();let n=records.len() as u64;
+        stats_sqlite.raw_bytes+=records.iter().map(|r|r.raw.len() as u64).sum::<u64>();
+        let prepared=records.into_iter().map(|r|Prepared::from_raw(r.raw)).collect::<std::result::Result<Vec<_>,_>>()?;
+        require(prepared.iter().map(Prepared::weight).sum::<usize>()<=super::MAX_BATCH_BYTES,"benchmark batch weight exceeds live bound")?;
+        stats_sqlite.decode_ms+=time.elapsed().as_secs_f64()*1000.0;
+        let time=Instant::now();
+        let (result,_,_)=super::write_profiled_batch(&mut db,prepared)?;
+        let ms=time.elapsed().as_secs_f64()*1000.0;sqlite_times.push(ms);stats_sqlite.write_ms+=ms;
+        require(result.inserted_receipts==n&&result.duplicate_receipts==0,"benchmark SQLite unexpected duplicate")?;
+        stats_sqlite.records+=result.inserted_receipts;stats_sqlite.event_rows+=result.inserted_events;stats_sqlite.batches+=1;
+    }
+    let time=Instant::now();
+    let (busy,_,_):(i64,i64,i64)=db.query_row("PRAGMA wal_checkpoint(TRUNCATE)",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+    require(busy==0,"benchmark final checkpoint busy")?;
+    stats_sqlite.final_checkpoint_ms=time.elapsed().as_secs_f64()*1000.0;
+    let sqlite_elapsed=started.elapsed().as_secs_f64();
+    let verified=super::verify_database(&db)?;
+    require(verified.passed&&stats_sqlite.records==limit&&cursor==archive_last&&stats_sqlite.raw_bytes==stats_archive.raw_bytes&&stats_sqlite.event_rows==replay.events,"benchmark SQLite verification failed")?;
+    // Compare every receipt against the source, not just counts or hashes.
+    {
+        let mut q=source.db.prepare("SELECT sha256,raw FROM receipts WHERE id>?1 AND id<=?2 ORDER BY id")?;
+        let mut old=q.query(rusqlite::params![after,cursor])?;
+        let mut q=db.prepare("SELECT sha256,raw FROM receipts ORDER BY id")?;
+        let mut new=q.query([])?;
+        while let Some(r)=old.next()?{
+            let Some(n)=new.next()?else{return Err(invalid("benchmark SQLite missing receipt"));};
+            require(r.get::<_,String>(0)?==n.get::<_,String>(0)?&&r.get::<_,Vec<u8>>(1)?==n.get::<_,Vec<u8>>(1)?,"benchmark SQLite source mismatch")?;
+        }
+        require(new.next()?.is_none(),"benchmark SQLite extra receipt")?;
+    }
+    drop(db);drop(lock);stats_sqlite.file_bytes=directory_bytes(&sqlite_dir)?;
+    finish_stats(&mut stats_sqlite,&mut sqlite_times);
+    report(serde_json::json!({"scope":"REAL_OFFLINE_DURABLE_STORAGE_COMPARISON","initialAfter":after,"lastId":cursor,"batchSize":batch_size,
+        "archive":stats_archive,"sqliteFull":stats_sqlite,"archiveElapsedSeconds":archive_elapsed,"sqliteElapsedSeconds":sqlite_elapsed,
+        "archiveRecordsPerSecond":limit as f64/archive_elapsed.max(0.000001),"sqliteRecordsPerSecond":limit as f64/sqlite_elapsed.max(0.000001),
+        "archiveSourceAndDecoderParity":true,"sqliteSourceAndInternalParity":true,"liveCutover":false,
+        "limitations":["Archive retains exact raw evidence with checksums; SQLite also stores and indexes decoded JSON, so capabilities differ.",
+        "Sequential offline trials on new storage, not concurrent live workloads. Archive trial runs first. Read cache and final checkpoint affect comparison.",
+        "Per-batch archive time includes compression and readback; SQLite write time excludes decoding, final checkpoint reported separately.",
+        "Does not benchmark PostgreSQL or RocksDB, full production database contention, power-loss recovery, or historical query latency."]}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;

@@ -5,11 +5,12 @@ use std::{error::Error,io,path::Path};
 fn main()->Result<(),Box<dyn Error>>{
     let args:Vec<_>=std::env::args().skip(1).collect();
     match args.as_slice(){
+        [cmd,source,root,after,limit,batch] if cmd=="benchmark"=>archive::benchmark(Path::new(source),Path::new(root),after.parse()?,limit.parse()?,batch.parse()?),
         [cmd,source,root,after,limit] if cmd=="export"=>archive::export(Path::new(source),Path::new(root),after.parse()?,limit.parse()?),
         [cmd,root] if cmd=="verify"=>archive::verify(Path::new(root)),
         [cmd,source,root] if cmd=="verify-source"=>archive::verify_source(Path::new(source),Path::new(root)),
         [cmd,root] if cmd=="index"=>archive::index(Path::new(root)),
         [cmd,root,id] if cmd=="get"=>archive::get(Path::new(root),id.parse()?,io::stdout().lock()),
-        _=>Err("usage: meme-archive export SOURCE_DIR ARCHIVE_DIR INITIAL_AFTER LIMIT | verify ARCHIVE_DIR | verify-source SOURCE_DIR ARCHIVE_DIR | index ARCHIVE_DIR | get ARCHIVE_DIR ID".into()),
+        _=>Err("usage: meme-archive benchmark SOURCE_DIR NEW_DEST AFTER LIMIT BATCH | export SOURCE_DIR ARCHIVE_DIR INITIAL_AFTER LIMIT | verify ARCHIVE_DIR | verify-source SOURCE_DIR ARCHIVE_DIR | index ARCHIVE_DIR | get ARCHIVE_DIR ID".into()),
     }
 }
