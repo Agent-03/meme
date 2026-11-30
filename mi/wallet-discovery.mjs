@@ -27,7 +27,7 @@ export function researchSummary(wallet,rows,b,a){
  const pnl=x=>x.length?sum(x.map(r=>r.pnlUsd)):null;
  const mints=new Set(outcomes.map(x=>x.mint)).size;
  const matchShare=sales?n/sales:null;
- const seen=new Set(early.map(x=>x.mint)),newMintPnl=new Map();
+ const seen=new Set(rows.filter(r=>r.slot<cut).map(r=>r.mint)),newMintPnl=new Map();
  for(const r of late)if(!seen.has(r.mint))newMintPnl.set(r.mint,(newMintPnl.get(r.mint)||0)+r.pnlUsd);
  const independentCandidateValues=[...newMintPnl.values()];
  const mintWins=independentCandidateValues.filter(x=>x>0).length,mintLosses=independentCandidateValues.filter(x=>x<0).length;
@@ -43,8 +43,8 @@ export function researchSummary(wallet,rows,b,a){
   whale:whale&&whale.usd>=1000?whale:null,systematic:!!fixed,systematicQuote:fixed?.quote??null,fast,
   qualification:{status:eligible?'DESCRIPTIVE_RESEARCH_ELIGIBLE':'INSUFFICIENT_OR_FAILED_GATES',gates,
    pricedMatchedSells:n,saleEvents:sales,matchShare,matchedMints:mints,earlyGrossUsd:pnl(early),lateGrossUsd:pnl(late),
-   holdoutNewMints:newMintPnl.size,holdoutMintWins:mintWins,holdoutMintLosses:mintLosses,exploratorySignP:exploratoryP,
-   statisticalNote:'Chronological split uses matched outcomes; unadjusted exploratory sign tail on new-mint outcomes. Dependence, selection bias and multiple testing are not controlled; not verified statistical significance.',
+   holdoutNewMints:newMintPnl.size,holdoutDefinition:'NO_OBSERVED_ACTIVITY_BEFORE_SPLIT_SLOT',holdoutMintWins:mintWins,holdoutMintLosses:mintLosses,exploratorySignP:exploratoryP,
+   statisticalNote:'Chronological split uses matched outcomes; new mints must have no earlier observed activity. Unadjusted exploratory sign tail on new-mint outcomes. Dependence, selection bias and multiple testing are not controlled; not verified statistical significance.',
    grossPnlUsd:a.observedGrossPnlUsd,grossReturn:a.observedGrossReturn,netProfitVerified:false,statisticalEdgeVerified:false},
   note:'Research defaults, not proof of bot activity, profitability or statistical significance.'};
 }
