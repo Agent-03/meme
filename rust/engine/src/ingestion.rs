@@ -533,9 +533,9 @@ pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Mo
         _=&mut rpc=>{r_done=true;failed=true;},
     }
     let _=local_stop.send(true);
-    if !p_done{failed| = !matches!(producer.await,Ok(Ok(())));}
-    if !r_done{failed| = !matches!(rpc.await,Ok(Ok(())));}
-    if !w_done{failed| = !matches!(pipe.await,Ok(Ok(())));}
+    if !p_done{failed |= !matches!(producer.await,Ok(Ok(())));}
+    if !r_done{failed |= !matches!(rpc.await,Ok(Ok(())));}
+    if !w_done{failed |= !matches!(pipe.await,Ok(Ok(())));}
     m.update(|s|{s.connected=false;s.acknowledged_subscriptions=0;s.pipeline_failed=failed;
         s.connection_state=if failed{"FAILED"}else{"STOPPED"};
         if failed{s.last_issue=Some("COLLECTION_PIPELINE_FAILED");s.coverage_gaps+=1;}});
