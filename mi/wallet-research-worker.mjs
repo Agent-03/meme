@@ -3,10 +3,12 @@ import {DatabaseSync} from 'node:sqlite';
 import {parentPort,workerData} from 'node:worker_threads';
 import {accountObservedTrades} from './wallet-accounting.mjs';
 import {fingerprint,compareFingerprints} from './wallet-fingerprint.mjs';
+import {forwardEvidence} from './wallet-forward-evidence.mjs';
 import {researchSummary} from './wallet-discovery.mjs';
 const db=new DatabaseSync(workerData.file,{readOnly:true});
 db.exec('PRAGMA busy_timeout=3000; PRAGMA query_only=ON');
 const MAX=50000,cache=new Map();let cachedRows=0;
+const cohortQuery=db.prepare('SELECT selected_at AS selectedAt,cutoff_slot AS cutoffSlot,observations AS selectedObservations FROM wallet_forward_cohort WHERE wallet=?');
 const profile=db.prepare('SELECT buys+sells AS n FROM wallet_profiles WHERE wallet=?');
 const delta=db.prepare('SELECT rowid AS id,record FROM wallet_receipts WHERE wallet=? AND rowid>? ORDER BY rowid LIMIT ?');
 const full=db.prepare('SELECT rowid AS id,record FROM wallet_receipts WHERE wallet=? ORDER BY rowid LIMIT ?');
@@ -14,7 +16,7 @@ function evict(){while(cache.size>256||cachedRows>100000){const k=cache.keys().n
 function analyze(wallet){
  db.exec('BEGIN');
  try{
-  const n=profile.get(wallet)?.n??0;
+  const n=profile.get(wallet)?.n??0,cohort=cohortQuery.get(wallet);
   if(n>MAX){db.exec('COMMIT');return {wallet,observations:n,status:'HISTORY_QUERY_LIMIT'}}
   if(!n){db.exec('COMMIT');return null}
   const old=cache.get(wallet);let added=old?delta.all(wallet,old.id,MAX+1):full.all(wallet,MAX+1);
@@ -27,7 +29,7 @@ function analyze(wallet){
   if(old){cachedRows-=old.rows.length;cache.delete(wallet)}
   cache.set(wallet,{rows,id});cachedRows+=rows.length;evict();
   const a=accountObservedTrades(rows),b=fingerprint(rows,a);
-  return {...researchSummary(wallet,rows,b,a),compute:{incrementalRead:incremental,receiptsRead:added.length}};
+  return {...researchSummary(wallet,rows,b,a),maxObservedSlot:rows.reduce((n,r)=>Math.max(n,r.slot),0),forward:forwardEvidence(rows,cohort),compute:{incrementalRead:incremental,receiptsRead:added.length}};
  }catch(e){try{db.exec('ROLLBACK')}catch{}throw e}
 }
 // All current eligible profiles enter deterministic sorted neighborhoods.
