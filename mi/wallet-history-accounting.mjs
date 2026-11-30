@@ -91,7 +91,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
 export function reconstructHistory(records,{includeExternalTransfers=false}={}){
  const rows=[...records].sort((a,b)=>a.slot-b.slot||a.signature.localeCompare(b.signature));
  const slotCounts=new Map();for(const r of rows)slotCounts.set(r.slot,(slotCounts.get(r.slot)||0)+1);
- const states=new Map();let matched=0,unknown=0,net=0n,fees=0n,failedFees=0n,breaks=0,ambiguous=0,eligible=0,missing=0;
+ const states=new Map();let matched=0,unknown=0,net=0n,fees=0n,failedFees=0n,breaks=0,ambiguous=0,eligible=0,missing=0,unclassifiedDisposals=0,unknownOpeningBasis=0;
  const outcomes=[];
  const reset=s=>{s.lots=[];s.qty=0n};
  for(const r of rows){
@@ -103,15 +103,20 @@ export function reconstructHistory(records,{includeExternalTransfers=false}={}){
    if(t.mint===SOL)continue;
    let s=states.get(t.mint);if(!s){s={mint:t.mint,lots:[],qty:0n,accounts:new Map(),discontinuities:0};states.set(t.mint,s)}
    let consistent=ordered;
+   const opening=new Map(s.accounts);
    for(const a of t.accounts){
     if(s.accounts.has(a.address)&&s.accounts.get(a.address)!==a.preRaw){consistent=false;breaks++;s.discontinuities++}
     // An unseen account with nonzero opening inventory has unknown basis.
     if(!s.accounts.has(a.address)&&a.preRaw!=='0')consistent=false;
-    s.accounts.set(a.address,a.postRaw);
+    opening.set(a.address,a.preRaw);s.accounts.set(a.address,a.postRaw);
    }
    const tr=r.trade?.mint===t.mint&&(includeExternalTransfers||r.trade.attribution!=='TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS')?r.trade:null;
+   if(tr)eligible++;
+   const preTotal=[...opening.values()].reduce((n,x)=>n+BigInt(x),0n);
+   if(preTotal!==s.qty){consistent=false;unknownOpeningBasis++}
+   if(!tr&&BigInt(t.delta)<0n)unclassifiedDisposals++;
    if(!consistent||!tr&&t.delta!=='0'){reset(s);if(tr?.side==='sell')unknown++;continue}
-   if(!tr)continue;eligible++;
+   if(!tr)continue;
    const q=BigInt(tr.baseRaw),cash=BigInt(tr.cashLamports);
    if(tr.side==='buy'){s.lots.push({q,cash,blockTime:r.blockTime});s.qty+=q;continue}
    if(q>s.qty){unknown++;reset(s);continue}
@@ -122,7 +127,7 @@ export function reconstructHistory(records,{includeExternalTransfers=false}={}){
  }
  return {version:HISTORY_VERSION,includeExternalTransfers,transactions:rows.length,cashFlowCandidates:eligible,matchedSales:matched,unknownSales:unknown,
   matchedCashFlowPnlLamports:matched?net.toString():null,networkFeesLamports:fees.toString(),failedTransactionFeesLamports:failedFees.toString(),
-  discontinuities:breaks,ambiguousTransactions:ambiguous,partialTransactions:missing,netProfitVerified:false,inventoryVerified:false,
+  discontinuities:breaks,ambiguousTransactions:ambiguous,partialTransactions:missing,unclassifiedDisposals,unknownOpeningBasis,netProfitVerified:false,inventoryVerified:false,
   positions:[...states.values()].map(s=>({mint:s.mint,knownObservedRaw:s.qty.toString(),lastTouchedAccounts:[...s.accounts].map(([address,raw])=>({address,raw})),discontinuities:s.discontinuities})),outcomes,
   note:'Conditional SOL cash-flow FIFO of isolated direct swaps; missing address/owned-account history and unknown basis remain. Fees already included in cash flows, not deducted twice. Failed fees separately reported. Not lifetime net profit.'};
 }
