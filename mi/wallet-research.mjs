@@ -1,7 +1,7 @@
 import {accountObservedTrades} from './wallet-accounting.mjs';
 import {fingerprint} from './wallet-fingerprint.mjs';
 import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
-import {reconcileTransaction} from './wallet-reconcile.mjs';
+import {reconcileTransaction,compareObservedFlows} from './wallet-reconcile.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 const VERSION='MI4C-DISC-1',MAX=50000;
@@ -66,7 +66,9 @@ export class WalletResearch{
   if(this.closed||this.now()-this.lastScan<1000)return;
   this.lastScan=this.now();
   try{
+   const started=performance.now();let processed=0;
    for(const p of new Map([...this.st.dirtyRecent.all(VERSION),...this.st.dirty.all(VERSION)].map(p=>[p.wallet,p])).values()){
+    if(processed&&performance.now()-started>25)break;processed++;
     if(p.n>MAX){this.st.save.run(p.wallet,p.n,VERSION,0,null,0,0,0,null,JSON.stringify({wallet:p.wallet,observations:p.n,status:'HISTORY_QUERY_LIMIT'}));continue}
     const rows=this.store.st.rows.all(p.wallet,MAX+1).map(r=>JSON.parse(r.record));
     if(!rows.length||rows.length>MAX)continue;
@@ -111,6 +113,7 @@ export class WalletResearch{
    let accepted=0;
    for(const wallet of wallets){
     const r=reconcileTransaction(tx,{...ctx,wallet});if(!r)continue;
+    r.observedFlowComparison=compareObservedFlows(r,rows.filter(x=>x.wallet===wallet&&x.slot===ctx.slot));
     this.st.saveRecon.run(ctx.signature,wallet,JSON.stringify(r),this.now());accepted++;
    }
    if(accepted){
