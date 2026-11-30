@@ -126,7 +126,7 @@ export class WalletHistory{
    else{const raw=this.st.raw.get(task.signature);if(raw?.slot===task.slot){try{if(this.addEvidence(JSON.parse(raw.record),task.wallet,task.signature,task.slot))status='REPROCESSED'}catch{this.counters.errors++}}}
    this.reprocessSt.finish.run(status,task.wallet,task.signature,HISTORY_VERSION);processed++;
    if(performance.now()-start>=25)break;
-  }});return processed}catch{this.counters.errors++;return 0}
+  }});if(processed)this.reprocessStatus=null;return processed}catch{this.counters.errors++;return 0}
  }
  reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return this.reprocessStatus}
  auto(){
