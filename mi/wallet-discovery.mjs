@@ -1,6 +1,17 @@
 // MI.4C-DISC: descriptive research only, no trading recommendations.
 import {compareFingerprints} from './wallet-fingerprint.mjs';
 const sum=xs=>xs.reduce((a,b)=>a+b,0);
+// Exact binomial upper tail, evaluated in log space to avoid overflow.
+// Exploratory only: mint outcomes need not be independent.
+export function signTail(wins,losses){
+ const n=wins+losses;if(!n)return null;
+ let log=-n*Math.log(2),tail=0;
+ for(let i=0;i<=n;i++){
+  if(i>=wins)tail+=Math.exp(log);
+  if(i<n)log+=Math.log(n-i)-Math.log(i+1);
+ }
+ return Math.min(1,tail);
+}
 export function researchSummary(wallet,rows,b,a){
  const tx=new Map();
  for(const r of rows){if(r.side!=='buy')continue;let t=tx.get(r.signature);
@@ -16,6 +27,11 @@ export function researchSummary(wallet,rows,b,a){
  const pnl=x=>x.length?sum(x.map(r=>r.pnlUsd)):null;
  const mints=new Set(outcomes.map(x=>x.mint)).size;
  const matchShare=sales?n/sales:null;
+ const seen=new Set(early.map(x=>x.mint)),newMintPnl=new Map();
+ for(const r of late)if(!seen.has(r.mint))newMintPnl.set(r.mint,(newMintPnl.get(r.mint)||0)+r.pnlUsd);
+ const independentCandidateValues=[...newMintPnl.values()];
+ const mintWins=independentCandidateValues.filter(x=>x>0).length,mintLosses=independentCandidateValues.filter(x=>x<0).length;
+ const exploratoryP=signTail(mintWins,mintLosses);
  const gates={sample:n>=30,diversity:mints>=10,matchCoverage:matchShare!==null&&matchShare>=.8,
   chronologicalConsistency:early.length>=15&&late.length>=15&&pnl(early)>0&&pnl(late)>0};
  const eligible=Object.values(gates).every(Boolean);
@@ -26,6 +42,8 @@ export function researchSummary(wallet,rows,b,a){
   whale:whale&&whale.usd>=1000?whale:null,systematic:!!fixed,fast,
   qualification:{status:eligible?'DESCRIPTIVE_RESEARCH_ELIGIBLE':'INSUFFICIENT_OR_FAILED_GATES',gates,
    pricedMatchedSells:n,saleEvents:sales,matchShare,matchedMints:mints,earlyGrossUsd:pnl(early),lateGrossUsd:pnl(late),
+   holdoutNewMints:newMintPnl.size,holdoutMintWins:mintWins,holdoutMintLosses:mintLosses,exploratorySignP:exploratoryP,
+   statisticalNote:'Chronological split uses matched outcomes; unadjusted exploratory sign tail on new-mint outcomes. Dependence, selection bias and multiple testing are not controlled; not verified statistical significance.',
    grossPnlUsd:a.observedGrossPnlUsd,grossReturn:a.observedGrossReturn,netProfitVerified:false,statisticalEdgeVerified:false},
   note:'Research defaults, not proof of bot activity, profitability or statistical significance.'};
 }
