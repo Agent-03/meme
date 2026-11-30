@@ -109,3 +109,67 @@ or profitable trader.
     npm.cmd run mi:fingerprint:test
     npm.cmd run mi:wallet:test
     npm.cmd run mi:test
+
+## MI.4C-DISC — automatic wallet research and workspace
+
+The existing SQLite wallet DB receives additive research, watchlist,
+reconciliation-job and confirmed-evidence tables. No reset or history
+redownload is necessary. The research index updates automatically in
+bounded bursts, alternating recent and old records. Up to 50,000 receipts
+per wallet are eligible for the full-history research query; larger
+histories are explicitly excluded rather than truncated into a ranking.
+Research categories show the top 50 indexed results, not all wallets.
+
+- Large purchases: aggregate priced buy events by participant/signature;
+  flag the largest observed transaction per wallet at $1,000 gross or more.
+  Gross event amount is not actual wallet expenditure.
+- Fixed-size discovery: fingerprint modal share >=80% with the same exact
+  quote size observed on at least five distinct transaction signatures.
+- Rapid activity: >=10 transactions in positive-span segments, >=10 seconds
+  of observed span and >=20 transactions per observed minute.
+- Research leaderboard: rank by conditional observed matched gross USD P&L
+  only when >=30 priced matched sales, >=10 matched mints, >=80% of sell
+  events matched and priced, positive earlier/later chronological halves
+  with >=15 sales each, and >=10 non-tied new-mint holdout outcomes with
+  unadjusted exploratory sign-tail p <=0.05. These are descriptive screens;
+  selection bias, multiple comparisons, dependence, fees and complete
+  inventory remain unresolved. Not a statistically verified edge.
+- Clusters: deterministic greedy complete-link grouping within the 40 most
+  recently active indexed eligible fingerprints, at least four shared
+  feature dimensions and minimum pairwise similarity 0.85. No ownership or
+  coordination inference.
+- Watchlist: durable local preferences. Automatically enrich future
+  accepted observed receipts, plus up to ten recent receipts on add.
+  This is not a dedicated all-venue wallet subscription.
+- Reconciliation: large and watched trades queue automatically, and
+  already-available full transactions are used directly. Native RPC
+  lookups share the configured collector scheduler, with no new spending
+  cap or external analytics API. Evidence verifies matching signature,
+  slot, transaction success, account keys, native balances, attributed
+  token balances and payer fee. Missing account sides require creation/
+  closure evidence. Compare expected gross net asset changes with
+  confirmed transaction-wide account deltas, not per-swap spend or net
+  P&L. SOL comparison includes wrapped SOL and excludes network fee;
+  rent, tips, transfers and other instructions may remain.
+- UI: compact black/gray desktop workspace, discovery categories,
+  persistent watchlist, tabbed inspector, stable keyed participant rows,
+  reconciliation requests and evidence display.
+
+Endpoints:
+    GET /api/mi/wallet-research
+    GET /api/mi/wallet-reconciliation?address=...
+    POST /api/mi/wallet-watch  {wallet,watching}
+    POST /api/mi/wallet-reconcile  {wallet,signature}
+
+Only local preference/observed-transaction lookup POST routes are added.
+No trade routes or execution. Existing Helius configuration is unchanged.
+
+    npm.cmd run mi:discovery:test
+    npm.cmd run mi:wallet:test
+    npm.cmd run mi:test
+
+Four pure calculation regressions were executed in an isolated JS
+runtime; the exact database schema and 25 research prepared statements
+were checked in Node 22.16 with a separate SQLite harness, including
+deduplication, priority, watchlist, reconciliation records and restart.
+Full Node integration and live mainnet acceptance remain separate tests.
