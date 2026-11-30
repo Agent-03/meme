@@ -28,10 +28,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             }}
         });
         let recovery=config.live.clone().map(|settings|tokio::spawn(meme_engine::token_recovery::run(
-            settings,storage.clone(),token_monitor,stop_tx.subscribe())));
+            settings,storage.clone(),token_monitor,state.ingestion(),stop_tx.subscribe())));
         drop(storage);
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5R engine started");
+            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5P engine started");
         let signal_tx = stop_tx.clone();
         let http = axum::serve(listener,router(state)).with_graceful_shutdown(async move{
             shutdown_signal().await;
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Err(std::io::Error::other("collector failed"));
             }
         }
-        tracing::info!("RUST.5R stopped");
+        tracing::info!("RUST.5P stopped");
         http
     });
     let closed = store.close();

@@ -1,6 +1,6 @@
 //! Independent bounded enrichment worker. Only Helius native account reads and
 //! content-addressed metadata. Every result is a durable source receipt.
-use crate::{ingestion::Settings,token_identity as ident,tokens::{self,Job,Monitor}};
+use crate::{ingestion::{Settings,Monitor as IntakeMonitor},token_identity as ident,tokens::{self,Job,Monitor}};
 use meme_storage::{Handle,Prepared};
 use serde_json::{json,Value};
 use std::{collections::HashMap,net::{IpAddr,Ipv4Addr,SocketAddr},time::Duration};
@@ -72,22 +72,23 @@ async fn persist(store:&Handle,records:Vec<Value>)->bool{
     let mut batch=Vec::new();let mut weight=0;
     for p in prepared{
         if !batch.is_empty()&&(batch.len()>=meme_storage::MAX_BATCH_RECORDS||weight+p.weight()>meme_storage::MAX_BATCH_BYTES){
-            if store.submit(std::mem::take(&mut batch)).await.is_err(){return false;}weight=0;
+            if store.submit_enrichment(std::mem::take(&mut batch)).await.is_err(){return false;}weight=0;
         }
         weight+=p.weight();batch.push(p);
     }
-    batch.is_empty()||store.submit(batch).await.is_ok()
+    batch.is_empty()||store.submit_enrichment(batch).await.is_ok()
 }
 fn error(job:&Job,reason:&str)->Value{json!({"type":"rust_token_recovery_error","source":"RUST_TOKEN_RECOVERY","at":tokens::now(),"kind":job.kind,"key":job.key,"reason":reason,"coverageComplete":false})}
-async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
+async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,intake:IntakeMonitor,mut stop:watch::Receiver<bool>){
     let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
     let mut recent=HashMap::<(String,String),i64>::new();
     let mut rpc_next=0_i64;
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
         let jobs=monitor.jobs();
-        let count=if settings.rpc_per_minute>=120{48}else{24};
-        let mut selected:Vec<_>=jobs.iter().filter(|j|j.kind=="vaults").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(8).cloned().collect();
+        let pressure=under_pressure(&intake,&store);
+        let count=if pressure{12}else if settings.rpc_per_minute>=120{48}else{24};
+        let mut selected:Vec<_>=jobs.iter().filter(|j|j.kind=="vaults").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(if pressure{0}else{8}).cloned().collect();
         let remaining=count-selected.len();
         selected.extend(jobs.iter().filter(|j|j.kind=="mint"||j.kind=="pool").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(remaining).cloned());
         if settings.rpc_per_minute>0&&!selected.is_empty()&&at>=rpc_next{
@@ -110,23 +111,28 @@ async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,mut stop:wa
                     records.push(response.unwrap_or_else(||error(job,if rate_limited{"RPC_RATE_LIMITED"}else{"RPC_ACCOUNT_UNAVAILABLE"})));
                 }
             }
-            rpc_next=tokens::now()+if limited{60_000}else{(120_000/settings.rpc_per_minute.max(1) as i64).max(1000)};
+            rpc_next=tokens::now()+if limited{60_000}else{(120_000/settings.rpc_per_minute.max(1) as i64).max(if pressure{3000}else{1000})};
             if !persist(&store,records).await{return;}
         }
         tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
     }
 }
-async fn metadata_lane(store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
+async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut stop:watch::Receiver<bool>){
     let mut recent=HashMap::<String,i64>::new();
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
-        let jobs:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).take(8).collect();
+        let pressure=under_pressure(&intake,&store);
+        let jobs:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).take(if pressure{2}else{8}).collect();
         for j in &jobs{recent.insert(j.key.clone(),at+60_000);}
         let records=futures_util::future::join_all(jobs.iter().map(|job|async{metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"))})).await;
         if !persist(&store,records).await{return;}
-        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
+        tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(if pressure{2000}else{500}))=>{}}
     }
 }
-pub async fn run(settings:Settings,store:Handle,monitor:Monitor,stop:watch::Receiver<bool>){
-    tokio::join!(account_lane(settings,store.clone(),monitor.clone(),stop.clone()),metadata_lane(store,monitor,stop));
+fn under_pressure(intake:&IntakeMonitor,store:&Handle)->bool{
+    let live=intake.snapshot();let storage=store.status();
+    live.input_queue_depth>=live.input_queue_capacity/2||live.prepared_queue_depth>=live.prepared_queue_capacity||storage.queued_batches>0||storage.metrics.last_commit_ms>100.0
+}
+pub async fn run(settings:Settings,store:Handle,monitor:Monitor,intake:IntakeMonitor,stop:watch::Receiver<bool>){
+    tokio::join!(account_lane(settings,store.clone(),monitor.clone(),intake.clone(),stop.clone()),metadata_lane(store,monitor,intake,stop));
 }

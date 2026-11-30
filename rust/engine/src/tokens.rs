@@ -54,6 +54,11 @@ END;
 CREATE INDEX pool_mint ON pool(mint,slot);
 PRAGMA user_version=3;
 "#;
+const MIGRATION_4:&str=r#"
+ALTER TABLE recovery ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE recovery ADD COLUMN last_reason TEXT;
+PRAGMA user_version=4;
+"#;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 pub fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64}
 #[derive(Clone,Debug,Serialize)]
@@ -81,7 +86,7 @@ pub struct Status {
     pub healthy:bool,pub cursor:i64,pub source_high_water:i64,pub lag_receipts:i64,pub indexed_tokens:u64,pub indexed_trades:u64,
     pub pending_events:u64,pub recovery_jobs:u64,pub visible_tokens:usize,pub qualified_tokens:usize,pub counters:HashMap<String,u64>,
     pub snapshot_at_ms:i64,pub last_error:Option<&'static str>,pub coverage_complete:bool,
-    pub rejection_counts:HashMap<String,u64>,pub recovery_by_kind:HashMap<String,u64>,pub snapshot_ms:f64,pub event_states:HashMap<String,u64>,
+    pub rejection_counts:HashMap<String,u64>,pub recovery_by_kind:HashMap<String,u64>,pub snapshot_ms:f64,pub event_states:HashMap<String,u64>,pub recovery_retry_reasons:HashMap<String,u64>,pub due_recovery_jobs:u64,
 }
 #[derive(Clone,Debug)]
 pub struct Job{pub kind:String,pub key:String,pub uri:Option<String>}
@@ -100,11 +105,18 @@ fn bump(tx:&Transaction<'_>,name:&str,n:u64)->Result<()>{
     tx.execute("INSERT INTO counters VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",params![name,n])?;Ok(())
 }
 fn recover(tx:&Transaction<'_>,kind:&str,key:&str,uri:Option<&str>,priority:i64)->Result<()>{
-    tx.execute("INSERT INTO recovery(kind,key,uri,priority) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,key) DO UPDATE SET uri=excluded.uri,priority=max(recovery.priority,excluded.priority),next_at=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.next_at END",params![kind,key,uri,priority])?;Ok(())
+    tx.execute("INSERT INTO recovery(kind,key,uri,priority) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,key) DO UPDATE SET uri=excluded.uri,priority=max(recovery.priority,excluded.priority),next_at=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.next_at END,attempts=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.attempts END,last_reason=CASE WHEN recovery.uri IS NOT excluded.uri THEN NULL ELSE recovery.last_reason END",params![kind,key,uri,priority])?;Ok(())
 }
-fn retry(tx:&Transaction<'_>,kind:&str,key:&str,at:i64)->Result<()>{
-    let delay=if kind=="metadata"{60_000}else if kind=="vaults"{30_000}else{120_000};
-    tx.execute("UPDATE recovery SET next_at=?3 WHERE kind=?1 AND key=?2",params![kind,key,at+delay])?;Ok(())
+fn retry(tx:&Transaction<'_>,kind:&str,key:&str,at:i64,reason:&str)->Result<()>{
+    // Persist exponential retry backoff. A provider outage or noncanonical
+    // account cannot generate a hot retry loop on every new observation.
+    let attempts:Option<i64>=tx.query_row("SELECT attempts FROM recovery WHERE kind=?1 AND key=?2",params![kind,key],|r|r.get(0)).optional()?;
+    if let Some(n)=attempts{
+        let base=match kind{"metadata"=>60_000,"vaults"=>30_000,_=>120_000};
+        let delay=(base*2_i64.pow(n.clamp(0,5) as u32)).min(3_600_000);
+        tx.execute("UPDATE recovery SET next_at=?3,attempts=min(attempts+1,32),last_reason=?4 WHERE kind=?1 AND key=?2",params![kind,key,at+delay,reason])?;
+    }
+    Ok(())
 }
 fn remove_job(tx:&Transaction<'_>,kind:&str,key:&str)->Result<()>{tx.execute("DELETE FROM recovery WHERE kind=?1 AND key=?2",params![kind,key])?;Ok(())}
 fn strf<'a>(v:&'a Value,k:&str)->Option<&'a str>{v[k].as_str()}
@@ -135,7 +147,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
     if exists{
-        if id!=APP||!(1..=3).contains(&v){return Err(sql_err("foreign token index"));}
+        if id!=APP||!(1..=4).contains(&v){return Err(sql_err("foreign token index"));}
     }else{
         let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO checkpoint VALUES(1,0,NULL,?1)",[source_path.to_string_lossy().as_ref()])?;tx.commit()?;
@@ -151,6 +163,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
     }
     if v==1||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_2)?;tx.commit()?;}
     if v<3||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_3)?;tx.commit()?;}
+    if v<4||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_4)?;tx.commit()?;}
     Ok((source,db))
 }
 #[derive(Debug)]
@@ -282,7 +295,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
         Some("rust_token_account_recovery")=>{
             let Some(kind)=raw["kind"].as_str()else{return Ok(());};
             let Some(key)=pk(raw,"key")else{return Ok(());};
-            retry(tx,kind,key,at)?;
+            retry(tx,kind,key,at,"ACCOUNT_RESPONSE_PENDING_VALIDATION")?;
             let Some(slot)=raw["result"]["context"]["slot"].as_i64().filter(|s|*s>=0)else{return Ok(());};
             let Some(accounts)=raw["result"]["value"].as_array()else{return Ok(());};
             let expected=match kind{
@@ -297,7 +310,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
                     if let Some(p)=ident::pool_account(key,&accounts[0]){let priority:i64=tx.query_row("SELECT max(COALESCE((SELECT last_seen FROM token WHERE mint=?1),0),COALESCE((SELECT max(chain_at) FROM event WHERE dependency=?2 AND state='PENDING'),0))",params![mint,format!("pool:{key}")],|r|r.get(0))?;
                         recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),priority.max(at-120_000))?;}
-                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;}
+                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;tx.execute("UPDATE recovery SET last_reason='POOL_ACCOUNT_UNVERIFIED' WHERE kind='pool' AND key=?1",[key])?;}
             }else if kind=="mint"{
                 let known=identity(tx,key)?.and_then(|i|i.1);
                 let pool_quote:Option<String>=tx.query_row("SELECT quote FROM pool WHERE mint=?1 ORDER BY slot DESC LIMIT 1",[key],|r|r.get(0)).optional()?;
@@ -323,14 +336,14 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         complete_slot=COALESCE(token.complete_slot,excluded.complete_slot),identity_source=COALESCE(token.identity_source,excluded.identity_source)",
                         params![i.mint,i.curve,i.creator,i.quote,i.supply.map(|v|v.to_string()),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
                     tx.execute("UPDATE token SET supply_read_at=?2,supply_read_slot=?3 WHERE mint=?1 AND (supply_read_slot IS NULL OR supply_read_slot<=?3)",params![key,at,slot])?;
-                    tx.execute("UPDATE recovery SET next_at=?2 WHERE kind='mint' AND key=?1",params![key,at+300_000])?;queue_image(tx,key,i.uri.as_deref())?;
+                    tx.execute("UPDATE recovery SET next_at=?2,attempts=0,last_reason=NULL WHERE kind='mint' AND key=?1",params![key,at+300_000])?;queue_image(tx,key,i.uri.as_deref())?;
                     if let Some(p)=pool{let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pool WHERE address=?1)",[&p],|r|r.get(0))?;if !exists{recover(tx,"pool",&p,None,at)?;}}
                     drain(tx,&format!("mint:{key}"))?;
                     let mut stmt=tx.prepare("SELECT address FROM pool WHERE mint=?1 LIMIT 32")?;
                     let pools=stmt.query_map([key],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                     for p in pools{drain(tx,&format!("pool:{p}"))?;}
                     bump(tx,"mintsRecovered",1)?;
-                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"mintAccountRejected",1)?;}
+                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"mintAccountRejected",1)?;tx.execute("UPDATE recovery SET last_reason='MINT_ACCOUNT_UNVERIFIED' WHERE kind='mint' AND key=?1",[key])?;}
             }else if kind=="vaults"&&accounts.len()==3{
                 if let Some(p)=ident::pool_account(key,&accounts[0]){
                     let addresses=&raw["addresses"];
@@ -338,7 +351,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         if let (Some(base),Some(quote))=(ident::vault_amount(&accounts[1],&p.mint,key),ident::vault_amount(&accounts[2],&p.quote,key)){
                             tx.execute("INSERT INTO vault_snapshot VALUES(?1,?2,?3,?4,?5) ON CONFLICT(pool) DO UPDATE SET base_raw=excluded.base_raw,quote_raw=excluded.quote_raw,slot=excluded.slot,received=excluded.received WHERE excluded.slot>=vault_snapshot.slot",
                                 params![key,base.to_string(),quote.to_string(),slot,at])?;
-                            tx.execute("UPDATE recovery SET next_at=?2 WHERE kind='vaults' AND key=?1",params![key,at+15_000])?;bump(tx,"vaultSnapshots",1)?;
+                            tx.execute("UPDATE recovery SET next_at=?2,attempts=0,last_reason=NULL WHERE kind='vaults' AND key=?1",params![key,at+25_000])?;bump(tx,"vaultSnapshots",1)?;
                         }else{bump(tx,"vaultAccountRejected",1)?;}
                     }
                 }
@@ -346,7 +359,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
         }
         Some("rust_token_metadata")=>{
             let (Some(mint),Some(uri))=(pk(raw,"key"),raw["uri"].as_str())else{return Ok(());};
-            retry(tx,"metadata",mint,at)?;
+            retry(tx,"metadata",mint,at,"METADATA_RESPONSE_PENDING_VALIDATION")?;
             let image=raw["metadata"]["image"].as_str().and_then(|i|ident::metadata_urls(i).into_iter().next());
             if let Some(image)=image{
                 let changed=tx.execute("UPDATE token SET image=?3 WHERE mint=?1 AND uri=?2",params![mint,uri,image])?;
@@ -354,7 +367,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             }else{bump(tx,"metadataRejected",1)?;}
         }
         Some("rust_token_recovery_error")=>{
-            if let (Some(kind),Some(key))=(raw["kind"].as_str(),raw["key"].as_str()){retry(tx,kind,key,at)?;bump(tx,"recoveryErrors",1)?;if raw["reason"]=="RPC_RATE_LIMITED"{bump(tx,"recoveryRateLimited",1)?;}}
+            if let (Some(kind),Some(key))=(raw["kind"].as_str(),raw["key"].as_str()){retry(tx,kind,key,at,raw["reason"].as_str().unwrap_or("RECOVERY_UNAVAILABLE"))?;bump(tx,"recoveryErrors",1)?;if raw["reason"]=="RPC_RATE_LIMITED"{bump(tx,"recoveryRateLimited",1)?;}}
         }
         _=>{}
     }
@@ -480,7 +493,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
     let status=Status{healthy:true,cursor,source_high_water:high,lag_receipts:high.saturating_sub(cursor),
         indexed_tokens:count("SELECT count(*) FROM token")?,indexed_trades:count("SELECT COALESCE((SELECT n FROM event_state_count WHERE state='TRADE'),0)")?,
         pending_events:count("SELECT COALESCE((SELECT n FROM event_state_count WHERE state='PENDING'),0)")?,recovery_jobs:count("SELECT count(*) FROM recovery")?,
-        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,n FROM event_state_count WHERE n>0")?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
+        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,n FROM event_state_count WHERE n>0")?,recovery_retry_reasons:grouped("SELECT last_reason,count(*) FROM recovery WHERE last_reason IS NOT NULL GROUP BY last_reason")?,due_recovery_jobs:db.query_row("SELECT count(*) FROM recovery WHERE next_at<=?1",[at],|r|r.get(0))?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
     Ok(Snapshot{status,tokens,jobs})
 }
 pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<()>{
@@ -548,7 +561,7 @@ mod tests{
     #[test]fn repeated_receipt_occurrences_and_cursor_are_idempotent(){
         let source=Connection::open_in_memory().unwrap();
         source.execute_batch("CREATE TABLE receipts(id INTEGER PRIMARY KEY,sha256 TEXT,signature TEXT,slot TEXT,kind TEXT,raw BLOB,report_json TEXT,event_count INTEGER);").unwrap();
-        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
         db.execute("INSERT INTO checkpoint VALUES(1,0,NULL,'fixture')",[]).unwrap();
         // These are deterministic projection fixtures, not simulated market research.
         let mint=bs58::encode([2_u8;32]).into_string();
@@ -574,11 +587,19 @@ mod tests{
         let duplicates:u64=db.query_row("SELECT n FROM counters WHERE name='duplicateEventOccurrences'",[],|r|r.get(0)).unwrap();assert_eq!(duplicates,2);
         let checkpoint:i64=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0)).unwrap();assert_eq!(checkpoint,4);
     }
+    #[test]fn recovery_retry_backoff_is_persistent_and_bounded(){
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
+        let tx=db.transaction().unwrap();recover(&tx,"pool","test",None,1).unwrap();
+        retry(&tx,"pool","test",1000,"UNAVAILABLE").unwrap();
+        retry(&tx,"pool","test",1000,"UNAVAILABLE").unwrap();
+        let result:(i64,i64)=tx.query_row("SELECT attempts,next_at FROM recovery WHERE key='test'",[],|r|Ok((r.get(0)?,r.get(1)?))).unwrap();
+        assert_eq!(result,(2,241000));tx.commit().unwrap();
+    }
     #[test]fn migration_preserves_existing_checkpoint(){
         let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
-        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
         let cursor:i64=db.query_row("SELECT cursor FROM checkpoint",[],|r|r.get(0)).unwrap();assert_eq!(cursor,42);
-        let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,3);
+        let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,4);
     }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();

@@ -89,3 +89,7 @@ See [RUST.5](migration/RUST5.md) for the derived token index, native account rec
 ## RUST.5R — Token intelligence refinement
 
 See [RUST.5R](migration/RUST5R.md). Existing frontend files remain unchanged. Runtime acceptance must be performed using actual AWS evidence.
+
+## RUST.5P — Performance hardening
+
+See [RUST.5P](migration/RUST5P.md). Existing UI remains unchanged. Profile and validate real live evidence before RUST.6.
