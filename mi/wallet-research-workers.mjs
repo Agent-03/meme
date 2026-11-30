@@ -11,6 +11,7 @@ export class ResearchWorkers{
   db.exec('CREATE TABLE IF NOT EXISTS wallet_research_cluster_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL,record TEXT NOT NULL)');
   this.saveCluster=db.prepare('INSERT OR REPLACE INTO wallet_research_cluster_snapshot VALUES(1,?,?)');
   this.pending=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued,wallet LIMIT 512');
+  this.recent=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued DESC,wallet LIMIT 512');
   this.remove=db.prepare('DELETE FROM wallet_research_dirty WHERE wallet=?');
   this.count=db.prepare('SELECT COUNT(*) AS n FROM wallet_research_dirty');
   this.profile=db.prepare('SELECT buys+sells AS n FROM wallet_profiles WHERE wallet=?');
@@ -58,7 +59,8 @@ export class ResearchWorkers{
    const slot=free.pop();this.nextCluster=now+30000;this.dispatch(slot,{type:'cluster',version:this.version});
   }
   if(!free.length)return;
-  const candidates=this.pending.all().map(x=>x.wallet).filter(w=>!this.inflight.has(w)&&!this.retry.has(w));
+  const old=this.pending.all(),recent=this.recent.all();const ordered=[];for(let i=0;i<Math.max(old.length,recent.length);i++){if(old[i])ordered.push(old[i].wallet);if(recent[i])ordered.push(recent[i].wallet)}
+  const candidates=[...new Set(ordered)].filter(w=>!this.inflight.has(w)&&!this.retry.has(w));
   for(const slot of free){
    const wallets=candidates.splice(0,32);if(!wallets.length)break;
    for(const w of wallets)this.inflight.add(w);
