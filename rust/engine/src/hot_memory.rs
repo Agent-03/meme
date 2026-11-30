@@ -40,7 +40,7 @@ pub struct Status{
     pub enabled:bool,pub healthy:bool,pub seeded:bool,pub index_cursor:i64,pub canonical_rowid:i64,pub canonical_high_rowid:i64,
     pub observed_batches:u64,pub durable_through_batch:u64,pub observed_candidates:u64,pub duplicate_candidates:u64,
     pub ambiguous_receipts:u64,pub invalid_candidates:u64,pub unsupported_quotes:u64,pub signature_conflicts:u64,
-    pub rejected_by_index:u64,pub canonical_trades:usize,pub provisional_candidates:usize,pub unresolved_candidates:usize,
+    pub rejected_by_index:u64,pub canonical_trades:usize,pub provisional_candidates:usize,pub unresolved_candidates:usize,pub unresolved_by_reason:HashMap<&'static str,usize>,pub targeted_identity_hits:u64,pub targeted_pool_hits:u64,
     pub provisional_trades:usize,pub raw_durable_unindexed_trades:usize,pub uncommitted_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
     pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
     pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
@@ -118,6 +118,14 @@ impl Monitor{
         }
         m.status.max_observe_ms=m.status.max_observe_ms.max(started.elapsed().as_secs_f64()*1000.0);
         batch
+    }
+    pub fn recovery_demands(&self)->HashMap<(String,String),usize>{
+        let m=self.0.lock().unwrap_or_else(|p|p.into_inner());
+        let at=tokens::now();let mut out=HashMap::new();
+        for c in m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)){
+            if let Some((kind,key))=dependency(&m,c){*out.entry((kind.to_owned(),key.to_owned())).or_default()+=1;}
+        }
+        out
     }
     pub fn view(&self,limit:usize,mint:Option<&str>,canonical_only:bool)->View{
         let at=tokens::now();
@@ -248,14 +256,30 @@ fn status_at(m:&Memory,at:i64)->Status{
     status.raw_durable_unindexed_trades=m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&c.batch<=status.durable_through_batch&&!m.canonical.contains_key(&c.key)&&resolved_identity(m,c)).count();
     status.uncommitted_trades=status.provisional_trades.saturating_sub(status.raw_durable_unindexed_trades);
     status.unresolved_candidates=status.provisional_candidates.saturating_sub(status.provisional_trades);
+    for c in m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)){
+        if let Some(reason)=unresolved_reason(m,c){*status.unresolved_by_reason.entry(reason).or_default()+=1;}
+    }
     status.tracked_identities=m.identities.len();status.tracked_pools=m.pools.len();
     status
 }
-fn resolved_identity(m:&Memory,c:&Candidate)->bool{
-    let Some((mint,q))=(if let Some(mint)=&c.mint{c.quote.as_ref().map(|q|(mint,q))}else{m.pools.get(&c.pair).map(|p|(&p.mint,&p.quote))})else{return false;};
-    m.identities.get(mint).is_some_and(|i|ident::same_quote(&i.quote,q)&&ident::quote(q).is_some()&&i.supply.is_some()
-        &&(i.launch.is_none()||c.slot>=i.slot)&&(c.mint.is_none()||(i.curve==c.pair&&i.completed.is_none_or(|s|c.slot<=s))))
+fn dependency<'a>(m:&'a Memory,c:&'a Candidate)->Option<(&'static str,&'a str)>{
+    let mint=if let Some(mint)=&c.mint{mint}else if let Some(p)=m.pools.get(&c.pair){&p.mint}else{return Some(("pool",&c.pair));};
+    if m.identities.get(mint).is_none_or(|i|i.supply.is_none()){Some(("mint",mint))}else{None}
 }
+fn unresolved_reason(m:&Memory,c:&Candidate)->Option<&'static str>{
+    let (mint,q)=if let Some(mint)=&c.mint{
+        let Some(q)=c.quote.as_ref()else{return Some("QUOTE_MISSING");};(mint,q)
+    }else if let Some(p)=m.pools.get(&c.pair){(&p.mint,&p.quote)}else{return Some("POOL_MAPPING_MISSING");};
+    let Some(i)=m.identities.get(mint)else{return Some("MINT_IDENTITY_MISSING");};
+    if ident::quote(q).is_none(){return Some("UNSUPPORTED_QUOTE");}
+    if !ident::same_quote(&i.quote,q){return Some("IDENTITY_QUOTE_CONFLICT");}
+    if i.supply.is_none(){return Some("SUPPLY_MISSING_OR_STALE");}
+    if i.launch.is_some()&&c.slot<i.slot{return Some("PRE_LAUNCH_SLOT");}
+    if c.mint.is_some()&&i.curve!=c.pair{return Some("CURVE_CONFLICT");}
+    if c.mint.is_some()&&i.completed.is_some_and(|s|c.slot>s){return Some("POST_MIGRATION_CURVE");}
+    None
+}
+fn resolved_identity(m:&Memory,c:&Candidate)->bool{unresolved_reason(m,c).is_none()}
 #[derive(Default,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Flow{buys:u64,sells:u64,buy_raw:String,sell_raw:String,base_buy_raw:String,base_sell_raw:String}
@@ -263,21 +287,56 @@ struct Flow{buys:u64,sells:u64,buy_raw:String,sell_raw:String,base_buy_raw:Strin
 #[serde(rename_all="camelCase")]
 struct Window{buys:u64,sells:u64,unique_buyers:usize,unique_sellers:usize,canonical_trades:u64,provisional_trades:u64,
     raw_durable_unindexed_trades:u64,unpriced_trades:u64,observed_priced_volume_usd:f64,volume_usd:Option<f64>,
-    net_observed_usd:Option<f64>,by_quote:HashMap<String,Flow>}
+    net_observed_usd:Option<f64>,by_quote:HashMap<String,Flow>,volume_quality:VolumeQuality}
+#[derive(Serialize)]
+#[serde(rename_all="camelCase")]
+struct VolumeQuality{
+    priced_trades:u64,priced_buys:u64,priced_sells:u64,buy_usd:f64,sell_usd:f64,
+    average_trade_usd:Option<f64>,median_trade_usd:Option<f64>,largest_trade_usd:Option<f64>,
+    trades_under_1_usd:u64,trades_under_5_usd:u64,buys_at_least_5_usd:u64,sells_at_least_5_usd:u64,
+    wallets_on_both_sides:usize,buyer_wallets_at_least_5_usd:usize,seller_wallets_at_least_5_usd:usize,
+    top_wallet_priced_volume_share:Option<f64>,top_buyer_priced_notional_share:Option<f64>,
+    top_seller_priced_notional_share:Option<f64>,priced_notional_imbalance:Option<f64>,
+    all_trades_priced:bool,genuine_participants_verified:bool,
+}
 #[derive(Default)]
 struct FlowSum{buys:u64,sells:u64,buy:u128,sell:u128,base_buy:u128,base_sell:u128}
 fn window(rows:&[Fact],at:i64,span:i64,ack:u64)->Window{
     let mut buyers=HashSet::new();let mut sellers=HashSet::new();let mut flows=HashMap::<String,FlowSum>::new();
     let(mut buys,mut sells,mut canonical,mut provisional,mut acknowledged,mut missing)=(0,0,0,0,0,0);
     let(mut volume,mut net)=(0.0,0.0);
+    let(mut buy_usd,mut sell_usd)=(0.0,0.0);
+    let(mut priced_buys,mut priced_sells,mut buys_ge5,mut sells_ge5,mut under1,mut under5)=(0,0,0,0,0,0);
+    let mut sizes=Vec::<f64>::new();
+    let mut buyer_usd=HashMap::<&str,f64>::new();let mut seller_usd=HashMap::<&str,f64>::new();
+    let mut wallet_usd=HashMap::<&str,f64>::new();
     for f in rows.iter().filter(|f|f.chain>=at-span&&f.chain<=at){
         let flow=flows.entry(f.quote.clone()).or_default();
         if f.buy{buys+=1;buyers.insert(&f.wallet);flow.buys+=1;flow.buy+=u128::from(f.amount);flow.base_buy+=u128::from(f.base);}
         else{sells+=1;sellers.insert(&f.wallet);flow.sells+=1;flow.sell+=u128::from(f.amount);flow.base_sell+=u128::from(f.base);}
         if let Some(batch)=f.batch{provisional+=1;if batch<=ack{acknowledged+=1;}}else{canonical+=1;}
-        if let Some(usd)=f.usd{volume+=usd;net+=if f.buy{usd}else{-usd};}else{missing+=1;}
+        if let Some(usd)=f.usd.filter(|v|v.is_finite()&&*v>=0.0){
+            volume+=usd;net+=if f.buy{usd}else{-usd};sizes.push(usd);
+            under1+=u64::from(usd<1.0);under5+=u64::from(usd<5.0);
+            *wallet_usd.entry(&f.wallet).or_default()+=usd;
+            if f.buy{buy_usd+=usd;priced_buys+=1;buys_ge5+=u64::from(usd>=5.0);*buyer_usd.entry(&f.wallet).or_default()+=usd;}
+            else{sell_usd+=usd;priced_sells+=1;sells_ge5+=u64::from(usd>=5.0);*seller_usd.entry(&f.wallet).or_default()+=usd;}
+        }else{missing+=1;}
     }
-    Window{buys,sells,unique_buyers:buyers.len(),unique_sellers:sellers.len(),canonical_trades:canonical,provisional_trades:provisional,
+    sizes.sort_unstable_by(f64::total_cmp);
+    let n=sizes.len();
+    let median=if n==0{None}else if n%2==0{Some((sizes[n/2-1]+sizes[n/2])/2.0)}else{Some(sizes[n/2])};
+    let share=|wallets:&HashMap<&str,f64>,total:f64|if total>0.0{wallets.values().copied().reduce(f64::max).map(|n|n/total)}else{None};
+    let volume_quality=VolumeQuality{priced_trades:n as u64,priced_buys,priced_sells,buy_usd,sell_usd,
+        average_trade_usd:(n>0).then(||volume/n as f64),median_trade_usd:median,largest_trade_usd:sizes.last().copied(),
+        trades_under_1_usd:under1,trades_under_5_usd:under5,buys_at_least_5_usd:buys_ge5,sells_at_least_5_usd:sells_ge5,
+        wallets_on_both_sides:buyers.intersection(&sellers).count(),
+        buyer_wallets_at_least_5_usd:buyer_usd.values().filter(|n|**n>=5.0).count(),
+        seller_wallets_at_least_5_usd:seller_usd.values().filter(|n|**n>=5.0).count(),
+        top_wallet_priced_volume_share:share(&wallet_usd,volume),top_buyer_priced_notional_share:share(&buyer_usd,buy_usd),
+        top_seller_priced_notional_share:share(&seller_usd,sell_usd),priced_notional_imbalance:(volume>0.0).then(||net/volume),
+        all_trades_priced:missing==0,genuine_participants_verified:false};
+    Window{buys,sells,unique_buyers:buyers.len(),unique_sellers:sellers.len(),canonical_trades:canonical,provisional_trades:provisional,volume_quality,
         raw_durable_unindexed_trades:acknowledged,unpriced_trades:missing,observed_priced_volume_usd:volume,
         volume_usd:(missing==0).then_some(volume),net_observed_usd:(missing==0).then_some(net),
         by_quote:flows.into_iter().map(|(q,f)|(q,Flow{buys:f.buys,sells:f.sells,buy_raw:f.buy.to_string(),sell_raw:f.sell.to_string(),
@@ -345,7 +404,7 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
         }
     }
     if !seeded||!truncated{next=high;}
-    let identities={
+    let mut identities={
         let mut q=db.prepare_cached("SELECT mint,curve,quote,identity_slot,launch_at,complete_slot,supply,mint_supply,supply_read_at,last_seen,name,symbol,image FROM token WHERE curve IS NOT NULL AND quote IS NOT NULL AND last_seen>=?1 ORDER BY last_seen DESC LIMIT ?2")?;
         let rows=q.query_map(rusqlite::params![at-3_600_000,MAX_IDENTITIES],|r|{
             let launch_supply:Option<String>=r.get(6)?;
@@ -356,10 +415,43 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
             Ok(Identity{mint:r.get(0)?,curve:r.get(1)?,quote:r.get(2)?,slot:r.get(3)?,launch:r.get(4)?,completed:r.get(5)?,supply,supply_source,supply_valid_until,last_seen:r.get(9)?,name:r.get(10)?,symbol:r.get(11)?,image:r.get(12)?})
         })?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
-    let pools={
+    let mut pools={
         let mut q=db.prepare_cached("SELECT p.address,p.mint,p.quote,t.last_seen FROM pool p JOIN token t ON t.mint=p.mint WHERE t.last_seen>=?1 ORDER BY t.last_seen DESC LIMIT ?2")?;
         let rows=q.query_map(rusqlite::params![at-3_600_000,MAX_IDENTITIES],|r|Ok((r.get::<_,String>(0)?,Pool{mint:r.get(1)?,quote:r.get(2)?,last_seen:r.get(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
+    // Direct verified lookup for reactivated tokens, independent of last_seen.
+    let mut demands:Vec<_>=monitor.recovery_demands().into_iter().collect();
+    demands.sort_unstable_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut requested_mints=HashMap::<String,usize>::new();
+    let mut targeted_pool_hits=0_u64;let mut targeted_identity_hits=0_u64;
+    {
+        let mut q=db.prepare_cached("SELECT mint,quote FROM pool WHERE address=?1")?;
+        for ((_,key),count) in demands.iter().filter(|((kind,_),_)|kind=="pool").take(256){
+            if let Some((mint,quote))=q.query_row([key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?{
+                *requested_mints.entry(mint.clone()).or_default()+=*count;
+                pools.push((key.clone(),Pool{mint,quote,last_seen:at}));targeted_pool_hits+=1;
+            }
+        }
+        for ((_,key),count) in demands.iter().filter(|((kind,_),_)|kind=="mint").take(256){
+            *requested_mints.entry(key.clone()).or_default()+=*count;
+        }
+    }
+    {
+        let mut keys:Vec<_>=requested_mints.into_iter().collect();
+        keys.sort_unstable_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+        let mut q=db.prepare_cached("SELECT mint,curve,quote,identity_slot,launch_at,complete_slot,supply,mint_supply,supply_read_at,last_seen,name,symbol,image FROM token WHERE mint=?1 AND curve IS NOT NULL AND quote IS NOT NULL")?;
+        for (key,_) in keys.into_iter().take(256){
+            let i=q.query_row([key],|r|{
+                let launch:Option<String>=r.get(6)?;let current:Option<String>=r.get(7)?;let read:Option<i64>=r.get(8)?;
+                let supply_source=if launch.is_some(){"LAUNCH_OR_CURVE_SUPPLY"}else{"CURRENT_MINT_TOTAL_SUPPLY"};
+                let supply_valid_until=if launch.is_some(){None}else{read.map(|t|t.saturating_add(300_000))};
+                let supply=launch.or_else(||current.filter(|_|read.is_some_and(|t|t<=at&&at-t<=300_000))).and_then(|n|n.parse().ok());
+                Ok(Identity{mint:r.get(0)?,curve:r.get(1)?,quote:r.get(2)?,slot:r.get(3)?,launch:r.get(4)?,completed:r.get(5)?,supply,supply_source,supply_valid_until,
+                    last_seen:at,name:r.get(10)?,symbol:r.get(11)?,image:r.get(12)?})
+            }).optional()?;
+            if let Some(i)=i{identities.push(i);targeted_identity_hits+=1;}
+        }
+    }
     let prices={
         let mut q=db.prepare_cached("SELECT symbol,published,received,price FROM oracle WHERE received>=?1 ORDER BY received DESC LIMIT ?2")?;
         let rows=q.query_map(rusqlite::params![at-RETAIN-120_000,MAX_ORACLES],|r|{
@@ -401,6 +493,7 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
     m.check_offset=m.check_offset.wrapping_add(checks.len());
     m.status.canonical_rowid=next;m.status.canonical_high_rowid=high;m.status.index_cursor=index_cursor;
     if !seeded{m.status.canonical_seed_truncated=truncated;}
+    m.status.targeted_identity_hits+=targeted_identity_hits;m.status.targeted_pool_hits+=targeted_pool_hits;
     m.status.seeded=true;m.status.last_reconciled_at_ms=Some(at);
     m.status.max_reconcile_ms=m.status.max_reconcile_ms.max(started.elapsed().as_secs_f64()*1000.0);
     Ok(())
@@ -420,6 +513,16 @@ mod tests{
         assert_eq!((w.canonical_trades,w.provisional_trades,w.raw_durable_unindexed_trades),(1,2,1));
         assert_eq!(w.volume_usd,None);assert_eq!(w.by_quote["SOL"].buy_raw,"6");
         assert_eq!(window(&rows,2001,1000,1).buys,1);
+    }
+    #[test]
+    fn volume_quality_distinguishes_dust_and_notional_concentration(){
+        let rows=[fact("a",true,"w",1000,None,Some(0.5)),fact("b",true,"x",1500,None,Some(10.0)),fact("c",false,"w",2000,None,Some(20.0)),fact("d",true,"z",2000,None,None)];
+        let w=window(&rows,2000,1000,0);
+        let q=w.volume_quality;
+        assert_eq!((q.priced_trades,q.trades_under_1_usd,q.buyer_wallets_at_least_5_usd,q.wallets_on_both_sides),(3,1,1,1));
+        assert_eq!(q.median_trade_usd,Some(10.0));assert_eq!(q.buy_usd,10.5);assert_eq!(q.sell_usd,20.0);
+        assert_eq!(q.top_wallet_priced_volume_share,Some(20.5/30.5));
+        assert!(!q.all_trades_priced);assert!(!q.genuine_participants_verified);assert_eq!(w.volume_usd,None);
     }
     #[test]
     fn no_future_oracle_and_ack_is_contiguous(){

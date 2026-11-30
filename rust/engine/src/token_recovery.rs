@@ -85,7 +85,10 @@ async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,intake:Inta
     let mut rpc_next=0_i64;
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
-        let jobs=monitor.jobs();
+        let mut jobs=monitor.jobs();
+        let demands=intake.hot_memory().recovery_demands();
+        // Stable sort favors unresolved current market activity among due jobs.
+        jobs.sort_by_cached_key(|j|std::cmp::Reverse(demands.get(&(j.kind.clone(),j.key.clone())).copied().unwrap_or(0)));
         let pressure=under_pressure(&intake,&store);
         let count=if pressure{12}else if settings.rpc_per_minute>=120{48}else{24};
         let mut selected:Vec<_>=jobs.iter().filter(|j|j.kind=="vaults").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(if pressure{0}else{8}).cloned().collect();
