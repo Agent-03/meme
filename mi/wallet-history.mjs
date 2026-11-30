@@ -74,7 +74,17 @@ export class WalletHistory{
   this.reprocessSt={ready:this.db.prepare("SELECT * FROM wallet_history_reprocess WHERE version=? AND status='PENDING' ORDER BY priority DESC,slot,signature LIMIT 50"),finish:this.db.prepare('UPDATE wallet_history_reprocess SET status=? WHERE wallet=? AND signature=? AND version=?'),counts:this.db.prepare('SELECT status,COUNT(*) AS n FROM wallet_history_reprocess WHERE version=? GROUP BY status'),current:this.db.prepare('SELECT 1 AS present FROM wallet_history_evidence WHERE wallet=? AND signature=? AND version=?')};
   this.reprocessStatus=null;this.reprocessLast=0;this.replaySeq=0;this.replayBusy=null;this.replayRetryAt=0;this.replayMetrics={batches:0,records:0,errors:0,staleInputs:0,lastBatchMs:null};
   this.replayStamp=this.db.prepare('SELECT rowid AS rawRowid,slot,fetched_at FROM wallet_history_raw WHERE signature=?');
-  if(ver!==HISTORY_VERSION){this.atomic(()=>{this.db.prepare("INSERT OR IGNORE INTO wallet_history_reprocess(wallet,signature,slot,version,priority) SELECT s.wallet,s.signature,s.slot,?,t.priority FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet JOIN wallet_history_raw r ON r.signature=s.signature AND r.slot=s.slot LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE e.signature IS NULL").run(HISTORY_VERSION,HISTORY_VERSION);this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.db.prepare("INSERT OR REPLACE INTO wallet_history_meta VALUES('evidence_version',?)").run(HISTORY_VERSION)})}
+  this.migrationSeedKey='local-seed:'+HISTORY_VERSION;
+  this.migrationSeedMeta=this.db.prepare('INSERT OR REPLACE INTO wallet_history_meta VALUES(?,?)');
+  if(ver!==HISTORY_VERSION){this.atomic(()=>{
+   if(workerFile)this.migrationSeedMeta.run(this.migrationSeedKey,'0');
+   else{this.db.prepare("INSERT OR IGNORE INTO wallet_history_reprocess(wallet,signature,slot,version,priority) SELECT s.wallet,s.signature,s.slot,?,t.priority FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet JOIN wallet_history_raw r ON r.signature=s.signature AND r.slot=s.slot LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE e.signature IS NULL").run(HISTORY_VERSION,HISTORY_VERSION);this.migrationSeedMeta.run(this.migrationSeedKey,'DONE')}
+   this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.migrationSeedMeta.run('evidence_version',HISTORY_VERSION);
+  })}
+  const migrationCheckpoint=this.db.prepare('SELECT value FROM wallet_history_meta WHERE key=?').get(this.migrationSeedKey)?.value;
+  this.migrationSeedDone=migrationCheckpoint===undefined||migrationCheckpoint==='DONE';this.migrationSeedCursor=this.migrationSeedDone?0:Number(migrationCheckpoint);
+  this.migrationSeedRows=this.db.prepare('SELECT rowid AS cursor,wallet,signature,slot FROM wallet_history_signatures WHERE rowid>? ORDER BY rowid LIMIT 256');
+  this.migrationSeedAdd=this.db.prepare("INSERT OR IGNORE INTO wallet_history_reprocess(wallet,signature,slot,version,priority) SELECT ?,?,?,?,t.priority FROM wallet_history_targets t WHERE t.wallet=? AND EXISTS(SELECT 1 FROM wallet_history_raw r WHERE r.signature=? AND r.slot=?) AND NOT EXISTS(SELECT 1 FROM wallet_history_evidence e WHERE e.wallet=? AND e.signature=? AND e.version=?)");
   if(recoveryOptions)this.fastRecovery=new HistoryRecovery({history:this,...recoveryOptions});
   if(workerFile){this.startAnalysisWorker();this.startReplayWorker()}
  }
@@ -117,6 +127,11 @@ export class WalletHistory{
   // Synchronous mode is reserved for in-memory offline tests.
   try{const result=analyzeHistory(this.db,task.wallet,this.now());if(result)this.saveAnalysis(result)}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
  }
+ seedMigrationStep(){
+  if(this.closed||this.migrationSeedDone)return;
+  let cursor=this.migrationSeedCursor;
+  try{const rows=this.migrationSeedRows.all(cursor);this.atomic(()=>{for(const r of rows){this.migrationSeedAdd.run(r.wallet,r.signature,r.slot,HISTORY_VERSION,r.wallet,r.signature,r.slot,r.wallet,r.signature,HISTORY_VERSION);cursor=r.cursor}this.migrationSeedMeta.run(this.migrationSeedKey,rows.length<256?'DONE':String(cursor))});this.migrationSeedCursor=cursor;this.migrationSeedDone=rows.length<256;this.reprocessStatus=null}catch{this.counters.errors++}
+ }
  startReplayWorker(){
   if(this.closed||!this.workerFile)return;
   const worker=new Worker(new URL('./wallet-history-reprocess-worker.mjs',import.meta.url),{workerData:{file:this.workerFile}});this.replayWorker=worker;
@@ -155,9 +170,10 @@ export class WalletHistory{
    if(performance.now()-start>=25)break;
   }});if(processed)this.reprocessStatus=null;return processed}catch{this.counters.errors++;return 0}
  }
- reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return {...this.reprocessStatus,mode:this.workerFile?'READ_ONLY_WORKER':'SYNCHRONOUS_TEST_MODE',workerActive:!!this.replayBusy,...this.replayMetrics}}
+ reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return {...this.reprocessStatus,mode:this.workerFile?'READ_ONLY_WORKER':'SYNCHRONOUS_TEST_MODE',workerActive:!!this.replayBusy,seedingComplete:this.migrationSeedDone,seedCursor:this.migrationSeedCursor,...this.replayMetrics}}
  auto(){
   this.fastRecovery?.repairJobs();
+  this.seedMigrationStep();
   this.reprocessLocal();
   this.analyze();
   if(this.closed||this.now()-this.lastAuto<10000)return;
