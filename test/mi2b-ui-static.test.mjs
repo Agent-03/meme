@@ -15,7 +15,9 @@ test('token-only dashboard keeps existing cards mounted and never replaces full 
  assert.match(app,/const LIVE_REFRESH_MS=100/);
  assert.match(app,/setInterval\(localTick,LIVE_REFRESH_MS\)/);
  assert.match(app,/new EventSource\('\/api\/mi\/live'\)/);
- assert.match(server,/setInterval\(publishLive,100\)/);
+ // PERF instrumentation must preserve the shared 100ms local sampler and avoid idle work.
+ assert.match(server,/liveTimer=setInterval\(\(\)=>\{\s*if\(liveClients\.size\)\s*measure\('live snapshot publication',publishLive\)\s*\},100\)/);
+ assert.match(server,/clearInterval\(liveTimer\)/);
  assert.match(app,/freshness\(m.at\)/);
  assert.match(app,/freshness\(m.oraclePublishedAt\)/);
  assert.match(html,/Live <span>tokens\.<\/span>/);
@@ -35,7 +37,9 @@ test('compact cards and source-verified labels do not fabricate images or USD va
 });
 test('native watch route is a local preference, and no external market providers run',()=>{
  assert.match(server,/MI_NATIVE_FULL_STREAM==='1'/);
- assert.match(server,/onFullTransaction:\(tx,ctx\)=>\{\s*native\.ingestTransaction\(tx,ctx\);\s*walletResearch\.acceptTransaction\(tx,ctx\)\s*\}/);
+ // Instrumentation wraps, but must still invoke both native ingestion and wallet evidence collection.
+ assert.match(server,/onFullTransaction:\(tx,ctx\)=>measure\('live full transaction ingestion',\(\)=>\{\s*native\.ingestTransaction\(tx,ctx\);\s*walletResearch\.acceptTransaction\(tx,ctx\)\s*\}\)/);
+ assert.match(server,/const measure=\(label,fn\)=>perf\.time\(label,fn\)/);
  assert.doesNotMatch(server,/LaunchFeed|fetchMarket\(|fetchBuyerActivity\(/);
  assert.match(server,/dexEnabled:false,buyerEnabled:false/);
  assert.match(server,/tradeSubscriptionRequested:/);
