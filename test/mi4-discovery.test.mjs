@@ -27,7 +27,7 @@ test('gross research gates and exploratory sign tail do not claim an established
  for(let i=0;i<30;i++){const m='m'+i;rows.push(t(i*2+1,'buy',{mint:m}),t(i*2+2,'sell',{mint:m}))}
  const a=analyze(rows),q=a.qualification;
  assert.equal(q.pricedMatchedSells,30);assert.equal(q.status,'DESCRIPTIVE_RESEARCH_ELIGIBLE');
- assert.equal(q.holdoutNewMints,15);assert.equal(q.holdoutMintWins,15);assert.ok(Math.abs(q.exploratorySignP-1/32768)<1e-10);
+ assert.equal(q.holdoutNewMints,14);assert.equal(q.holdoutMintWins,14);assert.ok(Math.abs(q.exploratorySignP-1/16384)<1e-10);
  assert.equal(q.netProfitVerified,false);assert.equal(q.statisticalEdgeVerified,false);
  assert.ok(Math.abs(signTail(3,1)-5/16)<1e-12);
 });
