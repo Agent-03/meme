@@ -43,7 +43,7 @@ export class WalletResearch{
    reconExists:q('SELECT 1 AS present FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
    receipts:q("SELECT record FROM wallet_receipts WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
    enqueue:q("INSERT INTO wallet_reconcile_jobs(signature,slot,requested,next_at,status,priority) VALUES(?,?,?,?,'PENDING',?) ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
-   job:q('SELECT status FROM wallet_reconcile_jobs WHERE signature=?'),
+   job:q('SELECT status,priority FROM wallet_reconcile_jobs WHERE signature=?'),
    ready:q("SELECT * FROM wallet_reconcile_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,requested LIMIT 1"),
    finish:q("UPDATE wallet_reconcile_jobs SET status=?,attempts=?,next_at=? WHERE signature=?"),
    counts:q('SELECT status,COUNT(*) AS n FROM wallet_reconcile_jobs GROUP BY status'),
@@ -64,9 +64,12 @@ export class WalletResearch{
    if(known){const record=JSON.parse(known.record);if(record.version===RECON_VERSION&&record.slot===r.slot){
     const all=this.st.receipts.all(r.signature).map(x=>JSON.parse(x.record));
     const rows=all.filter(x=>x.wallet===r.wallet&&x.slot===record.slot);
-    record.observedFlowComparison=compareObservedFlows(record,rows,{receiptLimitExceeded:all.length>1000});this.st.saveRecon.run(r.signature,r.wallet,JSON.stringify(record),this.now());return
+    record.observedFlowComparison=compareObservedFlows(record,rows,{receiptLimitExceeded:all.length>1000});this.st.saveRecon.run(r.signature,r.wallet,JSON.stringify(record),this.now());
+    if(all.length>1000||record.observedFlowComparison.issues.length||record.observedFlowComparison.flows.some(f=>f.status==='UNKNOWN'))this.st.finish.run('PARTIAL',0,this.now(),r.signature);
+    return
    }}
-   const priority=this.st.watched.get(r.wallet)?3:r.side==='buy'&&r.grossUsd>=1000?2:0;
+   const job=this.st.job.get(r.signature);
+   const priority=Math.max(job?.status==='CONFIRMED'?job.priority:0,this.st.watched.get(r.wallet)?3:r.side==='buy'&&r.grossUsd>=1000?2:0);
    if(priority){
     this.enqueue(r.signature,r.slot,priority);
     this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status='CONFIRMED'").run(this.now(),r.signature);
@@ -119,7 +122,7 @@ export class WalletResearch{
   this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status IN ('UNAVAILABLE','PARTIAL','CONFIRMED')").run(this.now(),signature);
   return {wallet,signature,queued:true};
  }
- acceptTransaction(tx,ctx){
+ acceptTransaction(tx,ctx,{scheduled=false}={}){
   if(this.closed||!sig(ctx?.signature))return false;
   try{
    const rows=this.st.receipts.all(ctx.signature).map(x=>JSON.parse(x.record));
@@ -135,7 +138,7 @@ export class WalletResearch{
    if(accepted){
     const complete=accepted===wallets.size&&partialEvidence===0&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
     if(complete)this.st.finish.run('CONFIRMED',0,this.now(),ctx.signature);
-    else this.st.finish.run('PARTIAL',0,this.now(),ctx.signature);
+    else if(scheduled||this.st.job.get(ctx.signature)?.status!=='PENDING')this.st.finish.run('PARTIAL',0,this.now(),ctx.signature);
     this.counters.reconciled+=accepted;return true;
    }
   }catch{this.counters.errors++}
@@ -148,7 +151,7 @@ export class WalletResearch{
   try{
    const tx=await collector.nativeTransaction(task.signature);
    if(this.closed||collector.stopped)return true;
-   if(tx&&this.acceptTransaction(tx,{signature:task.signature,slot:task.slot})){
+   if(tx&&this.acceptTransaction(tx,{signature:task.signature,slot:task.slot},{scheduled:true})){
     const state=this.st.job.get(task.signature)?.status;
     if(state==='PARTIAL'){const n=task.attempts+1;this.st.finish.run(n>=3?'PARTIAL':'PENDING',n,this.now()+30000*n,task.signature)}
     return true;
