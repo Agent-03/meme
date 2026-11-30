@@ -12,6 +12,7 @@ import {selectHistoryCohort,evaluateHistoryCohort} from '../mi/wallet-history-va
 import {WalletStore} from '../mi/wallet-store.mjs';
 import {WalletResearch} from '../mi/wallet-research.mjs';
 import {WalletHistory} from '../mi/wallet-history.mjs';
+import {partitionSlots} from '../mi/wallet-history-recovery.mjs';
 const NOW=1800000000000,pk=n=>base58Encode(Buffer.alloc(32,n)),sig=n=>base58Encode(Buffer.alloc(64,n));
 const wallet=pk(7),mint=pk(3),token=pk(9),zero='1'.repeat(32);
 function encode(program,name,values={},schema=NATIVE_SCHEMAS[program][name]){
@@ -200,4 +201,57 @@ test('nonempty historical evidence export reproduces canonical order and matched
   const j=JSON.parse(readFileSync(report,'utf8'));
   assert.equal(j.acceptance.status,'NONEMPTY_REPLAY_PASSED');assert.equal(j.historicalEvidence.reproduced,2);assert.equal(j.historicalEvidence.orderedChecks,2);assert.equal(j.historicalEvidence.rangeChecks,2);assert.equal(j.historicalEvidence.matchedSales,1);assert.equal(j.acceptance.netProfitVerified,false);
  }finally{await h?.close();await research?.close();store?.close();rmSync(dir,{recursive:true,force:true})}
+});
+
+test('parallel partitions are disjoint, inclusive and cover the requested slots',()=>{
+ for(const [lo,hi,n] of [[100,109,8],[3,3,8],[0,10001,32],[111491819,111491823,8]]){
+  const p=partitionSlots(lo,hi,n);assert.equal(p[0].lo,lo);assert.equal(p.at(-1).hi,hi);
+  assert.equal(p.length,Math.min(n,hi-lo+1));
+  assert.ok(p.every((x,i)=>x.lo<=x.hi&&(!i||x.lo===p[i-1].hi+1)));
+ }
+ assert.throws(()=>partitionSlots(10,9,8));
+});
+test('split partial focus history preserves original cursor, receipts and boundary slot',async()=>{
+ const store=new WalletStore({file:':memory:',now:()=>NOW}),research=new WalletResearch({store,now:()=>NOW});
+ const h=new WalletHistory({store,research,now:()=>NOW,autoLimit:0,recoveryOptions:{focusWallet:wallet,focusPartitions:4}});
+ try{
+  h.track(wallet);const r=h.fastRecovery;
+  r.st.rangeAdd.run(wallet,100,109,'OBSERVED');const parent=r.st.rangeReady.all(NOW)[0];
+  const buy={...tx(1,'buy'),transactionIndex:2};
+  r.applyFullPage(parent,{data:[buy],paginationToken:'101:2'});
+  r.splitFocusRanges();
+  const original=r.st.rangeRead.get(parent.id);assert.equal(original.cursor,'101:2');assert.equal(original.transactions,1);assert.equal(original.done,0);
+  const parts=r.st.rangeReady.all(NOW);assert.equal(parts.length,4);assert.equal(parts[0].lo,101);assert.equal(parts.at(-1).hi,109);
+  assert.ok(parts.every((p,i)=>p.id!==parent.id&&(!i||p.lo===parts[i-1].hi+1)));
+  const effective=store.db.prepare('SELECT lo,hi,done FROM wallet_history_effective_ranges WHERE id=?').get(parent.id);
+  assert.deepEqual({...effective},{lo:100,hi:100,done:1});
+  assert.throws(()=>r.applyFullPage(original,{data:[],paginationToken:null}),/STALE_RANGE/);
+  r.applyFullPage(parts[0],{data:[buy],paginationToken:null});
+  assert.equal(h.st.totals.get().rawTransactions,1);assert.equal(h.st.totals.get().addressSignatures,1);
+  r.splitFocusRanges();assert.equal(store.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_range_splits').get().n,1);
+ }finally{await h.close();await research.close();store.close()}
+});
+test('historical admission can overlap live RPC without bypassing shared rate pacing',async()=>{
+ let now=NOW,requests=0;
+ const collector=new HeliusCollector({apiKey:'fixture',journal:{append(){}},now:()=>now,config:{rpcPerMinute:600,rpcDailyCap:2},
+ fetchFn:async()=>{requests++;return {ok:true,text:async()=>JSON.stringify({id:1,result:123})}}});
+ collector.rpcDraining=true;
+ assert.equal(collector.canNativeRpc(),false);assert.equal(collector.canHistoryRpc(),true);
+ assert.equal((await collector.historyRpc([{method:'getSlot',params:[]}])).status,'OK');
+ assert.equal(collector.rpcDraining,true);
+ assert.equal((await collector.historyRpc([{method:'getSlot',params:[]}])).status,'DEFERRED');
+ now+=100;assert.equal((await collector.historyRpc([{method:'getSlot',params:[]}])).status,'OK');
+ now+=100;assert.equal((await collector.historyRpc([{method:'getSlot',params:[]}])).status,'DEFERRED');assert.equal(requests,2);
+});
+test('adaptive page size responds to success, timeouts and response size without declaring provider unsupported',async()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now}),research=new WalletResearch({store,now:()=>now});
+ const h=new WalletHistory({store,research,now:()=>now,autoLimit:0,recoveryOptions:{focusWallet:wallet,pageSize:100,maxPageSize:400,concurrency:8}});
+ try{
+  const r=h.fastRecovery,range={id:123};const good={status:'OK',results:[{result:{data:Array(100).fill({})}}]};
+  r.tunePage(range,good,500,50,true,100);r.tunePage(range,good,500,50,true,100);
+  assert.equal(r.tuneFor(123).limit,200);
+  r.tunePage(range,{status:'TRANSPORT_ERROR',reason:'TIMEOUT'},30000,0,false,200);
+  assert.equal(r.tuneFor(123).limit,100);assert.ok(r.effectiveConcurrency<8);assert.equal(r.fullSupported,true);
+  r.noteResponse({status:'TRANSPORT_ERROR',reason:'TIMEOUT'},30000);assert.equal(r.metrics.timeouts,1);
+ }finally{await h.close();await research.close();store.close()}
 });
