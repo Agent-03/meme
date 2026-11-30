@@ -210,5 +210,5 @@ export class WalletResearch{
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
  }
  currentProfile(wallet){const x=this.st.currentRecord.get(wallet);return x?JSON.parse(x.record):null}
- close(){this.closed=true;this.pool?.close()}
+ close(){this.closed=true;return this.pool?.close()}
 }
