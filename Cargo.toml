@@ -1,5 +1,5 @@
 [workspace]
-members = ["rust/evidence", "rust/engine", "rust/decoder"]
+members = ["rust/evidence", "rust/engine", "rust/decoder", "rust/storage"]
 resolver = "2"
 
 [workspace.package]

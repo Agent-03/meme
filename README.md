@@ -73,3 +73,7 @@ Local daily and session WebSocket byte limits have been removed. Existing MI_WSS
 ## Native Rust migration (RUST.1)
 
 The standalone Cargo workspace is now available. See [RUST.1](migration/RUST1.md) for configuration, build, health checks and acceptance gates. This foundation has no collector, database access, trading or dashboard parity; Node is not required to build or run it. Keep existing data intact.
+
+## RUST.3 — isolated durable storage
+
+See [RUST.3](migration/RUST3.md) for the storage writer, runtime diagnostics, offline import and real-data acceptance. This phase writes only the new dedicated Rust SQLite database, not the legacy databases. Live collection is RUST.4.

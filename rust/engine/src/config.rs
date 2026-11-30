@@ -1,5 +1,5 @@
 //! Strict allowlisted runtime configuration. Never expose .env contents.
-use std::{fs, collections::HashMap, net::{IpAddr, Ipv4Addr, SocketAddr}, path::Path};
+use std::{fs, collections::HashMap, net::{IpAddr, Ipv4Addr, SocketAddr}, path::{Path, PathBuf}};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -16,6 +16,8 @@ pub struct Config {
     pub bind: SocketAddr,
     pub async_workers: usize,
     pub compute_workers: usize,
+    pub storage_directory: PathBuf,
+    pub storage_queue_batches: usize,
 }
 
 fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
@@ -26,7 +28,7 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
             .ok_or(ConfigError::Invalid(key)),
     }
 }
-const KEYS: [&str; 4] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS"];
+const KEYS: [&str; 6] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS", "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES"];
 // Parse only settings used by this phase; unrelated legacy lines and secrets
 // cannot cause a syntax error. No interpolation, execution, or logging.
 fn parse_local_env(content: &str) -> Result<HashMap<String, String>, ConfigError> {
@@ -90,7 +92,13 @@ impl Config {
         if port != 0 && port < 1025 { return Err(ConfigError::Invalid("PORT")); }
         let async_workers = number(map, "RUST_ASYNC_WORKERS", cpus.clamp(1, 4), 1, 32)?;
         let compute_workers = number(map, "RUST_COMPUTE_WORKERS", cpus.saturating_sub(async_workers).clamp(1, 8), 1, 32)?;
-        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers })
+        let storage_directory = match map.get("RUST_STORAGE_DIR") {
+            Some(v) if v.is_empty() => return Err(ConfigError::Invalid("RUST_STORAGE_DIR")),
+            Some(v) => PathBuf::from(v),
+            None => PathBuf::from(".data/rust3"),
+        };
+        let storage_queue_batches = number(map, "RUST_STORAGE_QUEUE_BATCHES", 8, 1, 32)?;
+        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches })
     }
 }
 #[cfg(test)]

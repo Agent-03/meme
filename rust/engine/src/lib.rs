@@ -1,4 +1,4 @@
-//! Standalone Rust runtime. No Node process, upstream calls or production writes.
+//! Standalone Rust runtime. No Node process or upstream calls. Isolated Rust storage only.
 pub mod config;
 
 use axum::{extract::State, http::StatusCode, routing::get, Json, Router};
@@ -15,14 +15,15 @@ struct Inner {
     async_workers: usize,
     // Retain a dedicated CPU pool for future decoding and replay; no fake workload.
     compute: rayon::ThreadPool,
+    storage: Option<meme_storage::Handle>,
 }
 impl EngineState {
-    pub fn new(config: &Config) -> Result<Self, rayon::ThreadPoolBuildError> {
+    pub fn new(config: &Config, storage: Option<meme_storage::Handle>) -> Result<Self, rayon::ThreadPoolBuildError> {
         let compute = rayon::ThreadPoolBuilder::new()
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute, storage }) })
     }
 }
 #[derive(Serialize)]
@@ -47,24 +48,34 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         runtime: "rust",
-        phase: "RUST.2",
-        mode: "FOUNDATION_ONLY",
+        phase: "RUST.3",
+        mode: "STORAGE_FOUNDATION",
         alive: true,
         ready: false,
         uptime_seconds: s.inner.started.elapsed().as_secs_f64(),
         async_workers: s.inner.async_workers,
         compute_workers: s.inner.compute.current_num_threads(),
         ingestion_enabled: false,
-        storage_enabled: false,
+        storage_enabled: s.inner.storage.as_ref().is_some_and(|h| h.status().metrics.healthy),
         trading_enabled: false,
         bandwidth_policy: "NO_LOCAL_CUMULATIVE_CAP_PLANNED",
-        reason: "Native event decoder library available; storage, ingestion and dashboard parity are not ported yet",
+        reason: "Native decoder and isolated storage available; live ingestion and dashboard parity are not ported yet",
     })
 }
 async fn readiness() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({
-        "ready": false, "reason": "FOUNDATION_ONLY"
+        "ready": false, "reason": "LIVE_INGESTION_NOT_IMPLEMENTED"
     })))
+}
+async fn storage_status(State(s): State<EngineState>) -> (StatusCode, Json<serde_json::Value>) {
+    match &s.inner.storage {
+        Some(h) => {
+            let status = h.status();
+            let code = if status.metrics.healthy { StatusCode::OK } else { StatusCode::SERVICE_UNAVAILABLE };
+            (code, Json(serde_json::json!(status)))
+        }
+        None => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"STORAGE_NOT_OPEN"}))),
+    }
 }
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
@@ -78,6 +89,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/health/ready", get(readiness))
         .route("/api/mi/health", get(readiness))
         .route("/api/mi/status", get(status))
+        .route("/api/mi/storage", get(storage_status))
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -88,7 +100,7 @@ mod tests {
     use tower::ServiceExt;
     fn app() -> Router {
         let config = Config::from_map(&Default::default(), 2).unwrap();
-        router(EngineState::new(&config).unwrap())
+        router(EngineState::new(&config, None).unwrap())
     }
     #[tokio::test]
     async fn status_is_live_but_never_claims_ingestion_ready() {

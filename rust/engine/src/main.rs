@@ -10,15 +10,21 @@ fn main() -> Result<(), Box<dyn Error>> {
         .thread_name("meme-async")
         .enable_all()
         .build()?;
-    let state = EngineState::new(&config)?;
-    runtime.block_on(async move {
+    let store = meme_storage::Store::open(meme_storage::Options {
+        directory: config.storage_directory.clone(), queue_batches: config.storage_queue_batches,
+    })?;
+    let state = EngineState::new(&config, Some(store.handle()))?;
+    let result = runtime.block_on(async move {
         let listener = TcpListener::bind(config.bind).await?;
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, "RUST.2 foundation started; no collector or database writes");
+            compute_workers = config.compute_workers, "RUST.3 isolated storage ready; no live collector");
         axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await?;
-        tracing::info!("RUST.2 stopped");
+        tracing::info!("RUST.3 HTTP stopped");
         Ok::<(), std::io::Error>(())
-    })?;
+    });
+    let closed = store.close();
+    result?;
+    closed?;
     Ok(())
 }
 
