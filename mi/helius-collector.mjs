@@ -77,8 +77,8 @@ export class HeliusCollector{
    sampleEvery:clamp(config.sampleEvery,1,100000,512),
    createSampleEvery:clamp(config.createSampleEvery,1,100000,16),
    maxTaskAgeMs:clamp(config.maxTaskAgeMs,5000,120000,45000),
-   rpcPerMinute:clamp(config.rpcPerMinute,0,30,5),
-   rpcDailyCap:clamp(config.rpcDailyCap,0,10000,400),
+   rpcPerMinute:clamp(config.rpcPerMinute,0,600,5),
+   rpcDailyCap:clamp(config.rpcDailyCap,0,10000000,400),
    rpcQueueCap:clamp(config.rpcQueueCap,5,500,30),
    maxFrameBytes:clamp(config.maxFrameBytes,4096,4194304,1048576),
    wssSessionMbCap:clamp(config.wssSessionMbCap,16,10000,512),
@@ -135,7 +135,7 @@ export class HeliusCollector{
   }
   if(this.programStreamEnabled)this.connect();
   else this.connectionState='RPC_VERIFICATION_ONLY';
-  this.rpcTimer=setInterval(()=>{void this.tickRpc()},1000);
+  this.rpcTimer=setInterval(()=>{void this.tickRpc()},Math.max(100,Math.min(1000,Math.floor(60000/Math.max(1,this.config.rpcPerMinute)))));
   this.rpcTimer.unref?.();
   this.watchdogTimer=setInterval(()=>{
    if(this.connected&&this.now()-(this.lastMessageAt||0)>90000){
@@ -469,7 +469,7 @@ export class HeliusCollector{
  async tickRpc(){
   if(this.rpcDraining||this.stopped)return;
   // History and reconciliation alternate with native discovery.
-  if(this.walletHistory&&this.canNativeRpc()&&this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute)){
+  if(this.walletHistory&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletHistory.lastRpc>=4*60000/Math.max(1,this.config.rpcPerMinute))){
    if(await this.walletHistory.tick(this))return;
   }
   // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
