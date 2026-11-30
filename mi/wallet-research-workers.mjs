@@ -8,6 +8,8 @@ export class ResearchWorkers{
    "CREATE INDEX IF NOT EXISTS wallet_research_dirty_age ON wallet_research_dirty(queued,wallet);"+
    "CREATE TRIGGER IF NOT EXISTS wallet_research_dirty_insert AFTER INSERT ON wallet_receipts BEGIN INSERT OR IGNORE INTO wallet_research_dirty VALUES(NEW.wallet,NEW.received_at); END;");
   db.prepare("INSERT OR IGNORE INTO wallet_research_dirty SELECT p.wallet,p.first_seen FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>?").run(version);
+  db.exec('CREATE TABLE IF NOT EXISTS wallet_research_cluster_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL,record TEXT NOT NULL)');
+  this.saveCluster=db.prepare('INSERT OR REPLACE INTO wallet_research_cluster_snapshot VALUES(1,?,?)');
   this.pending=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued,wallet LIMIT 512');
   this.remove=db.prepare('DELETE FROM wallet_research_dirty WHERE wallet=?');
   this.count=db.prepare('SELECT COUNT(*) AS n FROM wallet_research_dirty');
@@ -22,7 +24,7 @@ export class ResearchWorkers{
   w.on('message',m=>{if(this.closed||this.slots[i]!==slot||m.id!==slot.task?.id)return;
    const task=slot.task;slot.task=null;
    if(task.type==='cluster'){
-    if(m.cluster){this.cluster=m.cluster;this.clusterAt=this.now()}else this.metrics.errors++;
+    if(m.cluster){this.cluster=m.cluster;this.clusterAt=this.now();try{this.saveCluster.run(this.clusterAt,JSON.stringify(m.cluster))}catch{this.metrics.errors++}}else this.metrics.errors++;
     return;
    }
    this.metrics.lastBatchMs=this.now()-slot.started;this.metrics.batches++;
@@ -52,7 +54,7 @@ export class ResearchWorkers{
   for(const [k,v] of this.retry)if(v<=now)this.retry.delete(k);
   const free=this.slots.filter(s=>s&&!s.task);
   if(!free.length)return;
-  if(now>=this.nextCluster&&this.metrics.completed>0){
+  if(now>=this.nextCluster&&(this.metrics.completed>0||this.count.get().n===0)){
    const slot=free.pop();this.nextCluster=now+30000;this.dispatch(slot,{type:'cluster',version:this.version});
   }
   if(!free.length)return;
