@@ -75,16 +75,16 @@ export class HistoryRecovery{
   if(!this.fullPages||!this.fullSupported)return;
   for(const t of this.st.targets.all()){
    const b=this.st.rangeBounds.get(t.wallet);
-   if(b.active)continue;
    if(b.lo===null){
     if(integer(t.min_slot)&&integer(t.max_slot))this.st.rangeAdd.run(t.wallet,t.min_slot,t.max_slot,'OBSERVED');
     else if(integer(this.finalizedSlot))this.st.rangeAdd.run(t.wallet,Math.max(0,this.finalizedSlot-20000),this.finalizedSlot,'OBSERVED');
    }else{
+    if(this.db.prepare("SELECT 1 AS present FROM wallet_history_ranges WHERE wallet=? AND kind='OBSERVED' AND done=0").get(t.wallet))continue;
     // Fixed slot windows prevent a high-frequency head from moving while
     // pagination is in progress. Prioritize the known captured interval.
-    if(integer(this.finalizedSlot)&&this.finalizedSlot-b.hi>=1000)this.st.rangeAdd.run(t.wallet,b.hi+1,this.finalizedSlot,'RECENT');
+    if(integer(this.finalizedSlot)&&this.finalizedSlot-b.hi>=1000&&!this.db.prepare("SELECT 1 AS present FROM wallet_history_ranges WHERE wallet=? AND kind='RECENT' AND done=0").get(t.wallet))this.st.rangeAdd.run(t.wallet,b.hi+1,this.finalizedSlot,'RECENT');
     // Backfill earlier activity after the first observed interval.
-    if(b.lo>0)this.st.rangeAdd.run(t.wallet,0,b.lo-1,'OLDER');
+    if(b.lo>0&&!this.db.prepare("SELECT 1 AS present FROM wallet_history_ranges WHERE wallet=? AND kind='OLDER' AND done=0").get(t.wallet))this.st.rangeAdd.run(t.wallet,0,b.lo-1,'OLDER');
    }
   }
  }
@@ -177,6 +177,7 @@ export class HistoryRecovery{
       this.fullSupported=false;this.metrics.fullFallbacks++;this.metrics.lastIssue='FULL_HISTORY_METHOD_UNAVAILABLE';
      }else{this.metrics.errors++;this.metrics.lastIssue=r.status==='OK'?'FULL_HISTORY_RPC_ERROR':r.status}
      if(r.status==='RATE_LIMIT')this.metrics.rateLimits++;
+     if(range.attempts>=2&&this.metrics.lastIssue==='RESPONSE_TOO_LARGE'&&this.pageSize>10)this.pageSize=Math.max(10,Math.floor(this.pageSize/2));
      this.st.rangeRetry.run(this.now()+Math.min(300000,1000*2**Math.min(range.attempts+1,8)),range.id);
     });
    }
@@ -207,7 +208,7 @@ export class HistoryRecovery{
    if(!this.st.claim.run(task.signature).changes)continue;
    const raw=this.h.st.raw.get(task.signature);
    if(raw&&raw.slot===task.slot){
-    try{this.h.atomic(()=>this.storeTx(JSON.parse(raw.record),task.signature,task.slot));this.metrics.cacheHits++;continue}catch{this.metrics.errors++}
+    try{this.h.atomic(()=>{if(!this.storeTx(JSON.parse(raw.record),task.signature,task.slot))throw Error('INVALID_CACHED_TRANSACTION');const state=this.st.state.get(task.signature);if(state?.status==='PENDING'){const n=task.attempts+1;this.h.st.finish.run(n>=5?'PARTIAL':'PENDING',n,this.now()+30000*n,task.signature)}});this.metrics.cacheHits++;continue}catch{this.metrics.errors++}
    }
    fetch.push(task);
   }
@@ -230,7 +231,7 @@ export class HistoryRecovery{
   // faster than it can be drained. Existing cursor is preserved.
   if(this.st.pending.get().n<this.backlogLimit&&!kinds.includes('legacy')&&(!this.fullPages||!this.fullSupported||!this.st.rangeReady.all(now).length)){
    const t=this.h.st.pageRefresh.get(now)||this.h.st.pageBack.get(now);
-   if(t){const id=++this.seq;this.active.set(id,{kind:'legacy',started:now});const p=this.h.tick(collector).catch(()=>{this.metrics.errors++}).finally(()=>this.active.delete(id));this.active.get(id).promise=p;return true}
+   if(t){const id=++this.seq;this.active.set(id,{kind:'legacy',started:now});const p=this.h.tick(collector,{discoverOnly:true}).catch(()=>{this.metrics.errors++}).finally(()=>this.active.delete(id));this.active.get(id).promise=p;return true}
   }
   return false;
  }
