@@ -440,7 +440,7 @@ export class HeliusCollector{
  // Concurrent read-only historical RPC lane. Shares the same logical request
  // pacing and persistent budget as live RPC; HTTP batches are not free calls.
  async historyRpc(calls){
-  if(!Array.isArray(calls)||!calls.length||calls.length>100||!calls.every(c=>['getTransaction','getBlock','getTransactionsForAddress','getSlot'].includes(c.method))||!this.canNativeRpc())return {status:'DEFERRED',results:[]};
+  if(!Array.isArray(calls)||!calls.length||calls.length>100||!calls.every(c=>['getTransaction','getBlock','getTransactionsForAddress','getSlot','getTokenAccountsByOwner','getSignaturesForAddress'].includes(c.method))||!this.canNativeRpc())return {status:'DEFERRED',results:[]};
   const maxBatch=Math.max(1,Math.floor(this.config.rpcPerMinute/60));
   if(calls.length>maxBatch)return {status:'DEFERRED',results:[]};
   let n=0;for(;n<calls.length&&this.rpcToday<this.config.rpcDailyCap;n++){if(this.budget&&!this.budget.recordRpc())break;this.rpcToday++;this.counters.rpcRequests++}
