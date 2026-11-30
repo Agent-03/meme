@@ -21,7 +21,8 @@ export class WalletResearch{
   );
   const q=s=>this.db.prepare(s);
   this.st={
-   dirty:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY CASE WHEN r.wallet IS NULL THEN 0 ELSE 1 END,p.last_seen ASC,p.wallet LIMIT 16"),
+   dirtyRecent:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY p.last_seen DESC,p.wallet LIMIT 8"),
+   dirty:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY CASE WHEN r.wallet IS NULL THEN 0 ELSE 1 END,p.last_seen ASC,p.wallet LIMIT 8"),
    save:q('INSERT OR REPLACE INTO wallet_research VALUES(?,?,?,?,?,?,?,?,?,?)'),
    whale:q('SELECT record FROM wallet_research WHERE whale IS NOT NULL ORDER BY whale DESC,wallet LIMIT 50'),
    systematic:q('SELECT record FROM wallet_research WHERE systematic=1 ORDER BY last_seen DESC,wallet LIMIT 50'),
@@ -65,7 +66,7 @@ export class WalletResearch{
   if(this.closed||this.now()-this.lastScan<1000)return;
   this.lastScan=this.now();
   try{
-   for(const p of this.st.dirty.all(VERSION)){
+   for(const p of new Map([...this.st.dirtyRecent.all(VERSION),...this.st.dirty.all(VERSION)].map(p=>[p.wallet,p])).values()){
     if(p.n>MAX){this.st.save.run(p.wallet,p.n,VERSION,0,null,0,0,0,null,JSON.stringify({wallet:p.wallet,observations:p.n,status:'HISTORY_QUERY_LIMIT'}));continue}
     const rows=this.store.st.rows.all(p.wallet,MAX+1).map(r=>JSON.parse(r.record));
     if(!rows.length||rows.length>MAX)continue;
@@ -86,7 +87,7 @@ export class WalletResearch{
    // are automatically queued. No claim of full wallet account subscription.
    if(this.store.st.profile.get(wallet)){
     const recent=this.db.prepare('SELECT record FROM wallet_receipts WHERE wallet=? ORDER BY slot DESC,received_at DESC LIMIT 10').all(wallet);
-    for(const x of recent){const r=JSON.parse(x.record);this.enqueue(r.signature,r.slot,3)}
+    for(const x of recent){const r=JSON.parse(x.record);if(!this.st.reconExists.get(r.signature,wallet))this.enqueue(r.signature,r.slot,3)}
    }
   }else this.st.removeWatch.run(wallet);
   return {wallet,watching:enabled,mode:'OBSERVED_NATIVE_PARTICIPANT_WATCH'};
@@ -140,7 +141,7 @@ export class WalletResearch{
  snapshot(){
   const read=s=>s.all().map(x=>JSON.parse(x.record));
   const strip=r=>{const {behavior,...rest}=r;return {...rest,
-   fixedSize:behavior?.fixedSizing?.byQuote?.find(x=>x.fixedSizeEvidence)??null,rate:behavior?.frequency?.transactionsPerMinute??null,
+   fixedSize:behavior?.fixedSizing?.byQuote?.find(x=>x.quote===r.systematicQuote&&x.fixedSizeEvidence)??null,rate:behavior?.frequency?.transactionsPerMinute??null,
    mints:behavior?.diversification?.distinctMints??null}};
   const watch=this.st.watch.all().map(({record,...w})=>({...w,research:record?strip(JSON.parse(record)):null}));
   if(!this.clusterCache||this.now()-this.clusterAt>=10000){this.clusterAt=this.now();this.clusterCache=clusterProfiles(read(this.st.cluster).filter(x=>x.behavior))}
