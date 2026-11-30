@@ -113,8 +113,10 @@ export class WalletHistory{
  }
  addEvidence(tx,wallet,signature,slot){
   const observed=this.st.observed.all(wallet,signature).map(x=>JSON.parse(x.record));
-  const e=deriveHistoryEvidence(tx,{wallet,signature,slot,observed:observed.length<=1000?observed:[]});
+  const inputs=observed.length<=1000?observed:[];
+  const e=deriveHistoryEvidence(tx,{wallet,signature,slot,observed:inputs});
   if(!e)return false;
+  e.observedReceiptKeys=inputs.map(x=>x.eventKey).sort();e.observedReceiptLimitExceeded=observed.length>1000;
   this.st.evidence.run(wallet,signature,slot,HISTORY_VERSION,JSON.stringify(e));return true;
  }
  // A page's receipts and cursor advance commit together. Refresh keeps its
