@@ -189,7 +189,7 @@ fn apply_identity(m:&mut Memory,program:&str,name:&str,f:&Value,slot:i64,chain:i
         ("pumpswap","CreatePoolEvent")=>{
             if let (Some(mint),Some(q),Some(pool))=(pk(f,"base_mint"),pk(f,"quote_mint"),pk(f,"pool")){
                 if ident::canonical_pool(mint,q).as_deref()==Some(pool)&&f["base_mint_decimals"].as_u64()==Some(6)&&ident::quote(q).is_some_and(|(_,d)|f["quote_mint_decimals"].as_u64()==Some(u64::from(d))){
-                    insert_pool(m,pool.into(),Pool{mint:mint.into(),quote:q.into()});
+                    insert_pool(m,pool.into(),Pool{mint:mint.into(),quote:q.into(),last_seen:chain});
                 }
             }true
         }
