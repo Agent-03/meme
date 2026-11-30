@@ -173,3 +173,39 @@ runtime; the exact database schema and 25 research prepared statements
 were checked in Node 22.16 with a separate SQLite harness, including
 deduplication, priority, watchlist, reconciliation records and restart.
 Full Node integration and live mainnet acceptance remain separate tests.
+
+## MI.4C-DISC audit hardening (research record version MI4C-DISC-2)
+
+This is a correctness audit of the previous discovery release, not the
+planned multithreaded DISC.2 performance milestone.
+
+- Chronological holdout excludes every mint with any observed activity
+  before the split slot, not just earlier matched sales.
+- Discovery queries, qualification totals and clusters require the current
+  algorithm version and receipt count. Stale records are withheld until
+  reindexed. scannedWallets counts current-version indexed profiles;
+  indexedEver counts existing index rows, including stale ones;
+  historyLimitExcluded identifies current exclusions above 50,000 receipts.
+- Reconciliation version MI4C-RECON-2 rejects out-of-range raw amounts,
+  excludes duplicate token balance accounts, and suppresses exact-match
+  claims for incomplete, invalid or truncated receipt evidence.
+  Partial transaction evidence remains partial after bounded retries;
+  explicit verification can retry it. Late participants can reopen a
+  confirmed job. Legacy comparisons are hidden until reverified.
+- Watch preference polling no longer overwrites a pending local mutation;
+  the UI distinguishes fixed-size discovery across distinct signatures
+  from a repeated-event fingerprint and exposes index/queue status details.
+- Existing databases and raw observations are preserved; profiles are
+  reindexed under the new version without a reset.
+
+Audit verification: six calculation/evidence regressions passed in an
+isolated JS runtime using the committed modules. Ten revised SQL queries
+were checked with Node 22.16 SQLite on a minimal isolated schema,
+including stale-row and algorithm-version exclusion. Four new tests
+were added to the discovery suite (nine total); three DB-backed discovery
+tests and the complete integration suite remain to run in the real app.
+The last user-provided full regression log predates the two fixture/static
+test fixes; it showed 61 of 63 passing. Expected full suite is now 67.
+No claim of verified net profitability, full wallet coverage, calibrated
+statistical significance or market-wide clustering. The planned indexing
+worker upgrade and live data acceptance remain separate work.
