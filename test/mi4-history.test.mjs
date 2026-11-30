@@ -86,3 +86,11 @@ test('native address RPC uses finalized pagination and shared accounting',async(
  assert.equal(rows.length,1);assert.equal(called.method,'getSignaturesForAddress');
  assert.equal(called.params[1].commitment,'finalized');assert.equal(called.params[1].before,sig(2));assert.equal(collector.counters.rpcRequests,1);
 });
+
+test('known purchases cannot hide an earlier unpriced opening position',()=>{
+ const a=derive(tx(1,'buy',{preRaw:'1000000',postRaw:'2000000'}));
+ const b=derive(tx(2,'buy',{preRaw:'2000000',postRaw:'3000000'}));
+ const c=derive(tx(3,'sell',{preRaw:'3000000',postRaw:'2000000'}));
+ const ledger=reconstructHistory([a,b,c]);
+ assert.equal(ledger.matchedSales,0);assert.ok(ledger.unknownOpeningBasis>=3);
+});
