@@ -60,3 +60,54 @@ test('SQLite discovery, watch preferences and queued reconciliation',async()=>{
   assert.equal(r.watch(wallet,false).watching,false);assert.equal(r.snapshot().watch.length,0);
  }finally{r.close();store.close()}
 });
+
+test('holdout excludes tokens with any observed activity before the split',()=>{
+ const rows=[];
+ for(let i=0;i<30;i++){const m='m'+i;rows.push(t(i*2+1,'buy',{mint:m}),t(i*2+2,'sell',{mint:m}))}
+ // Additional earlier unmatched activity on a later mint. Keep all priced
+ // matched outcomes unchanged by placing it in a separate capture segment.
+ rows.push(t(0,'buy',{mint:'m29',segment:'earlier',slot:1}));
+ const q=analyze(rows).qualification;
+ assert.equal(q.pricedMatchedSells,30);
+ assert.equal(q.holdoutNewMints,13);
+ assert.equal(q.holdoutDefinition,'NO_OBSERVED_ACTIVITY_BEFORE_SPLIT_SLOT');
+});
+test('duplicate or truncated token evidence cannot produce exact flow matches',()=>{
+ const duplicate={...tx,meta:{...tx.meta,preTokenBalances:[...tx.meta.preTokenBalances,...tx.meta.preTokenBalances]}};
+ const r=reconcileTransaction(duplicate,{wallet,signature,slot:101});
+ assert.equal(r.tokenEvidencePartial,true);assert.equal(r.tokenDeltas.length,0);
+ const valid=reconcileTransaction(tx,{wallet,signature,slot:101});
+ const limited=compareObservedFlows(valid,[t(1,'buy',{signature})],{receiptLimitExceeded:true});
+ assert.equal(limited.receiptLimitExceeded,true);
+ assert.ok(limited.flows.every(x=>x.status==='UNKNOWN'));
+});
+test('dirty wallet disappears from cached discovery until reindexed',()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now});const r=new WalletResearch({store,now:()=>now});
+ try{
+  store.setConnected(true);
+  assert.equal(store.observe(t(1,'buy',{signature,segment:store.segment,grossUsd:1200})),true);
+  r.scan();assert.equal(r.snapshot().whales.length,1);
+  assert.equal(store.observe(t(2,'buy',{signature:'4'.repeat(88),segment:store.segment})),true);
+  assert.equal(r.snapshot().scannedWallets,0);assert.equal(r.snapshot().indexedEver,1);assert.equal(r.snapshot().whales.length,0);
+  now+=1000;r.scan();assert.equal(r.snapshot().whales.length,1);assert.equal(r.snapshot().whales[0].observations,2);
+ }finally{r.close();store.close()}
+});
+test('partial native reconciliation is retried and never becomes confirmed solely because a record exists',async()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now});const r=new WalletResearch({store,now:()=>now});
+ try{
+  store.setConnected(true);store.onReceipt=x=>r.onReceipt(x);
+  assert.equal(store.observe(t(1,'buy',{signature,segment:store.segment,grossUsd:1200})),true);
+  const partial={...tx,meta:{...tx.meta,preTokenBalances:[]}};
+  const collector={canNativeRpc:()=>true,stopped:false,nativeTransaction:async()=>partial};
+  for(let i=1;i<=3;i++){
+   assert.equal(await r.tickRpc(collector),true);
+   assert.equal(r.snapshot().reconciliation.jobs[0].status,i===3?'PARTIAL':'PENDING');
+   now+=30000*i;
+  }
+  assert.equal(r.reconciliation(wallet).records[0].tokenEvidencePartial,true);
+  assert.equal(r.request(wallet,signature).queued,true);
+  collector.nativeTransaction=async()=>tx;
+  assert.equal(await r.tickRpc(collector),true);
+  assert.equal(r.snapshot().reconciliation.jobs[0].status,'CONFIRMED');
+ }finally{r.close();store.close()}
+});
