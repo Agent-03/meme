@@ -1,0 +1,11 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MEME RADAR · WALLET INTELLIGENCE</title><link rel="stylesheet" href="/wallets.css"><script src="/wallets.js" defer></script></head>
+<body><header><div><strong>MEME RADAR</strong><small>MI.4A–C / WALLET INTELLIGENCE</small></div><a href="/">Live tokens</a></header>
+<main><section class="summary"><div><small>OBSERVED PARTICIPANTS</small><strong id="walletCount">—</strong></div><div><small>TRADE RECEIPTS</small><strong id="receiptCount">—</strong></div><div><small>CAPTURE SEGMENTS</small><strong id="segmentCount">—</strong></div><div><small>CAPTURE</small><strong id="capture">—</strong></div></section>
+<p class="notice">Partial observations only. Gross matched-trade estimates exclude fees, unknown opening inventory, transfers and unobserved venues. No verified wallet profitability or trading signals.</p>
+<div class="layout"><section class="pane"><div class="controls"><h2>Participants</h2><select id="sort" aria-label="Wallet ordering"><option value="recent">Recent activity</option><option value="volume">Observed volume</option></select></div>
+<form id="lookup"><input id="address" aria-label="Wallet address" placeholder="Enter wallet address" required maxlength="44" autocomplete="off"><button>Inspect</button></form>
+<div id="walletList" aria-label="Wallet list"></div><div class="controls"><button id="prev">Previous</button><small id="page">1</small><button id="next">Next</button></div></section>
+<section class="pane detail"><h2 id="selected">Select a wallet</h2><p id="detailStatus" class="notice">Choose an observed participant to inspect its trade history.</p><div id="stats" class="stats"></div><h3>Observed positions</h3><div id="positions"></div><h3>Recent receipts</h3><div id="receipts"></div></section></div></main>
+</body></html>
