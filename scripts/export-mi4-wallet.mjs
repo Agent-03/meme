@@ -38,7 +38,7 @@ if(!args.includes('--no-live')&&Number.isInteger(port)&&port>0&&port<=65535){
  }catch{live={unavailable:true}}
 }
 const db=new DatabaseSync(file,{readOnly:true});db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN');
-const tables=['wallet_receipts','wallet_profiles','wallet_segments','wallet_research','wallet_research_dirty','wallet_research_cluster_snapshot','wallet_watch','wallet_reconcile_jobs','wallet_reconciliations','wallet_reconcile_raw'];
+const tables=['wallet_receipts','wallet_profiles','wallet_segments','wallet_research','wallet_research_dirty','wallet_research_cluster_snapshot','wallet_watch','wallet_forward_cohort','wallet_reconcile_jobs','wallet_reconciliations','wallet_reconcile_raw'];
 const hash=createHash('sha256'),counts={},missing=[];
 function line(value){const s=JSON.stringify(value)+'\n';hash.update(s);return s}
 async function* rows(){
