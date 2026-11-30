@@ -79,7 +79,7 @@ for(const [wallet,p] of research){
  const {compute,forward,maxObservedSlot,...expected}=p.record;
  if(!equal(replay,expected))issue('GROSS_RESEARCH_REPLAY_DIFFERENCE',wallet);else grossReplays++;
 }
-let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0,orderedChecks=0,rangeChecks=0,rangeSplitChecks=0,matchedSales=0,nonemptyLedgers=0,ownershipChecks=0,ownerSnapshotChecks=0;
+let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0,orderedChecks=0,rangeChecks=0,rangeSplitChecks=0,matchedSales=0,nonemptyLedgers=0,ownershipChecks=0,ownerSnapshotChecks=0,mediatedCandidates=0,mediatedMatchedSales=0,mediatedReplayed=0;
 const getRaw=db.prepare('SELECT slot,record FROM raw WHERE signature=?'),getReceipt=db.prepare('SELECT record FROM receipts WHERE event_key=?'),getBlock=db.prepare('SELECT record FROM blocks WHERE slot=?');
 for(const row of db.prepare('SELECT * FROM ord ORDER BY slot,idx').iterate()){
  const raw=getRaw.get(row.signature);
@@ -129,7 +129,7 @@ for(const row of db.prepare('SELECT * FROM evidence').iterate()){
  const replay=deriveHistoryEvidence(JSON.parse(tx.record),{wallet:saved.wallet,signature:saved.signature,slot:saved.slot,observed:observed.map(x=>JSON.parse(x.record))});
  if(!replay){issue('EVIDENCE_REPLAY_REJECTED',id);continue}
  const {observedReceiptKeys,observedReceiptLimitExceeded,...expected}=saved;
- if(!equal(replay,expected))issue('EVIDENCE_REPLAY_DIFFERENCE',id);else reproduced++;
+ if(!equal(replay,expected))issue('EVIDENCE_REPLAY_DIFFERENCE',id);else{reproduced++;if(replay.mediated?.qualified)mediatedReplayed++;}
 }
 const streamQuery=db.prepare('SELECT h.signature,h.slot,h.block_time,e.record,o.idx FROM history h LEFT JOIN evidence e ON e.wallet=h.wallet AND e.signature=h.signature AND e.version=? LEFT JOIN ord o ON o.signature=h.signature AND o.slot=h.slot WHERE h.wallet=? ORDER BY h.slot,h.signature');
 for(const [wallet,a] of analyses){
@@ -137,18 +137,18 @@ for(const [wallet,a] of analyses){
  currentAnalyses++;
  function* records(){for(const r of streamQuery.iterate(HISTORY_VERSION,wallet))yield {...(r.record?JSON.parse(r.record):{signature:r.signature,slot:r.slot,blockTime:r.block_time,status:'MISSING_TRANSACTION'}),transactionIndex:r.idx??null}}
  const ledger=reconstructHistory(records(),{presorted:true}),inclusive=reconstructHistory(records(),{presorted:true,includeExternalTransfers:true});
- const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','matchedAfterAllObservedFailedFeesLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions','unclassifiedDisposals','unknownOpeningBasis','canonicalOrderedTransactions','unknownNetworkFees','explicitExternalTransfersLamports','matchedPurchaseCashLamports','matchedSaleCashLamports','eventFeeFields'];
+ const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','matchedAfterAllObservedFailedFeesLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions','unclassifiedDisposals','unknownOpeningBasis','canonicalOrderedTransactions','unknownNetworkFees','explicitExternalTransfersLamports','matchedPurchaseCashLamports','matchedSaleCashLamports','eventFeeFields','mediated'];
  for(const k of fields)if(!equal(ledger[k],a.record[k]))issue('LEDGER_REPLAY_DIFFERENCE',{wallet,field:k});
  if(!equal(historyFingerprint(records(),ledger,{presorted:true}),a.record.historyFingerprint))issue('FINGERPRINT_REPLAY_DIFFERENCE',wallet);
  if(!equal(inclusive.matchedCashFlowPnlLamports,a.record.inclusiveCashFlow?.matchedCashFlowPnlLamports))issue('INCLUSIVE_REPLAY_DIFFERENCE',wallet);
- ledgerChecks++;matchedSales+=ledger.matchedSales;if(ledger.cashFlowCandidates>0)nonemptyLedgers++;
+ ledgerChecks++;matchedSales+=ledger.matchedSales;mediatedCandidates+=ledger.mediated.candidates;mediatedMatchedSales+=ledger.mediated.matchedSales;if(ledger.cashFlowCandidates>0)nonemptyLedgers++;
 }
 const evidenceCount=db.prepare('SELECT COUNT(*) AS n FROM evidence').get().n;
-const acceptance={checksumAndReplayPassed:issueCount===0,rawEvidenceNonempty:reproduced>0,canonicalOrderNonempty:orderedChecks>0,rangeEvidenceNonempty:rangeChecks>0,matchedCashFlowNonempty:matchedSales>0,
+const acceptance={checksumAndReplayPassed:issueCount===0,rawEvidenceNonempty:reproduced>0,canonicalOrderNonempty:orderedChecks>0,rangeEvidenceNonempty:rangeChecks>0,matchedCashFlowNonempty:matchedSales>0,mediatedEvidenceReproduced:mediatedReplayed>0,mediatedMatchedCashFlowNonempty:mediatedMatchedSales>0,
  status:issueCount?'REPLAY_FAILED':reproduced===0?'NO_CURRENT_HISTORICAL_EVIDENCE':orderedChecks===0?'ORDER_NOT_EXERCISED':matchedSales===0?'NO_MATCHED_CASH_FLOW':'NONEMPTY_REPLAY_PASSED',fullHistoryVerified:false,netProfitVerified:false};
 const report={version:'MI4C-DISC3R-REPLAY-2',exportedAt:manifest?.exportedAt??null,gitCommit:manifest?.gitCommit??null,checksum:digest,
  passed:issueCount===0,issueCount,issues,counts,profileReceipts,uniqueReceiptKeys:receiptKeys.size,currentDirty,
- grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidenceCount,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks,orderedChecks,rangeChecks,rangeSplitChecks,matchedSales,nonemptyLedgers,ownershipChecks,ownerSnapshotChecks},acceptance,
+ grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidenceCount,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks,orderedChecks,rangeChecks,rangeSplitChecks,matchedSales,nonemptyLedgers,ownershipChecks,ownerSnapshotChecks,mediatedCandidates,mediatedMatchedSales,mediatedReplayed},acceptance,
  note:'Reproduces current stored implementation from exported inputs. Does not verify full history, native provider completeness, true net profit, statistical independence or future results.'};
 db.close();rmSync(temp,{recursive:true,force:true});
 writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
