@@ -28,6 +28,7 @@
     "mi:discovery:test": "node --test test/mi4-discovery.test.mjs",
     "mi:wallet:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi4-wallet.ps1",
     "mi:performance:test": "node --test test/mi4-performance.test.mjs",
-    "mi:history:test": "node --test test/mi4-history.test.mjs"
+    "mi:history:test": "node --test test/mi4-history.test.mjs",
+    "mi:recovery:test": "node --test test/mi4-history.test.mjs"
   }
 }
