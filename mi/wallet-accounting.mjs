@@ -20,11 +20,11 @@ export function accountObservedTrades(rows,{marks={}}={}){
  const positions=[];
  for(const trades of groups.values()){
   trades.sort((a,b)=>a.slot-b.slot||a.chainAt-b.chainAt||a.receivedAt-b.receivedAt||a.eventKey.localeCompare(b.eventKey));
-  const first=trades[0],slots=new Map();
-  // No transaction index is available. Mixed buy/sell within a slot is
-  // ambiguous even if all receipts arrived in a predictable order.
-  for(const r of trades){const mask=(slots.get(r.slot)||0)|(r.side==='buy'?1:2);slots.set(r.slot,mask)}
-  if([...slots.values()].includes(3)){ambiguousGroups++;positions.push({mint:first.mint,segment:first.segment,quoteSymbol:first.quoteSymbol,status:'AMBIGUOUS_SLOT_ORDER',observations:trades.length});continue}
+  const first=trades[0],slots=new Set();
+  // Without canonical transaction and event order, even two same-side lots
+  // can change FIFO allocation or win counts. Exclude the entire group.
+  const ambiguous=trades.some(r=>{if(slots.has(r.slot))return true;slots.add(r.slot);return false});
+  if(ambiguous){ambiguousGroups++;positions.push({mint:first.mint,segment:first.segment,quoteSymbol:first.quoteSymbol,status:'AMBIGUOUS_SLOT_ORDER',observations:trades.length});continue}
   const lots=[];let head=0,inventory=zero,unknownDisposed=zero,matchedRaw=zero,groupCost=zero,groupProceeds=zero,groupMatches=0;
   for(const r of trades){
    const qty=BigInt(r.baseRaw),usd=micros(r.grossUsd);
@@ -65,10 +65,10 @@ export function accountObservedTrades(rows,{marks={}}={}){
  const samples=wins+losses+flat,estimate=samples?dollar(proceeds-cost):null;
  const classification=samples<20?'INSUFFICIENT_MATCHED_SAMPLE':estimate>0?'POSITIVE_OBSERVED_GROSS':estimate<0?'NEGATIVE_OBSERVED_GROSS':'FLAT_OBSERVED_GROSS';
  return {coverageComplete:false,netProfitVerified:false,inventoryVerified:false,classification,
-  activity:{...activity,distinctMints:activity.distinctMints.size},
+  activity:{...activity,grossUsd:activity.priced?activity.grossUsd:null,distinctMints:activity.distinctMints.size},
   matchedSells,unmatchedSells,unpricedMatches,ambiguousGroups,pricedMatchedSells:samples,
   wins,losses,flat,observedWinRate:ratio(BigInt(wins),BigInt(samples)),
-  observedGrossProfitFactor:ratio(positive,negative),observedGrossReturn:ratio(proceeds-cost,cost),
+  observedGrossProfitFactor:ratio(positive,negative),profitFactorStatus:negative>zero?'CALCULATED':positive>zero?'NO_OBSERVED_LOSSES':'INSUFFICIENT_SAMPLE',observedGrossReturn:ratio(proceeds-cost,cost),
   observedMatchedCostUsd:samples?dollar(cost):null,observedMatchedProceedsUsd:samples?dollar(proceeds):null,
   observedGrossPnlUsd:estimate,observedUnrealizedGrossUsd:markedGroups?dollar(openMark-openCost):null,
   markedGroups,positions,
