@@ -6,7 +6,7 @@ Prioritize fast-moving token intelligence, preserve original evidence losslessly
 
 RUST.5P baseline: 852.25 receipts/s; 98.36% full input queue samples; 231.26ms average sync commit; 97.02% disk busy; ~3008 write operations/s; ~39.95 MB/s physical writes. Physical writes are not database growth. IOPS provisioning and write amplification both warrant measurement.
 
-## 5S.1 — baseline audit (implemented, actual AWS execution pending)
+## 5S.1 — baseline audit (accepted for 10,000-receipt bounded sample)
 
 scripts/rust5s-storage-audit.py opens existing DBs read-only with query_only, validates application IDs, records exact file and page sizes, and scans anchored recent receipt IDs in short chunks. Default 10,000 records and 10ms yield; default does not use dbstat or a long read transaction. Sample raw SHA256, declared event counts and individual event row counts. Break down successful, failed, other mentions, account recovery kinds, metadata, oracle, transaction detail and diagnostics. Separately measure raw BLOB, decoded report, event JSON/payload text, and derived text columns. Measure nested wire/log overlap, framed lossless gzip estimate, repeated account/metadata/oracle state candidates and repeated same-program logs. Report contains aggregate counts/bytes, not raw provider content or secrets. Report output is exclusive-create.
 
@@ -20,9 +20,11 @@ For an exact full scan and per-object SQLite page accounting (when dbstat is ava
 
 No source schema or runtime change in this phase. No restart needed for bounded audit. A full audit is not necessary to begin design if the bounded evidence is sufficient. Data retention decisions must distinguish exact physical footprint, logical payload sizes, overlapping subsets, and measured disk activity. Repeated observations still carry timing/provenance. Compression estimate isn't a production archive benchmark.
 
-## Remaining phases (not implemented in 5S.1)
+## 5S.2 — compressed evidence archive (implemented, AWS validation pending)
 
-- 5S.2: append-only compressed evidence segments, frame integrity, manifest and durable acknowledgement, bounded streaming, no loss of exact receipt bytes. Validate offline export and restart before switching ingestion.
+See [RUST5S2.md](RUST5S2.md) for binary format, committed head, source replay parity and offline sample commands. Live storage remains unchanged.
+
+## Remaining phases (not implemented in 5S.2)
 - 5S.3: bounded in-memory token state, event-time windows and explicit provisional vs durable watermarks. Rebuild from committed evidence, preserve unresolved state and late-arriving identity recovery.
 - 5S.4: compact canonical trade facts, exact integer amounts, source pointers and occurrence dedup. Preserve historical compatibility and no fabricated values.
 - 5S.5: lifecycle/dormancy, expiry of hot state only, reactivation, bounded queues; never remove historical losers from research.

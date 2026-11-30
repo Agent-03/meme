@@ -37,13 +37,13 @@ fn regular(path:&Path)->Result<()>{
 fn sync_dir(path:&Path)->Result<()>{File::open(path)?.sync_all()?;Ok(())}
 fn atomic_publish(root:&Path,name:&str,bytes:&[u8],replace:bool)->Result<()>{
     let final_path=root.join(name);
-    if replace{regular(&final_path)?;}else{require(!final_path.exists(),"archive object already exists")?;}
+    if replace{regular(&final_path)?;}else{require(matches!(fs::symlink_metadata(&final_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound),"archive object already exists or inaccessible")?;}
     let nonce=SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let pending=root.join(format!(".pending-{}-{nonce}",std::process::id()));
     let mut f=OpenOptions::new().write(true).create_new(true).open(&pending)?;
     f.write_all(bytes)?;f.sync_all()?;drop(f);
     // Only the archive lock owner may publish. Pending files are not commits.
-    if replace{regular(&final_path)?;}else{require(!final_path.exists(),"archive object already exists")?;}
+    if replace{regular(&final_path)?;}else{require(matches!(fs::symlink_metadata(&final_path),Err(e) if e.kind()==std::io::ErrorKind::NotFound),"archive object already exists or inaccessible")?;}
     fs::rename(&pending,&final_path)?;
     sync_dir(root)?;
     Ok(())
@@ -62,6 +62,10 @@ impl Source{
         let lock=OpenOptions::new().read(true).open(lock_path)?;
         fs2::FileExt::try_lock_shared(&lock).map_err(|_|invalid("stop the live engine before offline archive operations"))?;
         let path=directory.join(DB_NAME);regular(&path)?;
+        for suffix in ["-wal","-shm","-journal"]{
+            let side=directory.join(format!("{DB_NAME}{suffix}"));
+            match fs::symlink_metadata(&side){Ok(_)=>regular(&side)?,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.into())}
+        }
         let path=path.canonicalize()?;
         let db=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
@@ -120,7 +124,7 @@ fn read_segment(path:&Path,previous:u64,prev_hash:[u8;32])->Result<Segment>{
     regular(path)?;
     let mut f=File::open(path)?;
     require(f.metadata()?.len()<=(MAX_COMPRESSED+FILE_HEADER) as u64,"oversized segment file")?;
-    require(&array::<8>(&mut f)?==MAGIC,"wrong segment magic")?;
+    require(array::<8>(&mut f)?==*MAGIC,"wrong segment magic")?;
     let n=usize::try_from(number(&mut f)?)?;let compressed_n=usize::try_from(number(&mut f)?)?;
     require((BODY_HEADER..=MAX_PLAIN).contains(&n)&&compressed_n>0&&compressed_n<=MAX_COMPRESSED,"segment bounds")?;
     let plain_hash=array::<32>(&mut f)?;let compressed_hash=array::<32>(&mut f)?;
@@ -130,7 +134,7 @@ fn read_segment(path:&Path,previous:u64,prev_hash:[u8;32])->Result<Segment>{
     let body=zstd::bulk::decompress(&compressed,n)?;
     require(body.len()==n&&hash(&body)==plain_hash,"uncompressed checksum mismatch")?;
     let mut cursor=Cursor::new(body.as_slice());
-    require(&array::<8>(&mut cursor)?==BODY_MAGIC,"wrong body magic")?;
+    require(array::<8>(&mut cursor)?==*BODY_MAGIC,"wrong body magic")?;
     require(number(&mut cursor)?==previous&&array::<32>(&mut cursor)?==prev_hash,"segment chain mismatch")?;
     let count=usize::try_from(number(&mut cursor)?)?;
     require((1..=MAX_RECORDS).contains(&count),"segment count bound")?;
@@ -203,7 +207,7 @@ impl Archive{
         require(fs::metadata(&head_path)?.len()<=64*1024,"head bound")?;
         let head:Head=serde_json::from_slice(&fs::read(head_path)?)?;
         parse_hash(&head.plain_sha256)?;
-        require(head.last_id>=manifest.initial_after,"head before initial boundary")?;
+        require(head.last_id>=manifest.initial_after&&head.last_id<=i64::MAX as u64,"invalid head boundary")?;
         Ok(Self{root,manifest,head,_lock:lock})
     }
     fn segments(&self)->Result<(Vec<PathBuf>,usize)>{
@@ -340,7 +344,7 @@ pub fn export(source_dir:&Path,root:&Path,after:u64,limit:u64)->Result<()>{
     report(serde_json::json!({"phase":"RUST.5S.2","scope":"OFFLINE_ARCHIVE_EXPORT","initialAfter":after,
         "previouslyVerifiedRecords":prior.records,"newRecords":written,"newSegments":segments,"lastArchivedId":cursor,
         "sourceHighId":max_source_id,"sourceTailReached":cursor==max_source_id,"rawBytes":raw_bytes,"zstdStoredBytes":stored_bytes,
-        "gzipComparableBytes":gzip_bytes,"zstdCompressionMs":zstd_ms,"gzipCompressionMs":gzip_ms,
+        "gzipComparableBytes":gzip_bytes,"zstdEncodeMsIncludingChecksums":zstd_ms,"gzipCompressionMs":gzip_ms,
         "zstdReductionPct":if raw_bytes>0{Some(100.0*(1.0-stored_bytes as f64/raw_bytes as f64))}else{None},
         "elapsedSeconds":elapsed,"newRecordsPerSecond":written as f64/elapsed.max(0.000001),
         "ignoredPendingFiles":prior.pending_files,"adoptedSourceVerifiedSegments":prior.uncommitted_segments,"sourceModified":false,"liveCutover":false}))
@@ -422,6 +426,27 @@ mod tests{
         atomic_create(&a.root,&filename(2,2),&encode_file(&body).unwrap()).unwrap();
         assert!(a.scan(false,|_|Ok(())).is_err());
         let mut r=rec(1,b"{}");r.sha=ZERO;assert!(encode_body(0,ZERO,&[r]).is_err());
+    }
+    #[test]
+    fn sqlite_export_resume_and_source_parity(){
+        // Storage control fixtures, not synthetic market research. Include
+        // invalid UTF-8 and embedded line breaks to prove exact-byte retention.
+        let source_dir=tempfile::tempdir().unwrap();let dest=tempfile::tempdir().unwrap();
+        let (mut conn,lock)=super::super::open_database(source_dir.path()).unwrap();
+        let records=[b"{\"type\":\"fixture\"}".as_slice(),b"bad\n\0\xff".as_slice(),b"{\"type\":\"other\"}".as_slice()];
+        let batch=records.iter().map(|raw|Prepared::from_raw(raw.to_vec()).unwrap()).collect();
+        super::super::write_batch(&mut conn,batch).unwrap();
+        drop(conn);drop(lock);
+        export(source_dir.path(),dest.path(),0,2).unwrap();
+        verify_source(source_dir.path(),dest.path()).unwrap();
+        export(source_dir.path(),dest.path(),0,2).unwrap();
+        verify_source(source_dir.path(),dest.path()).unwrap();
+        let archive=Archive::open(dest.path(),None).unwrap();
+        let scan=archive.scan(false,|_|Ok(())).unwrap();
+        assert_eq!((scan.records,scan.last_id,scan.segments),(3,3,2));
+        drop(archive);
+        let mut raw=Vec::new();get(dest.path(),2,&mut raw).unwrap();
+        assert_eq!(raw,records[1]);
     }
     #[test]
     fn foreign_manifest_and_concurrent_writer_refused(){
