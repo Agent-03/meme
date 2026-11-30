@@ -37,13 +37,13 @@ export function fingerprint(rows,accounting){
    fixedSizeEvidence:g.n>=5&&n/g.n>=.8,topSizes:sorted.slice(0,5).map(([raw,count])=>({raw,count}))};
  }).sort((a,b)=>b.buyObservations-a.buyObservations||a.quote.localeCompare(b.quote));
  const dominant=sizes[0]||null;
- let observedSpanMs=0,transactions=0,intervals=[],zeroIntervals=0,activeSeconds=0;
+ let observedSpanMs=0,transactions=0,rateTransactions=0,zeroSpanSegments=0,intervals=[],zeroIntervals=0,activeSeconds=0;
  const segmentSummaries=[];
  for(const [segment,rs] of segments){
   const tx=new Map();
   for(const r of rs){const prev=tx.get(r.signature);if(prev===undefined||r.chainAt<prev)tx.set(r.signature,r.chainAt)}
   const times=[...tx.values()].sort((a,b)=>a-b),span=times.at(-1)-times[0];
-  observedSpanMs+=span;transactions+=times.length;activeSeconds+=new Set(times.map(t=>Math.floor(t/1000))).size;
+  observedSpanMs+=span;transactions+=times.length;if(span>0)rateTransactions+=times.length;else zeroSpanSegments++;activeSeconds+=new Set(times.map(t=>Math.floor(t/1000))).size;
   for(let i=1;i<times.length;i++){const d=(times[i]-times[i-1])/1000;intervals.push(d);if(d===0)zeroIntervals++}
   segmentSummaries.push({segment,transactions:times.length,spanSeconds:span/1000,firstAt:times[0],lastAt:times.at(-1)});
  }
@@ -67,7 +67,7 @@ export function fingerprint(rows,accounting){
  return {version:FINGERPRINT_VERSION,coverageComplete:false,ownershipInferred:false,observations:rows.length,
   fixedSizing:{byQuote:sizes,dominantQuote:dominant?.quote??null,dominantModalShare:dominant?.modalShare??null,buyUsd:stats(buyUsd)},
   frequency:{distinctTransactions:transactions,observedSpanSeconds:observedSpanMs/1000,activeSeconds,segments:segments.size,
-   transactionsPerMinute:observedSpanMs>=1000?transactions/(observedSpanMs/60000):null,
+   rateTransactions,zeroSpanSegments,transactionsPerMinute:observedSpanMs>=1000?rateTransactions/(observedSpanMs/60000):null,
    intervalSeconds:stats(intervals),sameSecondIntervals:zeroIntervals,segmentSummaries:segmentSummaries.slice(0,20)},
   holding:{...holding,under60Seconds:(accounting.matchedHoldingSeconds||[]).filter(x=>x<60).length,
    under300Seconds:(accounting.matchedHoldingSeconds||[]).filter(x=>x<300).length,unmatchedSells:accounting.unmatchedSells,invalidTimes:accounting.invalidHoldingTimes??0,
@@ -84,10 +84,10 @@ export function fingerprint(rows,accounting){
    pricedMatchedSells:accounting.pricedMatchedSells,unmatchedSells:accounting.unmatchedSells,classification:accounting.classification,netProfitVerified:false},
   capital:{pricedBuyUsd:pricedBuys?totalBuy:null,pricedSellUsd:pricedSells?totalSell:null,pricedBuys,pricedSells,
    sellToBuyGrossRatio:fullBuy&&fullSell?frac(totalSell,totalBuy):null,
-   grossBuyUsdPerObservedMinute:fullBuy&&observedSpanMs>=1000?totalBuy/(observedSpanMs/60000):null,
+   grossBuyUsdPerObservedMinute:fullBuy&&observedSpanMs>=1000&&zeroSpanSegments===0?totalBuy/(observedSpanMs/60000):null,
    matchedBasisShareOfBuyUsd:fullBuy&&finite(accounting.observedMatchedCostUsd)?frac(accounting.observedMatchedCostUsd,totalBuy):null,
    note:'Observed deployment/turnover proxies; not actual starting capital, wallet balance or capital recycled.'},
-  note:'Partial accepted receipts. Rates use first-to-last transaction span within each segment, not wall-clock monitoring time. Fixed sizes and repeated patterns are descriptive, not proof of automation.'};
+  note:'Partial accepted receipts. Rates use first-to-last transaction span within positive-span segments, not wall-clock monitoring time. Fixed sizes and repeated patterns are descriptive, not proof of automation.'};
 }
 export function compareFingerprints(a,b){
  if(a.observations<10||b.observations<10)return null;
@@ -99,7 +99,7 @@ export function compareFingerprints(a,b){
  if(a.fixedSizing.byQuote[0]?.buyObservations>=5&&b.fixedSizing.byQuote[0]?.buyObservations>=5&&a.fixedSizing.dominantQuote===b.fixedSizing.dominantQuote){
   bounded('fixed_size_share',a.fixedSizing.dominantModalShare,b.fixedSizing.dominantModalShare);
   const x=a.fixedSizing.byQuote[0],y=b.fixedSizing.byQuote[0];
-  if(x.decimals===y.decimals&&Number.isInteger(x.decimals))scaled('modal_quote_amount',x.modalQuoteAmount,y.modalQuoteAmount);
+  if(x.decimals===y.decimals&&Number.isInteger(x.decimals)){const max=Math.max(x.modalQuoteAmount,y.modalQuoteAmount);if(max>0)parts.push({name:'modal_quote_amount',similarity:Math.min(x.modalQuoteAmount,y.modalQuoteAmount)/max,a:x.modalQuoteAmount,b:y.modalQuoteAmount})}
  }
  if(a.frequency.distinctTransactions>=5&&b.frequency.distinctTransactions>=5)scaled('transaction_rate',a.frequency.transactionsPerMinute,b.frequency.transactionsPerMinute);
  if(a.holding.samples>=3&&b.holding.samples>=3)scaled('holding_median',a.holding.median,b.holding.median);
