@@ -209,3 +209,85 @@ test fixes; it showed 61 of 63 passing. Expected full suite is now 67.
 No claim of verified net profitability, full wallet coverage, calibrated
 statistical significance or market-wide clustering. The planned indexing
 worker upgrade and live data acceptance remain separate work.
+
+## MI.4C-DISC.2 — High-performance wallet research
+
+Production research now runs in a configurable pool of 1–8 Node worker
+threads (automatic default up to four). The durable SQLite dirty queue
+is populated from historical unindexed/stale profiles and maintained by
+an insert trigger. Workers read consistent snapshots and never write
+the collector database. The coordinator accepts only results matching
+the current receipt count; stale jobs remain queued. Historical and
+recent dirty wallets share the scheduler. Failed workers restart.
+Existing receipts and watchlists are preserved. Research version
+MI4C-DISC-3 intentionally rebuilds the derived index.
+
+Each worker caches up to 256 wallet histories / 100,000 receipts, reading
+only appended row IDs on cache hits. The shared fingerprint accumulator
+updates quote sizes, mint counts, capital and launch-age observations
+incrementally, and invalidates only touched sequence/segment summaries.
+Accounting and eligibility are recalculated for changed wallets; this
+preserves the conservative FIFO, ambiguous-slot and late-arrival rules.
+Evicted histories are rebuilt, not truncated. Exact global quantiles
+still require sorting; this is not a fully constant-time algorithm.
+The 50,000-receipt per-wallet analysis limit is reported separately.
+
+All current eligible indexed fingerprints (10–2,000 receipts) enter an
+approximate population-wide sorted-neighborhood clustering worker.
+It compares at most 32 neighboring candidates and limits groups to 32
+members, validating every admitted pair at the existing similarity
+threshold. It is not exhaustive all-pairs clustering. Snapshots are
+persisted, and stale groups are withheld from the first 100 displayed
+groups. Manual similarity remains a bounded comparison. Leaderboard and
+category counts only use current indexed results.
+
+The first descriptive eligibility checkpoint per wallet is persisted
+before prospective follow-up. Subsequent observed mints must have no
+earlier observed activity and must satisfy receipt time, slot and chain
+time cutoffs. The first priced matched sale on each of up to 20 new
+mints forms an exploratory fixed-size follow-up. Missing events, fees,
+opening inventory, multiple testing and dependence still prevent
+scientific significance or verified net-profit claims.
+
+The progress panel shows current/pending profiles, worker counts and
+errors. The research API exposes worker elapsed time, completed per
+second, incremental reads, receipts read, stale results, restarts,
+category counts, reconciliation evidence counts and a signature-coverage
+snapshot. Raw confirmed public transaction evidence is now persisted
+when reconciliation succeeds. Old reconciliation records may not have
+the original raw transaction in this database. Observed-history coverage
+does not imply complete wallet histories or all-venue activity.
+
+### Audit acceptance and export (Windows)
+
+    npm.cmd run mi:performance:test
+    npm.cmd run mi:wallet:test
+    npm.cmd run mi:test
+    npm.cmd start
+
+In a separate PowerShell window while the app runs:
+
+    npm.cmd run mi:wallet:export
+
+The command produces exports/meme-mi4-wallet-audit-<timestamp>.zip.
+The archive includes full stored receipts, profiles, segments, current
+and stale research, dirty jobs, full cluster snapshot, watchlist,
+prospective checkpoints, reconciliation jobs and available raw
+transaction evidence. It contains a consistent SQLite read snapshot,
+quick_check, receipt/profile count cross-check, live diagnostics sampled
+before the database snapshot, Git revision and SHA-256 of preceding
+NDJSON lines. No .env or API credentials are included. The archive
+contains public wallet addresses and local watchlist preferences.
+For exports too large for Windows Compress-Archive, run
+node scripts/export-mi4-wallet.mjs to retain the uncompressed NDJSON.
+
+### Verification status
+
+13 pure calculation/evidence regressions passed using exact committed
+module logic in an isolated JS runtime. Four new performance tests
+include two database/process-backed checks (real worker restart and
+export integrity), plus prospective cutoff and incremental parity.
+The database/process-backed tests and full Node suite still require
+execution. GitHub CI reported failed jobs; log retrieval returned
+BlobNotFound and job step summaries were empty, so the cause is not
+verified. No measured live speedup or certified profitability is claimed.
