@@ -17,7 +17,8 @@ export function accountObservedTrades(rows,{marks={}}={}){
  }
  let matchedSells=0,unmatchedSells=0,unpricedMatches=0,ambiguousGroups=0,wins=0,losses=0,flat=0;
  let cost=zero,proceeds=zero,positive=zero,negative=zero,openMark=zero,openCost=zero,markedGroups=0;
- const positions=[];
+ const positions=[],matchedHoldingSeconds=[];
+ let invalidHoldingTimes=0;
  for(const trades of groups.values()){
   trades.sort((a,b)=>a.slot-b.slot||a.chainAt-b.chainAt||a.receivedAt-b.receivedAt||a.eventKey.localeCompare(b.eventKey));
   const first=trades[0],slots=new Set();
@@ -28,21 +29,24 @@ export function accountObservedTrades(rows,{marks={}}={}){
   const lots=[];let head=0,inventory=zero,unknownDisposed=zero,matchedRaw=zero,groupCost=zero,groupProceeds=zero,groupMatches=0;
   for(const r of trades){
    const qty=BigInt(r.baseRaw),usd=micros(r.grossUsd);
-   if(r.side==='buy'){lots.push({qty,usd});inventory+=qty;continue}
+   if(r.side==='buy'){lots.push({qty,usd,chainAt:r.chainAt});inventory+=qty;continue}
    // An oversell proves the observed ledger is not the wallet's inventory.
    // Do not cherry-pick a priced portion of an unmatched disposal.
    if(qty>inventory){
     unknownDisposed+=qty;unmatchedSells++;
     lots.length=0;head=0;inventory=zero;continue;
    }
-   let remain=qty,basis=zero,known=true;
+   let remain=qty,basis=zero,known=true,weightedMs=0n,validTime=true;
    while(remain>zero){
     const lot=lots[head],take=remain<lot.qty?remain:lot.qty;
+    const elapsed=r.chainAt-lot.chainAt;
+    if(!Number.isSafeInteger(elapsed)||elapsed<0)validTime=false;else weightedMs+=take*BigInt(elapsed);
     const allocation=split(lot.usd,take,lot.qty);
     if(allocation===null)known=false;else{basis+=allocation;lot.usd-=allocation}
     lot.qty-=take;remain-=take;inventory-=take;if(lot.qty===zero)head++;
    }
    matchedRaw+=qty;matchedSells++;
+   if(validTime)matchedHoldingSeconds.push(Number(weightedMs/qty)/1000);else invalidHoldingTimes++;
    if(!known||usd===null){unpricedMatches++;continue}
    const pnl=usd-basis;cost+=basis;proceeds+=usd;groupCost+=basis;groupProceeds+=usd;groupMatches++;
    if(pnl>zero){wins++;positive+=pnl}else if(pnl<zero){losses++;negative-=pnl}else flat++;
@@ -67,6 +71,7 @@ export function accountObservedTrades(rows,{marks={}}={}){
  return {coverageComplete:false,netProfitVerified:false,inventoryVerified:false,classification,
   activity:{...activity,grossUsd:activity.priced?activity.grossUsd:null,distinctMints:activity.distinctMints.size},
   matchedSells,unmatchedSells,unpricedMatches,ambiguousGroups,pricedMatchedSells:samples,
+  matchedHoldingSeconds,invalidHoldingTimes,
   wins,losses,flat,observedWinRate:ratio(BigInt(wins),BigInt(samples)),
   observedGrossProfitFactor:ratio(positive,negative),profitFactorStatus:negative>zero?'CALCULATED':positive>zero?'NO_OBSERVED_LOSSES':'INSUFFICIENT_SAMPLE',observedGrossReturn:ratio(proceeds-cost,cost),
   observedMatchedCostUsd:samples?dollar(cost):null,observedMatchedProceedsUsd:samples?dollar(proceeds):null,
