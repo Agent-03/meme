@@ -1,7 +1,8 @@
 // Raw confirmed transaction reconciliation. Net account changes are not
 // automatically attributable to a particular swap, even for one token.
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
-const raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x);
+const raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)&&BigInt(x)<=18446744073709551615n;
+export const RECON_VERSION='MI4C-RECON-2';
 const safe=x=>Number.isSafeInteger(x)&&x>=0;
 export function reconcileTransaction(tx,{signature,slot,wallet}){
  const m=tx?.meta,msg=tx?.transaction?.message;
@@ -14,18 +15,19 @@ export function reconcileTransaction(tx,{signature,slot,wallet}){
  const fee=safe(m.fee)?String(m.fee):null;
  const delta=i>=0&&safe(pre[i])&&safe(post[i])?BigInt(post[i])-BigInt(pre[i]):null;
  const feePayer=keys[0]===wallet;
- const groups=new Map(),issues=[];
+ const groups=new Map(),issues=[],invalidAccounts=new Set();
  const sides=[m.preTokenBalances,m.postTokenBalances];
  if(sides.some(s=>!Array.isArray(s)))issues.push('TOKEN_BALANCE_ARRAY_MISSING');
  else for(let side=0;side<2;side++)for(const b of sides[side]){
   if(!Number.isInteger(b.accountIndex)||b.accountIndex<0||b.accountIndex>=keys.length||!key(b.mint)||!raw(b.uiTokenAmount?.amount)||!Number.isInteger(b.uiTokenAmount?.decimals)||b.uiTokenAmount.decimals<0||b.uiTokenAmount.decimals>18){issues.push('INVALID_TOKEN_BALANCE');continue}
   const id=b.accountIndex;
   const g=groups.get(id)||[null,null];
-  if(g[side])issues.push('DUPLICATE_TOKEN_BALANCE');
+  if(g[side]){issues.push('DUPLICATE_TOKEN_BALANCE');invalidAccounts.add(id)}
   g[side]=b;groups.set(id,g);
  }
  const tokens=new Map();
  for(const [idx,[a,b]] of groups){
+  if(invalidAccounts.has(idx))continue;
   if(a?.owner!==wallet&&b?.owner!==wallet)continue;
   if((a&&!key(a.owner))||(b&&!key(b.owner))||a&&b&&(a.mint!==b.mint||a.owner!==b.owner||a.uiTokenAmount.decimals!==b.uiTokenAmount.decimals)){
    issues.push('TOKEN_OWNERSHIP_OR_MINT_CHANGED');continue;
@@ -40,7 +42,7 @@ export function reconcileTransaction(tx,{signature,slot,wallet}){
   current.delta+=value;current.accounts.push({address:keys[idx],preRaw:a?.uiTokenAmount.amount??'0',postRaw:b?.uiTokenAmount.amount??'0'});tokens.set(mint,current);
  }
  if(i<0&&!tokens.size)return null;
- return {wallet,signature,slot,status:'CONFIRMED_ACCOUNT_DELTAS',coverageComplete:false,
+ return {version:RECON_VERSION,wallet,signature,slot,status:'CONFIRMED_ACCOUNT_DELTAS',coverageComplete:false,
   walletNativeLamportDelta:delta?.toString()??null,nativePreLamports:i>=0&&safe(pre[i])?String(pre[i]):null,nativePostLamports:i>=0&&safe(post[i])?String(post[i]):null,feePayer,networkFeeLamports:feePayer?fee:null,
   nativeDeltaExcludingNetworkFee:delta!==null&&(!feePayer||fee!==null)?(delta+(feePayer?BigInt(fee):0n)).toString():null,
   tokenDeltas:[...tokens.values()].map(t=>({...t,delta:t.delta.toString()})),issues:[...new Set(issues)],
@@ -54,7 +56,7 @@ const normalized=m=>m===ZERO?WSOL:m;
 // Compare the net of all accepted program events for this participant and
 // signature against transaction-wide balance changes. Differences can be
 // legitimate (fees, transfers, account creation, other instructions).
-export function compareObservedFlows(record,rows){
+export function compareObservedFlows(record,rows,{receiptLimitExceeded=false}={}){
  const expected=new Map(),issues=[];
  function add(mint,decimals,amount){
   mint=normalized(mint);
@@ -73,7 +75,7 @@ export function compareObservedFlows(record,rows){
  const flows=[...expected.values()].map(e=>{
   const token=record.tokenDeltas.find(x=>x.mint===e.mint);
   let actual=null;
-  if(e.valid&&!record.tokenEvidencePartial){
+  if(e.valid&&!record.tokenEvidencePartial&&!receiptLimitExceeded&&!issues.length){
    if(e.mint===WSOL&&e.decimals===9&&record.nativeDeltaExcludingNetworkFee!==null&&(!token||token.decimals===9)){
     actual=BigInt(record.nativeDeltaExcludingNetworkFee)+BigInt(token?.delta??'0');
    }else if(e.mint!==WSOL&&token?.decimals===e.decimals)actual=BigInt(token.delta);
@@ -81,6 +83,6 @@ export function compareObservedFlows(record,rows){
   return {mint:e.mint,decimals:e.decimals,observedNetRaw:e.expected.toString(),confirmedNetRaw:actual?.toString()??null,
    differenceRaw:actual===null?null:(actual-e.expected).toString(),status:actual===null?'UNKNOWN':actual===e.expected?'EXACT_NET_BALANCE_MATCH':'DIFFERS'};
  });
- return {flows,issues:[...new Set(issues)],observedEvents:rows.length,tradeSpendVerified:false,
+ return {flows,issues:[...new Set(issues)],observedEvents:rows.length,receiptLimitExceeded,tradeSpendVerified:false,
   note:'SOL combines wallet native change excluding network fee and owned wrapped SOL changes; rent and unrelated flows may remain. Matching net balances does not prove individual swap costs.'};
 }
