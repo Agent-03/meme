@@ -459,6 +459,7 @@ export class HeliusCollector{
    const reply=Array.isArray(data)?data:[data],byId=new Map(),duplicates=new Set();
    for(const x of reply){if(!Number.isSafeInteger(x?.id)||x.id<1||x.id>n)continue;if(byId.has(x.id))duplicates.add(x.id);byId.set(x.id,x)}
    const results=batch.map(c=>{const x=byId.get(c.id);return !x||duplicates.has(c.id)?{status:'MISSING_RESPONSE'}:x.error?{status:'RPC_ERROR',code:Number.isInteger(x.error.code)?x.error.code:null}:Object.hasOwn(x,'result')?{status:'OK',result:x.result}:{status:'MISSING_RESPONSE'}});
+   if(results.some(x=>x.status==='RPC_ERROR'&&[429,-32429].includes(x.code))){this.lastRpcAt=Math.max(this.lastRpcAt,this.now()+120000);this.lastIssue='HELIUS_RPC_RATE_LIMIT';this.counters.historyRateLimits=(this.counters.historyRateLimits||0)+1;return {status:'RATE_LIMIT',results:[],submitted:n}}
    if(batch.length>1&&results.every(x=>x.status==='RPC_ERROR'&&[-32600,-32601,-32602].includes(x.code)))return {status:'BATCH_UNSUPPORTED',results,submitted:n};
    return {status:'OK',results,submitted:n};
   }catch{this.counters.rpcErrors++;return {status:'TRANSPORT_ERROR',results:[],submitted:n}}
