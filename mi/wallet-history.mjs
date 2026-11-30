@@ -1,11 +1,12 @@
+import {HistoryRecovery} from './wallet-history-recovery.mjs';
 import {Worker} from 'node:worker_threads';
 import {analyzeHistory} from './wallet-history-analysis.mjs';
 import {deriveHistoryEvidence,HISTORY_VERSION} from './wallet-history-accounting.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 export class WalletHistory{
- constructor({store,research,now=Date.now,autoLimit=25,workerFile=null}){
-  this.store=store;this.research=research;this.db=store.db;this.now=now;this.autoLimit=autoLimit;this.lastRpc=0;this.closed=false;this.busy=false;this.turn=0;this.workerFile=workerFile;this.analysisBusy=null;this.analysisRetryAt=0;
+ constructor({store,research,now=Date.now,autoLimit=25,workerFile=null,recoveryOptions=null}){
+  this.version=HISTORY_VERSION;this.store=store;this.research=research;this.db=store.db;this.now=now;this.autoLimit=autoLimit;this.lastRpc=0;this.closed=false;this.busy=false;this.turn=0;this.workerFile=workerFile;this.analysisBusy=null;this.analysisRetryAt=0;
   this.db.exec(
    'CREATE TABLE IF NOT EXISTS wallet_history_targets(wallet TEXT PRIMARY KEY,reason TEXT NOT NULL,priority INTEGER NOT NULL,added INTEGER NOT NULL,enabled INTEGER NOT NULL,head TEXT,back_cursor TEXT,back_done INTEGER NOT NULL DEFAULT 0,refresh_cursor TEXT,refresh_head TEXT,refresh_anchor TEXT,next_refresh INTEGER NOT NULL DEFAULT 0,next_back INTEGER NOT NULL DEFAULT 0,gaps INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0);'+
    'CREATE TABLE IF NOT EXISTS wallet_history_signatures(wallet TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,block_time INTEGER,err TEXT,seen_at INTEGER NOT NULL,PRIMARY KEY(wallet,signature));'+
@@ -60,12 +61,19 @@ export class WalletHistory{
    ledger:q('SELECT s.signature,s.slot,e.record FROM wallet_history_signatures s LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.wallet=? ORDER BY s.slot,s.signature LIMIT 20001')
   };
   this.counters={pages:0,signatureRows:0,transactions:0,errors:0,unavailable:0};this.lastAuto=0;
+  // Order evidence tables also exist in offline tests; native recovery is only
+  // enabled when the server supplies recoveryOptions.
+  this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_order(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL,transaction_index INTEGER NOT NULL,source TEXT NOT NULL,UNIQUE(slot,transaction_index)); CREATE TABLE IF NOT EXISTS wallet_history_ranges(id INTEGER PRIMARY KEY,wallet TEXT NOT NULL,lo INTEGER NOT NULL,hi INTEGER NOT NULL,kind TEXT NOT NULL,cursor TEXT,done INTEGER NOT NULL DEFAULT 0,next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0,transactions INTEGER NOT NULL DEFAULT 0,UNIQUE(wallet,lo,hi))');
+  this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
+  const ver=this.db.prepare("SELECT value FROM wallet_history_meta WHERE key='evidence_version'").get()?.value;
+  if(ver!==HISTORY_VERSION){this.atomic(()=>{this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.db.prepare("INSERT OR REPLACE INTO wallet_history_meta VALUES('evidence_version',?)").run(HISTORY_VERSION)})}
+  if(recoveryOptions)this.fastRecovery=new HistoryRecovery({history:this,...recoveryOptions});
   if(workerFile)this.startAnalysisWorker();
  }
  atomic(fn){this.db.exec('BEGIN IMMEDIATE');try{const x=fn();this.db.exec('COMMIT');return x}catch(e){this.db.exec('ROLLBACK');throw e}}
  track(wallet,{enabled=true,manual=true,reason='HIGH_ACTIVITY_OR_VOLUME'}={}){
   if(!key(wallet))return null;
-  if(enabled)this.st.track.run(wallet,manual?'MANUAL_OR_WATCHLIST':reason,manual?100:10,this.now());
+  if(enabled){this.st.track.run(wallet,manual?'MANUAL_OR_WATCHLIST':reason,manual?100:10,this.now());if(this.fastRecovery?.focus===wallet)this.fastRecovery.promoteFocus()}
   else this.st.disable.run(wallet);
   return {wallet,enabled,scope:'FINALIZED_WALLET_ADDRESS_HISTORY'};
  }
@@ -153,10 +161,10 @@ export class WalletHistory{
   });
   this.counters.pages++;this.counters.signatureRows+=selected.length;
  }
- async tick(collector){
+ async tick(collector,{discoverOnly=false}={}){
   if(this.closed||this.busy||!collector.canNativeRpc())return false;
   this.auto();
-  const now=this.now(),task=this.st.job.get(now);
+  const now=this.now(),task=discoverOnly?null:this.st.job.get(now);
   const refresh=this.st.pageRefresh.get(now),back=this.st.pageBack.get(now);
   let mode=null,t=null;
   // Interleave page discovery and transaction recovery. Continue draining
@@ -201,6 +209,6 @@ export class WalletHistory{
   return saved?{...JSON.parse(saved.record),target,analysisCurrent:saved.revision===revision,computedAt:saved.computed_at,coverageComplete:false,netProfitVerified:false}
    :{target,status:'AWAITING_HISTORY_ANALYSIS',analysisCurrent:false,coverageComplete:false,netProfitVerified:false};
  }
- snapshot(){return {version:HISTORY_VERSION,scope:'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,netProfitVerified:false}}
- close(){this.closed=true;return this.analysisWorker?.terminate()}
+ snapshot(){return {version:HISTORY_VERSION,scope:'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
+ async close(){this.closed=true;await Promise.allSettled([this.fastRecovery?.close(),this.analysisWorker?.terminate()])}
 }
