@@ -10,7 +10,7 @@ export class NativeStore {
   this.now=now;this.maxPending=maxPending;this.retentionMs=retentionMs;
   if(file!==':memory:')mkdirSync(dirname(file),{recursive:true});
   this.db=new DatabaseSync(file);this.session=randomUUID();this.lastPrune=0;
-  this.counters={pendingWritten:0,pendingDuplicates:0,pendingDropped:0,pendingExpired:0,cacheHits:0,negativeHits:0,writeErrors:0};
+  this.counters={pendingWritten:0,pendingDuplicates:0,pendingDropped:0,pendingExpired:0,pendingTrimmed:0,cacheHits:0,negativeHits:0,writeErrors:0};
   this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;');
   this.db.exec(
    'CREATE TABLE IF NOT EXISTS native_identity(mint TEXT PRIMARY KEY, record TEXT NOT NULL, updated INTEGER NOT NULL);'+
@@ -37,7 +37,7 @@ export class NativeStore {
    expire:q('DELETE FROM native_pending WHERE received<?'),
    expireNegative:q('DELETE FROM native_negative WHERE until_ms<=?'),
    count:q('SELECT COUNT(*) AS n FROM native_pending'),
-   trim:q('DELETE FROM native_pending WHERE event_key IN (SELECT event_key FROM native_pending ORDER BY received,rowid LIMIT ?)'),
+   trim:q('DELETE FROM native_pending WHERE event_key IN (SELECT event_key FROM native_pending WHERE session<>? OR received<? ORDER BY received,rowid LIMIT ?)'),
    putQuote:q('INSERT INTO native_quote VALUES(?,?,?) ON CONFLICT(mint) DO UPDATE SET record=excluded.record,updated=excluded.updated'),
    quotes:q('SELECT mint,record FROM native_quote ORDER BY updated DESC LIMIT 100'),
    identityCount:q('SELECT COUNT(*) AS n FROM native_identity'),poolCount:q('SELECT COUNT(*) AS n FROM native_pool'),
@@ -56,7 +56,7 @@ export class NativeStore {
  append(target,event,ctx){
   if(!ctx.key)return false;
   try{
-   if(this.pendingSize>=this.maxPending)this.prune(true);
+   if(this.pendingSize>=this.maxPending){this.prune(true);const n=Number(this.st.trim.run(this.session,this.now()-300000,Math.max(1,Math.floor(this.maxPending/20))).changes);this.pendingSize-=n;this.counters.pendingTrimmed+=n}
    if(this.pendingSize>=this.maxPending){this.counters.pendingDropped++;return false}
    const result=this.st.putPending.run(ctx.key,this.session,target,ctx.at,ctx.slot,JSON.stringify({event,ctx}));
    if(result.changes){this.pendingSize++;this.counters.pendingWritten++;return true}
@@ -74,8 +74,8 @@ export class NativeStore {
   const n=Number(this.st.expire.run(now-this.retentionMs).changes);
   this.pendingSize-=n;this.counters.pendingExpired+=n;
   this.st.expireNegative.run(now);
-  // Never evict recent unresolved receipts silently to make room. Prefer
-  // expiry; once full, report dropped pending rows (raw journal remains).
+  // Capacity pressure may trim only prior sessions or expired live-window
+  // rows; current-window drops are explicitly counted. Raw journal remains.
  }
  status(){
   const now=this.now();
