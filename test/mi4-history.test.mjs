@@ -258,3 +258,64 @@ test('adaptive page size responds to success, timeouts and response size without
   r.noteResponse({status:'TRANSPORT_ERROR',reason:'TIMEOUT'},30000);assert.equal(r.metrics.timeouts,1);
  }finally{await h.close();await research.close();store.close()}
 });
+
+function mediatedTx(n,side){
+ const x=tx(n,side),buy=side==='buy',quote=buy?1000000000:1200000000;
+ const payer=pk(12),executor=pk(13),pool=pk(14),poolOwner=pk(15),authority=pk(16);
+ const m=x.meta,msg=x.transaction.message,program=PROGRAMS.pumpfun,tokenProgram='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+ const payload=encode('pumpfun','TradeEvent',{mint,user:wallet,is_buy:buy,quote_mint:zero,quote_amount:quote,token_amount:1000000,fee:1000,timestamp:NOW/1000+n});
+ msg.accountKeys=[{pubkey:payer,signer:true},{pubkey:wallet,signer:false},{pubkey:token,signer:false},{pubkey:pool,signer:false},{pubkey:poolOwner,signer:false},{pubkey:mint,signer:false},{pubkey:executor,signer:false},{pubkey:program,signer:false},{pubkey:tokenProgram,signer:false},{pubkey:authority,signer:false}];
+ msg.instructions=[{programId:executor,stackHeight:1,accounts:[wallet,mint,token,pool]}];
+ m.preBalances=[5000000000,5000000000,2039280,2039280,5000000000,0,0,0,0,0];
+ m.postBalances=[5000000000-m.fee,5000000000+(buy?-quote:quote),2039280,2039280,5000000000+(buy?quote:-quote),0,0,0,0,0];
+ for(const [rows,amount] of [[m.preTokenBalances,buy?'10000000':'9000000'],[m.postTokenBalances,buy?'9000000':'10000000']]){
+  rows[0].accountIndex=2;rows.push({accountIndex:3,mint,owner:poolOwner,uiTokenAmount:{amount,decimals:6}});
+ }
+ const transfer={programId:tokenProgram,stackHeight:3,parsed:{type:'transferChecked',info:{source:buy?pool:token,destination:buy?token:pool,mint,authority:buy?poolOwner:wallet,tokenAmount:{amount:'1000000',decimals:6}}}};
+ const event={programId:program,stackHeight:3,accounts:[authority],data:base58Encode(Buffer.concat([Buffer.from('e445a52e51cb9a1d','hex'),payload]))};
+ const sibling={programId:executor,stackHeight:2,accounts:[authority],data:base58Encode(Buffer.from('e445a52e51cb9a1d01','hex'))};
+ m.innerInstructions=[{index:0,instructions:[{programId:program,stackHeight:2,accounts:[wallet,mint,token,pool]},transfer,event,sibling]}];
+ m.logMessages=['Program '+executor+' invoke [1]','Program '+program+' invoke [2]','Program '+tokenProgram+' invoke [3]','Program '+tokenProgram+' success','Program '+program+' invoke [3]','Program '+program+' success','Program '+program+' success','Program '+executor+' invoke [2]','Program '+executor+' success','Program '+executor+' success'];
+ return x;
+}
+test('DISC.4 exact nested swaps distinguish asset account, signer, executor and fee payer',()=>{
+ const a=derive(mediatedTx(1,'buy')),b=derive(mediatedTx(2,'sell'));
+ assert.equal(a.status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE',a.qualificationReason);
+ assert.equal(b.status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE',b.qualificationReason);
+ assert.equal(a.execution.assetAccountSigner,false);assert.equal(a.execution.feePayer,pk(12));assert.equal(a.trade.executor,pk(13));
+ assert.equal(a.trade.cashLamports,'1000000000');assert.equal(a.trade.feeLamports,'0');assert.equal(a.trade.thirdPartyNetworkFeeLamports,'5000');
+ const l=reconstructHistory([a,b]);assert.equal(l.matchedSales,1);assert.equal(l.matchedCashFlowPnlLamports,'200000000');
+ assert.equal(l.mediated.candidates,2);assert.equal(l.mediated.matchedSales,1);assert.equal(l.mediated.matchedAfterThirdPartyNetworkFeeSensitivityLamports,'199990000');
+ assert.equal(l.networkFeesLamports,'0');assert.equal(l.netProfitVerified,false);assert.equal(l.mediated.commonOwnershipVerified,false);
+ const f=historyFingerprint([a,b],l);assert.equal(f.mediatedBuys,1);assert.equal(f.mediatedSells,1);
+});
+test('DISC.4 ambiguous nested activity and mismatched account cash fail closed',()=>{
+ for(const mutate of [
+  x=>x.meta.postBalances[1]++,
+  x=>x.meta.postBalances[2]++,
+  x=>x.meta.innerInstructions[0].instructions[1].parsed.info.authority=pk(17),
+  x=>x.meta.innerInstructions[0].instructions.at(-1).accounts.push(wallet),
+  x=>x.meta.logMessages.pop(),
+  x=>x.meta.innerInstructions[0].instructions[0].stackHeight=3,
+  x=>x.transaction.message.instructions.push({programId:pk(18),stackHeight:1,accounts:[wallet]}),
+  x=>x.meta.innerInstructions[0].instructions[1].parsed.info.tokenAmount.amount='999999'
+ ]){
+  const x=mediatedTx(1,'sell');mutate(x);const r=derive(x);assert.ok(r&&!r.trade,JSON.stringify(r?.mediated));
+ }
+});
+test('DISC.4 local migration replays old stored raw records without RPC or cursor resets',async()=>{
+ const store=new WalletStore({file:':memory:',now:()=>NOW}),research=new WalletResearch({store,now:()=>NOW});
+ let h=new WalletHistory({store,research,now:()=>NOW,autoLimit:0});
+ try{
+  h.track(wallet);const x=mediatedTx(1,'buy'),signature=x.transaction.signatures[0];h.st.insertSig.run(wallet,signature,x.slot,x.blockTime,null,NOW);
+  h.st.putRaw.run(signature,x.slot,JSON.stringify(x),NOW);h.st.evidence.run(wallet,signature,x.slot,'MI4C-HISTORY-2',JSON.stringify({version:'MI4C-HISTORY-2'}));
+  store.db.prepare("UPDATE wallet_history_meta SET value='MI4C-HISTORY-2' WHERE key='evidence_version'").run();
+  store.db.prepare("UPDATE wallet_history_targets SET back_cursor=?,head=? WHERE wallet=?").run(signature,signature,wallet);
+  await h.close();h=new WalletHistory({store,research,now:()=>NOW,autoLimit:0});
+  assert.equal(h.reprocessSnapshot().pending,1);assert.equal(h.reprocessLocal(),1);
+  const e=store.db.prepare('SELECT version,record FROM wallet_history_evidence WHERE wallet=? AND signature=?').get(wallet,signature);
+  assert.equal(e.version,'MI4C-HISTORY-3');assert.equal(JSON.parse(e.record).status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE');
+  assert.equal(h.st.target.get(wallet).back_cursor,signature);assert.equal(h.st.totals.get().rawTransactions,1);
+  assert.equal(h.reprocessLocal(),0);assert.equal(h.snapshot().currentEvidenceRecords,1);
+ }finally{await h.close();await research.close();store.close()}
+});
