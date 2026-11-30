@@ -37,7 +37,8 @@ async function refresh(){
   $('indexedCount').textContent=fmt(r.scannedWallets);$('indexProgress').value=r.progress?.percent??0;const perf=r.performance||{};$('indexDetail').textContent=fmt(r.progress?.percent)+'% · '+fmt(r.progress?.pending)+' pending · '+fmt(perf.activeWorkers)+'/'+fmt(perf.workers)+' workers · '+fmt(perf.completed)+' completed · '+fmt(perf.errors)+' errors';$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
   $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);$('queueCount').title=r.reconciliation.jobs.map(x=>x.status+': '+x.n).join(' · ');
   $('capture').textContent=w.connected?'CONNECTED':'OFFLINE';
-  const items=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
+  const allItems=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
+  const items=standard?allItems:allItems.slice(initialOffset,initialOffset+50);
   $('listNote').textContent=standard?'Observed native participants':sort==='leaderboard'?'Gross research candidates, not verified winners':sort==='clusters'?'Approximate population-wide search · '+fmt(r.clustering?.eligibleProfiles)+' eligible at snapshot · no ownership links':sort==='whales'?'Gross transaction buy events ≥ $1,000; reconcile to inspect balances':sort==='watch'?'Monitored through existing native observations':'Descriptive research patterns';
   const keep=new Set();
   for(const [index,item] of items.entries()){
@@ -49,7 +50,7 @@ async function refresh(){
    const target=$('walletList').children[index];if(target!==b)$('walletList').insertBefore(b,target||null);
   }
   for(const [key,b] of entries)if(!keep.has(key)){b.remove();entries.delete(key)}
-  $('prev').disabled=!standard||offset===0;$('next').disabled=!standard||items.length<50;$('page').textContent=standard?String(offset/50+1):fmt(items.length)+' results';
+  $('prev').disabled=offset===0;$('next').disabled=standard?items.length<50:initialOffset+50>=allItems.length;$('page').textContent=standard?String(offset/50+1):String(offset/50+1)+' · '+fmt(allItems.length)+' results';
  }catch{$('capture').textContent='API UNAVAILABLE'}finally{listBusy=false}
 }
 let reconId=0;
