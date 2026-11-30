@@ -33,7 +33,8 @@ export function researchSummary(wallet,rows,b,a){
  const mintWins=independentCandidateValues.filter(x=>x>0).length,mintLosses=independentCandidateValues.filter(x=>x<0).length;
  const exploratoryP=signTail(mintWins,mintLosses);
  const gates={sample:n>=30,diversity:mints>=10,matchCoverage:matchShare!==null&&matchShare>=.8,
-  chronologicalConsistency:early.length>=15&&late.length>=15&&pnl(early)>0&&pnl(late)>0};
+  chronologicalConsistency:early.length>=15&&late.length>=15&&pnl(early)>0&&pnl(late)>0,
+  exploratoryNewMintHoldout:mintWins+mintLosses>=10&&exploratoryP!==null&&exploratoryP<=.05};
  const eligible=Object.values(gates).every(Boolean);
  const fixed=b.fixedSizing.byQuote.find(x=>x.fixedSizeEvidence&&new Set(rows.filter(r=>r.side==='buy'&&r.quoteSymbol===x.quote&&r.quoteRaw===x.modalRaw).map(r=>r.signature)).size>=5);
  const f=b.frequency;
