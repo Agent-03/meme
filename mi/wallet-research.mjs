@@ -10,6 +10,7 @@ export class WalletResearch{
  constructor({store,now=()=>Date.now(),workerFile=null,workers}){
   this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
   this.db.exec(
+   'CREATE TABLE IF NOT EXISTS wallet_reconcile_raw(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL,record TEXT NOT NULL,at INTEGER NOT NULL);'+
    "CREATE INDEX IF NOT EXISTS wallet_receipts_signature ON wallet_receipts(json_extract(record,'$.signature'));"+
    "CREATE TABLE IF NOT EXISTS wallet_watch(wallet TEXT PRIMARY KEY, added INTEGER NOT NULL);"+
    "CREATE TABLE IF NOT EXISTS wallet_research(wallet TEXT PRIMARY KEY, observations INTEGER NOT NULL, version TEXT NOT NULL, last_seen INTEGER NOT NULL, whale REAL, systematic INTEGER NOT NULL, fast INTEGER NOT NULL, qualified INTEGER NOT NULL, pnl REAL, record TEXT NOT NULL);"+
@@ -48,6 +49,7 @@ export class WalletResearch{
    ready:q("SELECT * FROM wallet_reconcile_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,requested LIMIT 1"),
    finish:q("UPDATE wallet_reconcile_jobs SET status=?,attempts=?,next_at=? WHERE signature=?"),
    counts:q('SELECT status,COUNT(*) AS n FROM wallet_reconcile_jobs GROUP BY status'),
+   saveRaw:q('INSERT OR REPLACE INTO wallet_reconcile_raw VALUES(?,?,?,?)'),
    saveRecon:q('INSERT OR REPLACE INTO wallet_reconciliations VALUES(?,?,?,?)'),
    recon:q('SELECT record FROM wallet_reconciliations WHERE wallet=? ORDER BY at DESC LIMIT 30'),
    recentJobs:q('SELECT signature,slot,status,attempts,requested FROM wallet_reconcile_jobs ORDER BY requested DESC LIMIT 30')
@@ -145,6 +147,7 @@ export class WalletResearch{
     this.st.saveRecon.run(ctx.signature,wallet,JSON.stringify(r),this.now());accepted++;
    }
    if(accepted){
+    this.st.saveRaw.run(ctx.signature,ctx.slot,JSON.stringify(tx),this.now());
     const complete=accepted===wallets.size&&partialEvidence===0&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
     if(complete)this.st.finish.run('CONFIRMED',0,this.now(),ctx.signature);
     else if(scheduled||this.st.job.get(ctx.signature)?.status!=='PENDING')this.st.finish.run('PARTIAL',0,this.now(),ctx.signature);
@@ -186,10 +189,10 @@ export class WalletResearch{
   const currentCount=this.st.count.get().n,total=this.store.st.count.get().n;
   const cluster=this.pool?.cluster;
   // Drop groups whose member receipt counts changed since the worker snapshot.
-  const liveGroups=cluster?cluster.clusters.filter(g=>g.members.every((w,i)=>this.store.st.profile.get(w)?.buys+this.store.st.profile.get(w)?.sells===g.memberObservations[i])):this.clusterCache;
+  const liveGroups=cluster?cluster.clusters.slice(0,100).filter(g=>g.members.every((w,i)=>{const p=this.store.st.profile.get(w);return p&&p.buys+p.sells===g.memberObservations[i]})):this.clusterCache;
   return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
    progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
-   performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groups:liveGroups.length,returned:Math.min(100,liveGroups.length),computedAt:this.pool.clusterAt}:null,
+   performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
    indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
