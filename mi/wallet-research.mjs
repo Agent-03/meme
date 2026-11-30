@@ -1,0 +1,149 @@
+import {accountObservedTrades} from './wallet-accounting.mjs';
+import {fingerprint} from './wallet-fingerprint.mjs';
+import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
+import {reconcileTransaction} from './wallet-reconcile.mjs';
+const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
+const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
+const VERSION='MI4C-DISC-1',MAX=50000;
+export class WalletResearch{
+ constructor({store,now=()=>Date.now()}){
+  this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
+  this.db.exec(
+   "CREATE INDEX IF NOT EXISTS wallet_receipts_signature ON wallet_receipts(json_extract(record,'$.signature'));"+
+   "CREATE TABLE IF NOT EXISTS wallet_watch(wallet TEXT PRIMARY KEY, added INTEGER NOT NULL);"+
+   "CREATE TABLE IF NOT EXISTS wallet_research(wallet TEXT PRIMARY KEY, observations INTEGER NOT NULL, version TEXT NOT NULL, last_seen INTEGER NOT NULL, whale REAL, systematic INTEGER NOT NULL, fast INTEGER NOT NULL, qualified INTEGER NOT NULL, pnl REAL, record TEXT NOT NULL);"+
+   "CREATE INDEX IF NOT EXISTS wallet_research_whale ON wallet_research(whale DESC);"+
+   "CREATE INDEX IF NOT EXISTS wallet_research_pnl ON wallet_research(qualified,pnl DESC);"+
+   "CREATE TABLE IF NOT EXISTS wallet_reconcile_jobs(signature TEXT PRIMARY KEY, slot INTEGER NOT NULL, requested INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER NOT NULL, status TEXT NOT NULL, priority INTEGER NOT NULL);"+
+   "CREATE INDEX IF NOT EXISTS wallet_reconcile_ready ON wallet_reconcile_jobs(status,next_at,priority);"+
+   "CREATE TABLE IF NOT EXISTS wallet_reconciliations(signature TEXT NOT NULL,wallet TEXT NOT NULL,record TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(signature,wallet));"+
+   "CREATE INDEX IF NOT EXISTS wallet_reconciliations_wallet ON wallet_reconciliations(wallet,at DESC);"
+  );
+  const q=s=>this.db.prepare(s);
+  this.st={
+   dirty:q("SELECT p.wallet,p.buys+p.sells AS n FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>? ORDER BY p.last_seen DESC,p.wallet LIMIT 16"),
+   save:q('INSERT OR REPLACE INTO wallet_research VALUES(?,?,?,?,?,?,?,?,?,?)'),
+   whale:q('SELECT record FROM wallet_research WHERE whale IS NOT NULL ORDER BY whale DESC,wallet LIMIT 50'),
+   systematic:q('SELECT record FROM wallet_research WHERE systematic=1 ORDER BY last_seen DESC,wallet LIMIT 50'),
+   fast:q('SELECT record FROM wallet_research WHERE fast=1 ORDER BY last_seen DESC,wallet LIMIT 50'),
+   leaderboard:q('SELECT record FROM wallet_research WHERE qualified=1 ORDER BY pnl DESC,wallet LIMIT 50'),
+   cluster:q('SELECT record FROM wallet_research WHERE observations BETWEEN 10 AND 2000 ORDER BY last_seen DESC,wallet LIMIT 40'),
+   count:q('SELECT COUNT(*) AS n FROM wallet_research'),
+   qualified:q('SELECT COUNT(*) AS n FROM wallet_research WHERE qualified=1'),
+   watch:q('SELECT w.wallet,w.added,p.last_seen AS lastSeen,p.buys,p.sells,r.record FROM wallet_watch w LEFT JOIN wallet_profiles p ON p.wallet=w.wallet LEFT JOIN wallet_research r ON r.wallet=w.wallet ORDER BY w.added DESC,w.wallet'),
+   watched:q('SELECT wallet FROM wallet_watch WHERE wallet=?'),
+   addWatch:q('INSERT OR IGNORE INTO wallet_watch VALUES(?,?)'),
+   removeWatch:q('DELETE FROM wallet_watch WHERE wallet=?'),
+   watchCount:q('SELECT COUNT(*) AS n FROM wallet_watch'),
+   receipts:q("SELECT record FROM wallet_receipts WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
+   enqueue:q("INSERT INTO wallet_reconcile_jobs(signature,slot,requested,next_at,status,priority) VALUES(?,?,?,?,'PENDING',?) ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
+   ready:q("SELECT * FROM wallet_reconcile_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,requested LIMIT 1"),
+   finish:q("UPDATE wallet_reconcile_jobs SET status=?,attempts=?,next_at=? WHERE signature=?"),
+   counts:q('SELECT status,COUNT(*) AS n FROM wallet_reconcile_jobs GROUP BY status'),
+   saveRecon:q('INSERT OR REPLACE INTO wallet_reconciliations VALUES(?,?,?,?)'),
+   recon:q('SELECT record FROM wallet_reconciliations WHERE wallet=? ORDER BY at DESC LIMIT 30'),
+   recentJobs:q('SELECT signature,slot,status,attempts,requested FROM wallet_reconcile_jobs ORDER BY requested DESC LIMIT 30')
+  };
+  this.counters={scanned:0,errors:0,reconciled:0,rpcFailures:0};this.lastScan=0;this.lastRpc=0;
+ }
+ enqueue(signature,slot,priority=1){
+  if(!sig(signature)||!Number.isSafeInteger(slot))return false;
+  this.st.enqueue.run(signature,slot,this.now(),this.now(),priority);return true;
+ }
+ onReceipt(r){
+  if(this.closed)return;
+  try{
+   if(this.st.watched.get(r.wallet))this.enqueue(r.signature,r.slot,3);
+   else if(r.side==='buy'&&r.grossUsd>=1000)this.enqueue(r.signature,r.slot,2);
+  }catch{this.counters.errors++}
+ }
+ scan(){
+  if(this.closed||this.now()-this.lastScan<1000)return;
+  this.lastScan=this.now();
+  try{
+   for(const p of this.st.dirty.all(VERSION)){
+    if(p.n>MAX){this.st.save.run(p.wallet,p.n,VERSION,0,null,0,0,0,null,JSON.stringify({wallet:p.wallet,observations:p.n,status:'HISTORY_QUERY_LIMIT'}));continue}
+    const rows=this.store.st.rows.all(p.wallet,MAX+1).map(r=>JSON.parse(r.record));
+    if(!rows.length||rows.length>MAX)continue;
+    const a=accountObservedTrades(rows),b=fingerprint(rows,a),r=researchSummary(p.wallet,rows,b,a);
+    this.st.save.run(p.wallet,p.n,VERSION,r.lastSeen,r.whale?.usd??null,Number(r.systematic),Number(r.fast),
+     Number(r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'),r.qualification.grossPnlUsd,JSON.stringify(r));
+    if(r.whale)this.enqueue(r.whale.signature,r.whale.slot,2);
+    this.counters.scanned++;
+   }
+  }catch{this.counters.errors++}
+ }
+ watch(wallet,enabled){
+  if(!key(wallet)||typeof enabled!=='boolean')return null;
+  if(enabled){
+   if(!this.st.watched.get(wallet)&&this.st.watchCount.get().n>=2000)return {error:'WATCHLIST_LIMIT'};
+   this.st.addWatch.run(wallet,this.now());
+   // Recent stored receipts also become candidates; future observed receipts
+   // are automatically queued. No claim of full wallet account subscription.
+   if(this.store.st.profile.get(wallet)){
+    const recent=this.db.prepare('SELECT record FROM wallet_receipts WHERE wallet=? ORDER BY slot DESC,received_at DESC LIMIT 10').all(wallet);
+    for(const x of recent){const r=JSON.parse(x.record);this.enqueue(r.signature,r.slot,3)}
+   }
+  }else this.st.removeWatch.run(wallet);
+  return {wallet,watching:enabled,mode:'OBSERVED_NATIVE_PARTICIPANT_WATCH'};
+ }
+ request(wallet,signature){
+  if(!key(wallet)||!sig(signature))return null;
+  const row=this.st.receipts.all(signature).map(x=>JSON.parse(x.record)).find(x=>x.wallet===wallet);
+  if(!row)return null;
+  this.enqueue(signature,row.slot,4);
+  // Explicit retry on a previously unavailable transaction.
+  this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status IN ('UNAVAILABLE','PARTIAL')").run(this.now(),signature);
+  return {wallet,signature,queued:true};
+ }
+ acceptTransaction(tx,ctx){
+  if(this.closed||!sig(ctx?.signature))return false;
+  try{
+   const rows=this.st.receipts.all(ctx.signature).map(x=>JSON.parse(x.record));
+   if(!rows.length)return false;
+   const wallets=new Set(rows.filter(x=>x.slot===ctx.slot).map(x=>x.wallet));
+   let accepted=0;
+   for(const wallet of wallets){
+    const r=reconcileTransaction(tx,{...ctx,wallet});if(!r)continue;
+    this.st.saveRecon.run(ctx.signature,wallet,JSON.stringify(r),this.now());accepted++;
+   }
+   if(accepted){
+    const complete=accepted===wallets.size&&rows.length<=1000&&rows.every(x=>x.slot===ctx.slot);
+    this.st.finish.run(complete?'CONFIRMED':'PARTIAL',0,this.now(),ctx.signature);
+    this.counters.reconciled+=accepted;return true;
+   }
+  }catch{this.counters.errors++}
+  return false;
+ }
+ async tickRpc(collector){
+  if(this.closed||this.busy||!collector.canNativeRpc())return false;
+  const task=this.st.ready.get(this.now());if(!task)return false;
+  this.busy=true;this.lastRpc=this.now();
+  try{
+   const tx=await collector.nativeTransaction(task.signature);
+   if(this.closed||collector.stopped)return true;
+   if(tx&&this.acceptTransaction(tx,{signature:task.signature,slot:task.slot}))return true;
+   this.counters.rpcFailures++;
+   const n=task.attempts+1;this.st.finish.run(n>=3?'UNAVAILABLE':'PENDING',n,this.now()+30000*n,task.signature);
+   return true;
+  }finally{this.busy=false}
+ }
+ reconciliation(wallet){
+  if(!key(wallet))return null;
+  return {wallet,coverageComplete:false,tradeSpendVerified:false,records:this.st.recon.all(wallet).map(x=>JSON.parse(x.record))};
+ }
+ snapshot(){
+  const read=s=>s.all().map(x=>JSON.parse(x.record));
+  const strip=r=>{const {behavior,...rest}=r;return {...rest,
+   fixedSize:behavior?.fixedSizing?.byQuote?.find(x=>x.fixedSizeEvidence)??null,rate:behavior?.frequency?.transactionsPerMinute??null,
+   mints:behavior?.diversification?.distinctMints??null}};
+  const watch=this.st.watch.all().map(({record,...w})=>({...w,research:record?strip(JSON.parse(record)):null}));
+  if(!this.clusterCache||this.now()-this.clusterAt>=10000){this.clusterAt=this.now();this.clusterCache=clusterProfiles(read(this.st.cluster).filter(x=>x.behavior))}
+  return {version:VERSION,coverageComplete:false,scannedWallets:this.st.count.get().n,totalWallets:this.store.st.count.get().n,
+   qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
+   fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:this.clusterCache,watch,
+   reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
+   note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
+ }
+ close(){this.closed=true}
+}
