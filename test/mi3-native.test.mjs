@@ -181,6 +181,9 @@ test('accepted native trade hooks populate the durable wallet ledger, not just t
   assert.ok(Math.abs(p.observedGrossPnlUsd-20)<1e-6);
   assert.equal(p.recentReceipts[0].costStatus,'GROSS_ONLY_UNRECONCILED');
   assert.equal(p.recentReceipts[0].quoteRaw,'1200000000');
+  assert.equal(p.behavior.entryTiming.samples,1);
+  assert.equal(p.behavior.entryTiming.median,0);
+  assert.equal(p.behavior.holding.median,1);
   assert.equal(p.netProfitVerified,false);
   market.setConnected(false);assert.equal(ledger.status().connected,false);
  }finally{ledger.close()}
