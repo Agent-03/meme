@@ -69,3 +69,7 @@ See [RUST.0 preservation and benchmark procedure](migration/RUST0.md). The Node 
 ## Continuous WebSocket collection
 
 Local daily and session WebSocket byte limits have been removed. Existing MI_WSS_DAILY_MB_CAP and MI_WSS_SESSION_MB_CAP values are ignored. Usage bytes remain observable; provider limits, RPC pacing, frame size safeguards, coverage-gap reporting and storage limits remain in force. No usage ledger reset is necessary.
+
+## Native Rust migration (RUST.1)
+
+The standalone Cargo workspace is now available. See [RUST.1](migration/RUST1.md) for configuration, build, health checks and acceptance gates. This foundation has no collector, database access, trading or dashboard parity; Node is not required to build or run it. Keep existing data intact.

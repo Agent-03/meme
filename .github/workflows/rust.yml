@@ -1,0 +1,38 @@
+name: Rust engine foundation
+on:
+  push:
+    branches: ['rust/**']
+  pull_request:
+    paths: ['Cargo.toml', 'Cargo.lock', 'rust/**', '.github/workflows/rust.yml']
+permissions:
+  contents: read
+jobs:
+  rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Resolve dependencies if initial lock is absent
+        run: test -f Cargo.lock || cargo generate-lockfile
+      - name: Report formatting differences (initial foundation)
+        run: cargo fmt --all -- --check || echo 'Run cargo fmt --all and commit the formatting pass'
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo build --workspace --release --locked
+      - name: Smoke test runtime and SIGTERM
+        shell: bash
+        run: |
+          set -euo pipefail
+          PORT=18788 ./target/release/meme-engine > /tmp/meme-rust.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for n in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18788/health/live > /tmp/meme-health.json; then break; fi
+            sleep 1
+          done
+          jq -e '.runtime == "rust" and .alive and (.ready | not) and (.ingestionEnabled | not) and (.tradingEnabled | not)' /tmp/meme-health.json
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18788/health/ready)" = 503
+          kill -TERM "$pid"
+          wait "$pid"

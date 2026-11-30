@@ -1,0 +1,21 @@
+[package]
+name = "meme-engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+meme-evidence = { path = "../evidence" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+axum.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+dotenvy.workspace = true
+rayon.workspace = true
+
+[dev-dependencies]
+tower.workspace = true
