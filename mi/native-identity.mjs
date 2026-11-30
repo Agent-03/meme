@@ -124,7 +124,7 @@ export class NativeIdentityRecovery{
    if(!addresses.length)return;
    this.counters.accountsRequested+=addresses.length;this.counters.maxBatch=Math.max(this.counters.maxBatch,addresses.length);
    const result=await this.collector.nativeAccounts(addresses);
-   if(!result)return;
+   if(!result||this.collector.stopped)return;
    this.counters.requests++;
    for(const {job,keys,offset} of plans){
     this.pending.delete(job.id);
@@ -135,7 +135,7 @@ export class NativeIdentityRecovery{
      const mint=decodeMint(accounts[0],job.key);
      if(mint){this.store?.putQuote(job.key,{decimals:mint.decimals,supplyRaw:mint.supplyRaw,slot:result.context.slot,priceStatus:'NO_VERIFIED_USD_ROUTE'});this.counters.quoteDiscovered++}
      else this.counters.rejected++;
-     this.store?.reject(job.id,'QUOTE_DISCOVERY_CHECKED',86400000);continue;
+     this.store?.reject(job.id,'QUOTE_DISCOVERY_CHECKED',mint?86400000:60000);continue;
     }
     if(job.kind==='quote'){
      const mint=decodeMint(accounts[0],job.key);
@@ -145,7 +145,7 @@ export class NativeIdentityRecovery{
     }
     if(job.kind==='pool'){
      const pool=decodePool(accounts[0],job.key);
-     if(pool){this.store?.putPool({...pool,accountReadSlot:result.context.slot});this.counters.poolsRecovered++;this.market.recoverPool(pool,result.context.slot)}
+     if(pool){this.counters.poolsRecovered++;this.journal.append({type:'mi3_pool_identity_recovered',at:this.now(),...pool,accountReadSlot:result.context.slot,coverageComplete:false});this.market.recoverPool(pool,result.context.slot)}
      else {this.counters.rejected++;this.store?.reject(job.id,accounts[0]?'NOT_VERIFIED_CANONICAL_POOL':'POOL_ACCOUNT_MISSING',accounts[0]?86400000:60000);this.market.discardRecovery?.('pool',job.key)}
      continue;
     }
