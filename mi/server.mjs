@@ -320,7 +320,7 @@ async function shutdown(){
  journal.append({type:'mi3_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
  await collector.stop();
- walletResearch.close();walletStore.close();nativeStore.close();
+ await walletResearch.close();walletStore.close();nativeStore.close();
  server.close(()=>process.exit(0));
  setTimeout(()=>process.exit(1),4000).unref?.();
 }
