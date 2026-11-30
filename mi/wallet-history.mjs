@@ -24,7 +24,7 @@ export class WalletHistory{
    'CREATE TABLE IF NOT EXISTS wallet_history_analysis(wallet TEXT PRIMARY KEY,revision INTEGER NOT NULL,record TEXT NOT NULL,computed_at INTEGER NOT NULL);'+
    'CREATE TABLE IF NOT EXISTS wallet_history_cohort(wallet TEXT PRIMARY KEY,ordinal INTEGER NOT NULL UNIQUE,record TEXT NOT NULL);'
   );
-  for(const [table,op] of [['wallet_history_targets','INSERT'],['wallet_history_targets','UPDATE'],['wallet_history_signatures','INSERT'],['wallet_history_evidence','INSERT']]){
+  for(const [table,op] of [['wallet_history_targets','INSERT'],['wallet_history_targets','UPDATE'],['wallet_history_signatures','INSERT'],['wallet_history_signatures','UPDATE'],['wallet_history_evidence','INSERT']]){
    this.db.exec('CREATE TRIGGER IF NOT EXISTS disc3_revision_'+table+'_'+op+' AFTER '+op+' ON '+table+' BEGIN INSERT INTO wallet_history_revision VALUES(NEW.wallet,1) ON CONFLICT(wallet) DO UPDATE SET revision=revision+1; END;');
   }
   this.db.exec('INSERT OR IGNORE INTO wallet_history_revision SELECT wallet,1 FROM wallet_history_targets');
@@ -140,6 +140,7 @@ export class WalletHistory{
    for(const r of selected){
     this.st.insertSig.run(t.wallet,r.signature,r.slot,Number.isSafeInteger(r.blockTime)?r.blockTime:null,r.err===null?null:JSON.stringify(r.err),now);
     const cached=this.st.raw.get(r.signature)||this.st.priorRaw.get(r.signature);
+    if(cached&&cached.slot===r.slot&&this.fastRecovery){this.st.insertJob.run(r.signature,r.slot,t.priority,now);if(this.fastRecovery.storeTx(JSON.parse(cached.record),r.signature,r.slot))continue}
     if(cached&&cached.slot===r.slot&&this.addEvidence(JSON.parse(cached.record),t.wallet,r.signature,r.slot)){
      if(!this.st.raw.get(r.signature))this.st.putRaw.run(r.signature,r.slot,cached.record,now);
      // The address page provides finalized signature/slot provenance; reuse
@@ -209,6 +210,6 @@ export class WalletHistory{
   return saved?{...JSON.parse(saved.record),target,analysisCurrent:saved.revision===revision,computedAt:saved.computed_at,coverageComplete:false,netProfitVerified:false}
    :{target,status:'AWAITING_HISTORY_ANALYSIS',analysisCurrent:false,coverageComplete:false,netProfitVerified:false};
  }
- snapshot(){return {version:HISTORY_VERSION,scope:'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
+ snapshot(){return {version:HISTORY_VERSION,scope:this.fastRecovery?'FINALIZED_WALLET_AND_INDEXED_TOKEN_ACCOUNTS':'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
  async close(){this.closed=true;await Promise.allSettled([this.fastRecovery?.close(),this.analysisWorker?.terminate()])}
 }
