@@ -70,7 +70,10 @@ export class WalletHistory{
   this.db.exec("CREATE INDEX IF NOT EXISTS wallet_receipts_wallet_signature ON wallet_receipts(wallet,json_extract(record,'$.signature'))");
   this.db.exec('CREATE TABLE IF NOT EXISTS wallet_history_meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
   const ver=this.db.prepare("SELECT value FROM wallet_history_meta WHERE key='evidence_version'").get()?.value;
-  if(ver!==HISTORY_VERSION){this.atomic(()=>{this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.db.prepare("INSERT OR REPLACE INTO wallet_history_meta VALUES('evidence_version',?)").run(HISTORY_VERSION)})}
+  this.db.exec("CREATE TABLE IF NOT EXISTS wallet_history_reprocess(wallet TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,version TEXT NOT NULL,priority INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'PENDING',PRIMARY KEY(wallet,signature,version)); CREATE INDEX IF NOT EXISTS wallet_history_reprocess_ready ON wallet_history_reprocess(version,status,priority DESC,slot,signature)");
+  this.reprocessSt={ready:this.db.prepare("SELECT * FROM wallet_history_reprocess WHERE version=? AND status='PENDING' ORDER BY priority DESC,slot,signature LIMIT 50"),finish:this.db.prepare('UPDATE wallet_history_reprocess SET status=? WHERE wallet=? AND signature=? AND version=?'),counts:this.db.prepare('SELECT status,COUNT(*) AS n FROM wallet_history_reprocess WHERE version=? GROUP BY status'),current:this.db.prepare('SELECT 1 AS present FROM wallet_history_evidence WHERE wallet=? AND signature=? AND version=?')};
+  this.reprocessStatus=null;this.reprocessLast=0;
+  if(ver!==HISTORY_VERSION){this.atomic(()=>{this.db.prepare("INSERT OR IGNORE INTO wallet_history_reprocess(wallet,signature,slot,version,priority) SELECT s.wallet,s.signature,s.slot,?,t.priority FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet JOIN wallet_history_raw r ON r.signature=s.signature AND r.slot=s.slot LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE e.signature IS NULL").run(HISTORY_VERSION,HISTORY_VERSION);this.db.exec('UPDATE wallet_history_revision SET revision=revision+1');this.db.prepare("INSERT OR REPLACE INTO wallet_history_meta VALUES('evidence_version',?)").run(HISTORY_VERSION)})}
   if(recoveryOptions)this.fastRecovery=new HistoryRecovery({history:this,...recoveryOptions});
   if(workerFile)this.startAnalysisWorker();
  }
@@ -113,7 +116,21 @@ export class WalletHistory{
   // Synchronous mode is reserved for in-memory offline tests.
   try{const result=analyzeHistory(this.db,task.wallet,this.now());if(result)this.saveAnalysis(result)}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
  }
+ reprocessLocal(){
+  if(this.closed)return 0;
+  const tasks=this.reprocessSt.ready.all(HISTORY_VERSION);if(!tasks.length)return 0;
+  const start=performance.now();let processed=0;
+  try{this.atomic(()=>{for(const task of tasks){
+   let status='UNRESOLVED_LOCAL_EVIDENCE';
+   if(this.reprocessSt.current.get(task.wallet,task.signature,HISTORY_VERSION))status='ALREADY_CURRENT';
+   else{const raw=this.st.raw.get(task.signature);if(raw?.slot===task.slot){try{if(this.addEvidence(JSON.parse(raw.record),task.wallet,task.signature,task.slot))status='REPROCESSED'}catch{this.counters.errors++}}}
+   this.reprocessSt.finish.run(status,task.wallet,task.signature,HISTORY_VERSION);processed++;
+   if(performance.now()-start>=25)break;
+  }});return processed}catch{this.counters.errors++;return 0}
+ }
+ reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return this.reprocessStatus}
  auto(){
+  this.reprocessLocal();
   this.analyze();
   if(this.closed||this.now()-this.lastAuto<10000)return;
   this.lastAuto=this.now();
@@ -214,6 +231,6 @@ export class WalletHistory{
   return saved?{...JSON.parse(saved.record),target,analysisCurrent:saved.revision===revision,computedAt:saved.computed_at,coverageComplete:false,netProfitVerified:false,...(saved.revision!==revision?{validation:null,staleValidationWithheld:true}:{})}
    :{target,status:'AWAITING_HISTORY_ANALYSIS',analysisCurrent:false,coverageComplete:false,netProfitVerified:false};
  }
- snapshot(){return {version:HISTORY_VERSION,scope:this.fastRecovery?'FINALIZED_WALLET_AND_INDEXED_TOKEN_ACCOUNTS':'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),currentEvidenceRecords:this.st.currentEvidence.get(HISTORY_VERSION).n,jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
+ snapshot(){return {version:HISTORY_VERSION,scope:this.fastRecovery?'FINALIZED_WALLET_AND_INDEXED_TOKEN_ACCOUNTS':'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),currentEvidenceRecords:this.st.currentEvidence.get(HISTORY_VERSION).n,jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,reprocessing:this.reprocessSnapshot(),recovery:this.fastRecovery?.snapshot()??null,netProfitVerified:false}}
  async close(){this.closed=true;await Promise.allSettled([this.fastRecovery?.close(),this.analysisWorker?.terminate()])}
 }
