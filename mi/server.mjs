@@ -72,7 +72,9 @@ for(const t of tokenRegistry.tokens.values())if(t.nativeIdentity&&t.verifiedOnch
   const lifecycle=lifeSlot(saved)>=lifeSlot(t)?saved.nativeLifecycle:t.nativeLifecycle;
   const merged={...t,...preferred,nativeLifecycle:lifecycle,watching:!!t.watching,
    lastSeenAt:Math.max(t.lastSeenAt||0,saved.lastSeenAt||0)};
-  tokenRegistry.tokens.set(t.mint,merged);nativeStore.putIdentity(merged);
+  tokenRegistry.tokens.set(t.mint,merged);
+  // Do not rewrite identical durable identities on every restart.
+  if(JSON.stringify(merged)!==JSON.stringify(saved))nativeStore.putIdentity(merged);
  }
 }
 perf.mark('native identity checkpoint reconciliation');
