@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {accountObservedTrades} from '../mi/wallet-accounting.mjs';
 import {fingerprint} from '../mi/wallet-fingerprint.mjs';
 import {researchSummary,clusterProfiles,signTail} from '../mi/wallet-discovery.mjs';
-import {reconcileTransaction} from '../mi/wallet-reconcile.mjs';
+import {reconcileTransaction,compareObservedFlows} from '../mi/wallet-reconcile.mjs';
 import {WalletResearch} from '../mi/wallet-research.mjs';
 import {WalletStore} from '../mi/wallet-store.mjs';
 const NOW=1800000000000, wallet='5'.repeat(44), other='6'.repeat(44), mint='7'.repeat(44), pair='8'.repeat(44), signature='3'.repeat(88);
@@ -35,6 +35,10 @@ const tx={slot:101,transaction:{signatures:[signature],message:{accountKeys:[{pu
 test('confirmed native balance changes preserve raw values and never infer per-swap spend',()=>{
  const r=reconcileTransaction(tx,{wallet,signature,slot:101});
  assert.equal(r.walletNativeLamportDelta,'-1000005000');assert.equal(r.nativeDeltaExcludingNetworkFee,'-1000000000');assert.equal(r.networkFeeLamports,'5000');
+ const flow=compareObservedFlows(r,[t(1,'buy',{signature})]);
+ assert.equal(flow.flows.length,2);assert.ok(flow.flows.every(x=>x.status==='EXACT_NET_BALANCE_MATCH'));
+ const mismatch=compareObservedFlows(r,[t(1,'buy',{signature,quoteRaw:'399000000000'})]);
+ assert.equal(mismatch.flows.find(x=>x.decimals===9).status,'DIFFERS');
  assert.equal(r.tokenDeltas[0].delta,'1000000');assert.equal(r.tradeSpendVerified,false);assert.equal(r.netProfitVerified,false);
  assert.equal(reconcileTransaction(tx,{wallet,signature:'4'.repeat(88),slot:101}),null);
  assert.equal(reconcileTransaction(tx,{wallet,signature,slot:102}),null);
@@ -51,7 +55,7 @@ test('SQLite discovery, watch preferences and queued reconciliation',async()=>{
   assert.equal(s.reconciliation.jobs[0].status,'PENDING');
   const collector={canNativeRpc:()=>true,stopped:false,nativeTransaction:async()=>tx};
   assert.equal(await r.tickRpc(collector),true);
-  s=r.snapshot();assert.equal(s.reconciliation.jobs[0].status,'CONFIRMED');assert.equal(r.reconciliation(wallet).records.length,1);
+  s=r.snapshot();assert.equal(s.reconciliation.jobs[0].status,'CONFIRMED');assert.equal(r.reconciliation(wallet).records.length,1);assert.equal(r.reconciliation(wallet).records[0].observedFlowComparison.flows.length,2);
   assert.equal(r.request(wallet,signature).alreadyReconciled,true);
   assert.equal(r.watch(wallet,false).watching,false);assert.equal(r.snapshot().watch.length,0);
  }finally{r.close();store.close()}
