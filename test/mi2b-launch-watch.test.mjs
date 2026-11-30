@@ -45,10 +45,9 @@ test('free launch feed retains provider provenance and native SOL cap',()=>{
 test('source announcement appears immediately while remaining NOT verified',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'mi2b-launch-'));
  const j=journal();
- let called=0;
+ const calls=[];
  const fetchFn=async url=>{
-  called++;
-  assert.match(url,/^https:\/\/(ipfs\.io|gateway\.pinata\.cloud)/);
+  calls.push(url);
   return {ok:true,headers:{get:()=> 'application/json'},
    text:async()=>JSON.stringify({image:'ipfs://'+'b'.repeat(59)})};
  };
@@ -60,7 +59,8 @@ test('source announcement appears immediately while remaining NOT verified',asyn
   assert.equal(db.view().tokens[0].verifiedOnchain,false);
   assert.equal(db.view().tokens[0].launchMarketCapSol,37.5);
   await db.fetchMetadata();
-  assert.equal(called,1);
+  assert.deepEqual(calls,['ipfs.io','pump.mypinata.cloud','ipfs.filebase.io'].map(host=>'https://'+host+'/ipfs/'+'a'.repeat(46)));
+  assert.equal(j.entries.filter(e=>e.type==='mi2_image_metadata').length,1);
   assert.match(db.view().tokens[0].imageUrl,/^https:\/\/ipfs\.io\/ipfs\//);
   assert.equal(db.view().tokens[0].imageSource,'PUMP_TOKEN_METADATA');
   db.setWatching(MINT,true);
@@ -170,17 +170,20 @@ test('metadata supports IPFS paths, trusted redirects and retries exhausted save
  const fetchFn=async target=>{
   calls.push(target);
   if(target===url)return {status:302,headers:{get:()=> 'https://'+cid+'.ipfs.dweb.link/metadata.json'}};
+  // Only the trusted redirect succeeds; other gateways in the race fail.
+  if(target!=='https://'+cid+'.ipfs.dweb.link/metadata.json')return {ok:false,status:503};
   return {ok:true,status:200,headers:{get:()=> 'application/json'},
    text:async()=>JSON.stringify({image:'ipfs://'+cid+'/cat.png'})};
  };
  try{
   const first=new TokenIntelligence({journal:j,stateFile:file,now:()=>now,dexEnabled:false});
   first.receiveAnnouncement({...parseLaunch(creation(),now),uri:'ipfs://'+cid+'/metadata.json'});
-  const saved=first.tokens.get(MINT);saved.metadataTryCount=4;saved.metadataNextTryAt=now+999999;
+  const saved=first.tokens.get(MINT);saved.metadataTryCount=4;saved.metadataNextTryAt=now+999999;saved.imageResolverVersion=4;
   first.close();
   const restored=new TokenIntelligence({journal:j,stateFile:file,now:()=>now,dexEnabled:false,fetchFn});
   await restored.fetchMetadata();
-  assert.equal(calls.length,2);
+  assert.deepEqual(calls,[url,'https://pump.mypinata.cloud/ipfs/'+cid+'/metadata.json','https://ipfs.filebase.io/ipfs/'+cid+'/metadata.json','https://'+cid+'.ipfs.dweb.link/metadata.json']);
+  assert.equal(j.entries.filter(e=>e.type==='mi2_image_metadata').length,1);
   assert.equal(restored.view().tokens[0].imageUrl,'https://ipfs.io/ipfs/'+cid+'/cat.png');
   assert.equal(restored.view().imageCoverage.withImageUrl,1);
   restored.close();
@@ -198,7 +201,8 @@ test('actual lego inu metadata URI resolves its JSON image and recovers previous
  const j=journal(),calls=[];
  const db=new TokenIntelligence({journal:j,stateFile:join(dir,'tokens.json'),dexEnabled:false,
   fetchFn:async url=>{
-   calls.push(url);assert.equal(url,normalized);
+   calls.push(url);
+   if(url!==normalized)return {ok:false,status:503};
    return {ok:true,status:200,headers:{get:()=> 'application/json'},
     text:async()=>JSON.stringify({name:'lego inu',symbol:'linu',image})};
   }});
@@ -212,7 +216,8 @@ test('actual lego inu metadata URI resolves its JSON image and recovers previous
   })+'\n');
   assert.equal(await db.recoverMetadataUris(dir),1);
   await db.fetchMetadata();
-  assert.deepEqual(calls,[normalized]);
+  assert.deepEqual(calls,[normalized,'https://pump.mypinata.cloud/ipfs/'+cid,'https://ipfs.filebase.io/ipfs/'+cid]);
+  assert.equal(j.entries.filter(e=>e.type==='mi2_image_metadata').length,1);
   assert.equal(db.view().tokens[0].imageUrl,image);
   assert.equal(db.view().tokens[0].imageSource,'PUMP_TOKEN_METADATA');
   assert.equal(db.view().tokens[0].verifiedOnchain,false);
