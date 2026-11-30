@@ -45,7 +45,7 @@ export class WalletHistory{
    pageRefresh:q('SELECT * FROM wallet_history_targets WHERE enabled=1 AND head IS NOT NULL AND next_refresh<=? ORDER BY next_refresh,priority DESC,added LIMIT 1'),
    pageBack:q('SELECT * FROM wallet_history_targets WHERE enabled=1 AND back_done=0 AND next_back<=? ORDER BY next_back,priority DESC,added LIMIT 1'),
    insertSig:q('INSERT OR IGNORE INTO wallet_history_signatures VALUES(?,?,?,?,?,?)'),
-   insertJob:q("INSERT INTO wallet_history_jobs(signature,slot,priority,next_at,status) VALUES(?,?,?,?,'PENDING') ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
+   insertJob:q("INSERT INTO wallet_history_jobs(signature,slot,priority,next_at,status) VALUES(?,?,?,?,'PENDING') ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority),status=CASE WHEN status='RECOVERED' THEN 'PENDING' ELSE status END,next_at=CASE WHEN status='RECOVERED' THEN excluded.next_at ELSE next_at END"),
    raw:q('SELECT * FROM wallet_history_raw WHERE signature=?'),
    priorRaw:q('SELECT signature,slot,record FROM wallet_reconcile_raw WHERE signature=?'),
    putRaw:q('INSERT OR REPLACE INTO wallet_history_raw VALUES(?,?,?,?)'),
@@ -114,7 +114,7 @@ export class WalletHistory{
  addEvidence(tx,wallet,signature,slot){
   const observed=this.st.observed.all(wallet,signature).map(x=>JSON.parse(x.record));
   const inputs=observed.length<=1000?observed:[];
-  const e=deriveHistoryEvidence(tx,{wallet,signature,slot,observed:inputs});
+  let e;try{e=deriveHistoryEvidence(tx,{wallet,signature,slot,observed:inputs})}catch{this.counters.errors++;return false}
   if(!e)return false;
   e.observedReceiptKeys=inputs.map(x=>x.eventKey).sort();e.observedReceiptLimitExceeded=observed.length>1000;
   this.st.evidence.run(wallet,signature,slot,HISTORY_VERSION,JSON.stringify(e));return true;
@@ -180,7 +180,8 @@ export class WalletHistory{
     this.atomic(()=>{
      this.st.putRaw.run(task.signature,task.slot,JSON.stringify(tx),this.now());
      for(const p of this.st.participants.all(task.signature)){if(p.slot!==task.slot||!this.addEvidence(tx,p.wallet,task.signature,task.slot))partial=true}
-     this.st.finish.run(partial?'PARTIAL':'RECOVERED',task.attempts,this.now(),task.signature);
+     const attempts=task.attempts+1;
+     this.st.finish.run(partial?(attempts>=5?'PARTIAL':'PENDING'):'RECOVERED',attempts,partial?this.now()+30000*attempts:this.now(),task.signature);
     });
     // Existing live receipts receive independent transaction reconciliation;
     // historical evidence never enters the live token/price pipeline.
@@ -189,7 +190,10 @@ export class WalletHistory{
    }
    const n=task.attempts+1;this.st.finish.run(n>=5?'UNAVAILABLE':'PENDING',n,this.now()+30000*n,task.signature);if(n>=5)this.counters.unavailable++;
    return true;
-  }catch{this.counters.errors++;return true}finally{this.busy=false}
+  }catch{this.counters.errors++;
+   if(!this.closed){if(t)this.db.prepare('UPDATE wallet_history_targets SET '+(mode==='refresh'?'next_refresh':'next_back')+'=? WHERE wallet=?').run(this.now()+30000,t.wallet);
+    else if(task){const attempts=task.attempts+1;this.st.finish.run(attempts>=5?'UNAVAILABLE':'PENDING',attempts,this.now()+30000*attempts,task.signature)}}
+   return true}finally{this.busy=false}
  }
  profile(wallet){
   if(!key(wallet))return null;const target=this.st.target.get(wallet);if(!target)return null;
