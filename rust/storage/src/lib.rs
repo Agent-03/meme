@@ -1,5 +1,6 @@
 //! RUST.3: isolated, durable receipt store. Acknowledgement means COMMIT succeeded.
 //! No legacy database is opened, no provider calls, no inferred unique trade counts.
+pub mod archive;
 use meme_decoder::decode_receipt;
 use meme_evidence::Signature;
 use rusqlite::{params, Connection, OpenFlags, TransactionBehavior};
