@@ -385,7 +385,7 @@ fn verify_database(conn: &Connection) -> Result<Verification, StorageError> {
                  json_extract(e.event_json,'$.program') IS NOT e.program OR
                  json_extract(e.event_json,'$.name') IS NOT e.name OR
                  json_extract(e.event_json,'$.schemaBlob') IS NOT e.schema_blob OR
-                 json_extract(e.event_json,'$.payload') IS NOT e.payload)))) OR
+                 json_extract(e.event_json,'$.payload') IS NOT e.payload_hex)))) OR
          (r.decode_status!='DECODED' AND (r.report_json IS NOT NULL OR r.event_count!=0 OR r.rejected!=0))",
         [], |r| r.get::<_,u64>(0))?;
     let (mut checked, mut bad) = (0_u64,0_u64);
