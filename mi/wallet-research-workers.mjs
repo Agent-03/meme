@@ -69,5 +69,5 @@ export class ResearchWorkers{
  }
  dispatch(slot,task){slot.task={...task,id:++this.seq};slot.started=this.now();slot.w.postMessage(slot.task)}
  status(){return {mode:'WORKER_THREADS',workers:this.workerCount,activeWorkers:this.slots.filter(s=>s?.task).length,pending:this.count.get().n,inflight:this.inflight.size,clusterAt:this.clusterAt||null,...this.metrics}}
- close(){this.closed=true;for(const s of this.slots)if(s)void s.w.terminate();this.inflight.clear()}
+ close(){if(this.closed)return this.closing;this.closed=true;this.inflight.clear();this.closing=Promise.allSettled(this.slots.filter(Boolean).map(s=>s.w.terminate()));return this.closing}
 }
