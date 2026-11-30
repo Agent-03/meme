@@ -93,3 +93,7 @@ See [RUST.5R](migration/RUST5R.md). Existing frontend files remain unchanged. Ru
 ## RUST.5P — Performance hardening
 
 See [RUST.5P](migration/RUST5P.md). Existing UI remains unchanged. Profile and validate real live evidence before RUST.6.
+
+## RUST.5S — Storage and memory architecture
+
+See [RUST.5S](migration/RUST5S.md) for the bounded read-only storage audit and staged archive/memory migration. Existing UI remains unchanged.
