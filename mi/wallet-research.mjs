@@ -113,7 +113,7 @@ export class WalletResearch{
   const row=this.st.receipts.all(signature).map(x=>JSON.parse(x.record)).find(x=>x.wallet===wallet);
   if(!row)return null;
   const existing=this.st.getRecon.get(signature,wallet);
-  if(existing){const r=JSON.parse(existing.record);if(r.version===RECON_VERSION&&!r.tokenEvidencePartial&&!r.observedFlowComparison?.receiptLimitExceeded&&r.walletNativeLamportDelta!==null)return {wallet,signature,queued:false,alreadyReconciled:true}}
+  if(existing){const r=JSON.parse(existing.record);if(r.version===RECON_VERSION&&!r.tokenEvidencePartial&&!r.observedFlowComparison?.receiptLimitExceeded&&!r.observedFlowComparison?.issues.length&&!r.observedFlowComparison?.flows.some(f=>f.status==='UNKNOWN')&&r.walletNativeLamportDelta!==null)return {wallet,signature,queued:false,alreadyReconciled:true}}
   this.enqueue(signature,row.slot,4);
   // Explicit retry on a previously unavailable transaction.
   this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status IN ('UNAVAILABLE','PARTIAL','CONFIRMED')").run(this.now(),signature);
@@ -129,7 +129,7 @@ export class WalletResearch{
    for(const wallet of wallets){
     const r=reconcileTransaction(tx,{...ctx,wallet});if(!r)continue;
     r.observedFlowComparison=compareObservedFlows(r,rows.filter(x=>x.wallet===wallet&&x.slot===ctx.slot),{receiptLimitExceeded:rows.length>1000});
-    if(r.tokenEvidencePartial||r.walletNativeLamportDelta===null||r.observedFlowComparison.issues.length)partialEvidence++;
+    if(r.tokenEvidencePartial||r.walletNativeLamportDelta===null||r.observedFlowComparison.issues.length||r.observedFlowComparison.flows.some(f=>f.status==='UNKNOWN'))partialEvidence++;
     this.st.saveRecon.run(ctx.signature,wallet,JSON.stringify(r),this.now());accepted++;
    }
    if(accepted){
@@ -156,7 +156,7 @@ export class WalletResearch{
    this.counters.rpcFailures++;
    const n=task.attempts+1;this.st.finish.run(n>=3?'UNAVAILABLE':'PENDING',n,this.now()+30000*n,task.signature);
    return true;
-  }finally{this.busy=false}
+  }catch{this.counters.errors++;return true}finally{this.busy=false}
  }
  reconciliation(wallet){
   if(!key(wallet))return null;
