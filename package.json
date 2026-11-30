@@ -15,13 +15,14 @@
     "sentiment:replay": "node scripts/sentiment-replay.mjs",
     "audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788",
     "mi:start": "node mi/server.mjs",
-    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs test/mi2b-launch-watch.test.mjs test/mi2b-ui-static.test.mjs test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs",
+    "mi:test": "node --test test/mi-collector.test.mjs test/mi-server.integration.test.mjs test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs test/mi-token-intelligence.test.mjs test/mi2b-launch-watch.test.mjs test/mi2b-ui-static.test.mjs test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs test/mi4-wallet.test.mjs",
     "legacy:start": "node server.mjs",
     "legacy:audit:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-audit.ps1 -Port 8788",
     "mi:export": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/export-mi-audit.ps1 -Port 8788",
     "mi:native:test": "node --test test/mi3-native.test.mjs test/mi3r-repair.test.mjs test/mi3r8-throughput.test.mjs",
     "mi:native:replay": "node scripts/replay-mi3r.mjs",
     "mi:throughput:test": "node --test test/mi3r8-throughput.test.mjs",
-    "mi:throughput:benchmark": "node scripts/benchmark-mi3r8.mjs"
+    "mi:throughput:benchmark": "node scripts/benchmark-mi3r8.mjs",
+    "mi:wallet:test": "node --test test/mi4-wallet.test.mjs"
   }
 }
