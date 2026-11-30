@@ -52,7 +52,7 @@ export class WalletHistory{
    evidence:q('INSERT OR REPLACE INTO wallet_history_evidence VALUES(?,?,?,?,?)'),
    participants:q('SELECT wallet,slot FROM wallet_history_signatures WHERE signature=?'),
    observed:q("SELECT record FROM wallet_receipts WHERE wallet=? AND json_extract(record,'$.signature')=? LIMIT 1001"),
-   job:q("SELECT * FROM wallet_history_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,next_at,signature LIMIT 1"),
+   job:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) ORDER BY j.priority DESC,j.next_at,j.signature LIMIT 1"),
    finish:q('UPDATE wallet_history_jobs SET status=?,attempts=?,next_at=? WHERE signature=?'),
    targetList:q('SELECT t.*,(SELECT COUNT(*) FROM wallet_history_signatures s WHERE s.wallet=t.wallet) AS signatures,(SELECT COUNT(*) FROM wallet_history_evidence e WHERE e.wallet=t.wallet) AS evidence FROM wallet_history_targets t ORDER BY enabled DESC,priority DESC,added LIMIT 100'),
    counts:q('SELECT status,COUNT(*) AS n FROM wallet_history_jobs GROUP BY status'),
@@ -132,6 +132,8 @@ export class WalletHistory{
     const cached=this.st.raw.get(r.signature)||this.st.priorRaw.get(r.signature);
     if(cached&&cached.slot===r.slot&&this.addEvidence(JSON.parse(cached.record),t.wallet,r.signature,r.slot)){
      if(!this.st.raw.get(r.signature))this.st.putRaw.run(r.signature,r.slot,cached.record,now);
+     // The address page provides finalized signature/slot provenance; reuse
+     // the matching transaction rather than fetching it again.
      continue;
     }
     this.st.insertJob.run(r.signature,r.slot,t.priority,now);
