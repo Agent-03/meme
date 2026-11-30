@@ -88,8 +88,8 @@ export class HistoryRecovery{
  }
  repairJobs(){
   if(this.closed||this.repairDone)return;
-  const rows=this.repairRows.all(this.repairCursor);let cursor=this.repairCursor;
-  try{this.h.atomic(()=>{for(const r of rows){this.repairOne.run(r.signature,r.slot,r.wallet,r.signature,r.signature,r.slot,r.wallet,r.signature,this.h.version);cursor=r.cursor}this.repairMeta.run(this.repairKey,rows.length<256?'DONE':String(cursor))});this.repairCursor=cursor;this.repairDone=rows.length<256}catch{this.metrics.errors++}
+  let cursor=this.repairCursor;
+  try{const rows=this.repairRows.all(this.repairCursor);this.h.atomic(()=>{for(const r of rows){this.repairOne.run(r.signature,r.slot,r.wallet,r.signature,r.signature,r.slot,r.wallet,r.signature,this.h.version);cursor=r.cursor}this.repairMeta.run(this.repairKey,rows.length<256?'DONE':String(cursor))});this.repairCursor=cursor;this.repairDone=rows.length<256}catch{this.metrics.errors++}
  }
  promoteFocus(){
   if(!this.focus)return;
