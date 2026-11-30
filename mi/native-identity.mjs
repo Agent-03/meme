@@ -92,7 +92,8 @@ export class NativeIdentityRecovery{
   if(old){old.count++;old.last=now;return}
   if(this.pending.size>=this.maxPending){
    // Preserve frequent and dependency work; do not evict hot targets FIFO.
-   const victim=[...this.pending.values()].filter(x=>x.kind!=='quote'&&x.kind!=='mint').sort((a,b)=>a.count-b.count||a.last-b.last)[0];
+   let victim=null;
+   for(const x of this.pending.values())if(x.kind!=='quote'&&x.kind!=='mint'&&(!victim||x.count<victim.count||x.count===victim.count&&x.last<victim.last))victim=x;
    if(!victim){this.counters.evicted++;return}
    this.pending.delete(victim.id);this.counters.evicted++;
   }
@@ -124,7 +125,8 @@ export class NativeIdentityRecovery{
    if(!addresses.length)return;
    this.counters.accountsRequested+=addresses.length;this.counters.maxBatch=Math.max(this.counters.maxBatch,addresses.length);
    const result=await this.collector.nativeAccounts(addresses);
-   if(!result||this.collector.stopped)return;
+   if(this.collector.stopped)return;
+   if(!result){this.counters.errors++;return;}
    this.counters.requests++;
    for(const {job,keys,offset} of plans){
     this.pending.delete(job.id);
