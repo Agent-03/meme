@@ -130,6 +130,7 @@ export class WalletHistory{
  }
  reprocessSnapshot(){const now=this.now();if(!this.reprocessStatus||now-this.reprocessLast>=1000){this.reprocessLast=now;const counts=Object.fromEntries(this.reprocessSt.counts.all(HISTORY_VERSION).map(x=>[x.status,x.n]));this.reprocessStatus={version:HISTORY_VERSION,pending:counts.PENDING||0,reprocessed:counts.REPROCESSED||0,alreadyCurrent:counts.ALREADY_CURRENT||0,unresolved:counts.UNRESOLVED_LOCAL_EVIDENCE||0,localOnly:true}}return this.reprocessStatus}
  auto(){
+  this.fastRecovery?.repairJobs();
   this.reprocessLocal();
   this.analyze();
   if(this.closed||this.now()-this.lastAuto<10000)return;
