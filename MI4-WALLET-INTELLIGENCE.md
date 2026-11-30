@@ -501,3 +501,49 @@ committed production JS and mock HTTP; nine modified sources passed transformed
 parsing. Full Node/SQLite integration and live provider performance remain
 unverified. Preserve the existing database; no reset or increased RPC budget
 required. No changes to wallet qualification or strategy trading logic.
+
+
+## DISC.4 — Program-mediated participant intelligence
+
+History evidence version MI4C-HISTORY-3; fingerprint version 3. Existing
+direct-swap restrictions remain. The first supported mediated pattern is a
+single native-SOL Pump.fun trade nested under an outer executor, with complete
+scoped logs, one exact CPI event, a matching owned token transfer, stable
+token-account lamports and an exact native account cash change. Unsupported
+routing, token account lifecycle changes, wrapped quote, arbitrary sibling
+instructions, mismatched cash and incomplete evidence are withheld. A
+program, asset account and signer/fee payer are distinct observed roles,
+not a proven ownership cluster. No trading is enabled.
+
+Qualified mediated swaps enter the same conservative canonical FIFO ledger.
+The observed third-party network fee is not assigned to the asset account;
+matched purchase/sale fee sensitivity is reported separately (pro-rata buy
+fee allocation across partial sales). This is neither complete entity-level
+cost attribution nor verified net profit. The forward-cohort version changes
+and mediated cohorts are withheld pending economic cost attribution.
+
+Migration is transactional, durable, priority-ordered and local-only. It
+seeds tasks for existing matching-slot raw records with missing/currently
+outdated evidence; each 500 ms server maintenance cycle processes up to 50
+records, yielding after a 25 ms soft processing budget. Raw data, canonical
+order, cursor and range proofs stay intact. Current evidence counts may fall
+immediately after version migration and recover as local tasks finish.
+The verifier replays evidence, mediated ledger fields, fingerprint and
+migration proofs. DISC4 acceptance is separate from general replay status.
+
+Archive screen (prior user-supplied 2026-11-30T05-16-45-630Z export):
+6,998 focus-account raw transactions inspected with an independent Python
+structural/native-balance check; 3,304 buy and 3,319 sell transactions match
+the targeted pattern (6,623 total). This is not an exact production decoder
+replay or a realized P&L estimate. Four new regression tests (22 history
+tests total), including a restart/migration/export integration fixture.
+Four fixture tests executed using committed JS schema/decoder/accounting in
+an isolated Buffer-compatible harness; direct regression and nested positive
+and negative cases passed. Migration SQL independently exercised on Node
+22.16 SQLite: idempotence, priority, slot exclusion, rollback, commit and
+raw retention passed. Full Node regression and live archive replay require
+local verification. No reset or new environment variables necessary.
+
+Next acceptance: local migration pending zero; inspect qualified/rejected
+counts, matched sales, fee sensitivity, stale analysis and archive verification.
+Do not promote a participant or strategy on this evidence alone.
