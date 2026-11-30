@@ -15,6 +15,7 @@ export class NativeStore {
   this.db.exec(
    'CREATE TABLE IF NOT EXISTS native_identity(mint TEXT PRIMARY KEY, record TEXT NOT NULL, updated INTEGER NOT NULL);'+
    'CREATE TABLE IF NOT EXISTS native_pool(pool TEXT PRIMARY KEY, record TEXT NOT NULL, updated INTEGER NOT NULL);'+
+   'CREATE INDEX IF NOT EXISTS native_pool_mint ON native_pool(json_extract(record,\'$.mint\'));'+
    'CREATE TABLE IF NOT EXISTS native_negative(id TEXT PRIMARY KEY, until_ms INTEGER NOT NULL, reason TEXT NOT NULL);'+
    'CREATE TABLE IF NOT EXISTS native_pending(event_key TEXT PRIMARY KEY, session TEXT NOT NULL, target TEXT NOT NULL, received INTEGER NOT NULL, slot INTEGER NOT NULL, record TEXT NOT NULL);'+
    'CREATE INDEX IF NOT EXISTS native_pending_target ON native_pending(session,target,slot,received);'+
@@ -64,7 +65,7 @@ export class NativeStore {
  }
  take(target,since){return this.st.pending.all(this.session,target,since).map(x=>JSON.parse(x.record))}
  clear(target){const n=Number(this.st.clearTarget.run(this.session,target).changes);this.pendingSize-=n}
- rotate(){this.session=randomUUID()}
+ rotate(){this.session=randomUUID();this.statusCache=null}
  putQuote(mint,info){this.st.putQuote.run(mint,JSON.stringify(info),this.now())}
  quotes(){return this.st.quotes.all().map(r=>({mint:r.mint,...JSON.parse(r.record)}))}
  prune(force=false){
@@ -76,7 +77,13 @@ export class NativeStore {
   // Never evict recent unresolved receipts silently to make room. Prefer
   // expiry; once full, report dropped pending rows (raw journal remains).
  }
- status(){return {...this.counters,pendingRows:this.pendingSize,livePendingRows:Number(this.st.pendingCount.get(this.session).n),
-  identities:Number(this.st.identityCount.get().n),pools:Number(this.st.poolCount.get().n),negativeMappings:Number(this.st.negativeCount.get().n),maxPending:this.maxPending}}
+ status(){
+  const now=this.now();
+  if(!this.statusCache||now-this.statusAt>=1000){
+   this.statusAt=now;this.statusCache={livePendingRows:Number(this.st.pendingCount.get(this.session).n),
+    identities:Number(this.st.identityCount.get().n),pools:Number(this.st.poolCount.get().n),negativeMappings:Number(this.st.negativeCount.get().n)};
+  }
+  return {...this.counters,pendingRows:this.pendingSize,...this.statusCache,maxPending:this.maxPending};
+ }
  close(){this.db.close()}
 }
