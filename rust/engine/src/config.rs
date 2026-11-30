@@ -1,10 +1,10 @@
 //! Strict allowlisted runtime configuration. Never expose .env contents.
-use std::{collections::HashMap, net::{IpAddr, Ipv4Addr, SocketAddr}, path::Path};
+use std::{fs, collections::HashMap, net::{IpAddr, Ipv4Addr, SocketAddr}, path::Path};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ConfigError {
-    #[error("cannot parse local .env; check the file privately")]
+    #[error("cannot read local .env; check file permissions privately")]
     EnvFile,
     #[error("invalid {0}")]
     Invalid(&'static str),
@@ -27,15 +27,47 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
     }
 }
 const KEYS: [&str; 4] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS"];
+// Parse only settings used by this phase; unrelated legacy lines and secrets
+// cannot cause a syntax error. No interpolation, execution, or logging.
+fn parse_local_env(content: &str) -> Result<HashMap<String, String>, ConfigError> {
+    let mut map = HashMap::new();
+    for line in content.trim_start_matches('\u{feff}').lines() {
+        let line = line.trim();
+        let line = line.strip_prefix("export ").unwrap_or(line).trim_start();
+        if line.starts_with('#') || line.is_empty() { continue; }
+        let Some((key, raw)) = line.split_once('=') else {
+            if let Some(key) = KEYS.iter().find(|&&k| line == k || line.strip_prefix(k).is_some_and(|rest| rest.starts_with(char::is_whitespace))) {
+                return Err(ConfigError::Invalid(key));
+            }
+            continue;
+        };
+        let key = key.trim();
+        let Some(&key) = KEYS.iter().find(|&&k| k == key) else { continue; };
+        let raw = raw.trim();
+        let value = if let Some(quote) = raw.chars().next().filter(|c| *c == '\'' || *c == '"') {
+            let rest = &raw[1..];
+            let end = rest.find(quote).ok_or(ConfigError::Invalid(key))?;
+            let tail = rest[end + 1..].trim();
+            if !tail.is_empty() && !tail.starts_with('#') { return Err(ConfigError::Invalid(key)); }
+            &rest[..end]
+        } else {
+            let comment = raw.char_indices().find(|&(i, c)| c == '#' && (i == 0 || raw[..i].ends_with(char::is_whitespace))).map(|(i, _)| i).unwrap_or(raw.len());
+            raw[..comment].trim_end()
+        };
+        // Preserve the legacy first-value precedence, unless empty.
+        let entry = map.entry(key.to_owned()).or_insert_with(String::new);
+        if entry.is_empty() { *entry = value.to_owned(); }
+    }
+    Ok(map)
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let mut map = HashMap::new();
-        if path.try_exists().map_err(|_| ConfigError::EnvFile)? {
-            let iter = dotenvy::from_path_iter(path).map_err(|_| ConfigError::EnvFile)?;
-            for row in iter {
-                let (k, v) = row.map_err(|_| ConfigError::EnvFile)?;
-                if KEYS.contains(&k.as_str()) { map.insert(k, v); }
-            }
+        match fs::read_to_string(path) {
+            Ok(content) => map.extend(parse_local_env(&content)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(_) => return Err(ConfigError::EnvFile),
         }
         for key in KEYS {
             match std::env::var(key) {
@@ -76,6 +108,23 @@ mod tests {
             let map = HashMap::from([(key.to_owned(), value.to_owned())]);
             assert!(Config::from_map(&map, 8).is_err());
         }
+    }
+    #[test]
+    fn legacy_env_ignores_unrelated_syntax_and_preserves_settings() {
+        let content = "\u{feff}# old config\r\nHELIUS_API_KEY='unclosed\r\nMI_NATIVE_QUOTE_ORACLES=[{ malformed legacy JSON }]\r\nPORT=8788 # local\r\nPORT=9999\r\nexport RUST_ASYNC_WORKERS=\"4\" # workers\r\nRUST_COMPUTE_WORKERS='4'\r\n";
+        let map = parse_local_env(content).unwrap();
+        assert_eq!(map.len(), 3);
+        let c = Config::from_map(&map, 8).unwrap();
+        assert_eq!(c.bind.port(), 8788);
+        assert_eq!((c.async_workers, c.compute_workers), (4, 4));
+    }
+    #[test]
+    fn invalid_recognized_settings_fail_without_echoing_values() {
+        for content in ["PORT='unclosed", "PORT 8788", "PORT=\"8788\" junk"] {
+            assert!(matches!(parse_local_env(content), Err(ConfigError::Invalid("PORT"))));
+        }
+        let map = parse_local_env("PORT=not-a-port").unwrap();
+        assert!(Config::from_map(&map, 8).is_err());
     }
     #[test]
     fn secrets_not_exposed_in_debug_config() {

@@ -13,7 +13,6 @@ tokio.workspace = true
 axum.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
-dotenvy.workspace = true
 rayon.workspace = true
 
 [dev-dependencies]
