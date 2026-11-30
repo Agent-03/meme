@@ -6,7 +6,7 @@ import {signTail} from './wallet-discovery.mjs';
 export const VALIDATION_VERSION='MI4C-HISTORY-FORWARD-1';
 export function selectHistoryCohort(records,ledger,now,ordinal){
  const outcomes=ledger.outcomes;
- if(outcomes.length<30||new Set(outcomes.map(x=>x.mint)).size<10||ledger.unknownSales>outcomes.length/4||ledger.partialTransactions>0)return null;
+ if(outcomes.length<30||new Set(outcomes.map(x=>x.mint)).size<10||ledger.unknownSales+ledger.unclassifiedDisposals>outcomes.length/4||ledger.partialTransactions>0)return null;
  const midpoint=Math.floor(outcomes.length/2),sum=x=>x.reduce((n,r)=>n+BigInt(r.pnlLamports),0n);
  if(sum(outcomes.slice(0,midpoint))<=0n||sum(outcomes.slice(midpoint))<=0n)return null;
  const cutoffSlot=records.reduce((n,r)=>Math.max(n,r.slot),0);
