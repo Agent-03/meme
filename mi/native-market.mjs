@@ -182,7 +182,8 @@ export class NativeMarket{
    t.reportedMetadataUri=f.uri;t.verifiedOnchain=true;t.launchObserved=true;
    t.lastSeenAt=at;t.identification='NATIVE_PUMP_CREATE_EVENT';
    t.nativeIdentity={curve:f.bonding_curve,creator:f.creator,quoteMint:f.quote_mint,
-    supplyRaw:f.token_total_supply,decimals:6,slot:ctx.slot};
+    supplyRaw:f.token_total_supply,decimals:6,slot:ctx.slot,
+    launchEvidence:{source:'NATIVE_CREATE_EVENT',chainAt,receivedAt:at,slot:ctx.slot,signature:ctx.signature}};
    this.registry.tokens.set(f.mint,t);this.store?.putIdentity(t);this.registry.enforceSize();this.registry.persistSoon();
    this.counters.launches++;this.replayRecovery('mint',f.mint);return true;
   }
@@ -260,6 +261,7 @@ export class NativeMarket{
    this.walletStore.observe({eventKey:ctx.key,signature:ctx.signature,slot:ctx.slot,chainAt,receivedAt:at,
     segment:this.walletStore.segment,program:event.program,pair,mint,wallet:user,side,baseRaw,quoteRaw,
     quoteMint:t.nativeIdentity.quoteMint,quoteSymbol,baseDecimals:6,quoteDecimals:QUOTE_ORACLES[quoteSymbol].decimals,
+    launchEvidence:t.nativeIdentity.launchEvidence??null,
     grossUsd:usd,oraclePublishedAt:oracle?.publishedAt??null,oracleReceivedAt:oracle?.receivedAt??null,
     oraclePrice:oracle?.price??null,schemaBlob:event.schemaBlob??null,layout:event.layout??null,feeEvidence,
     costStatus:'GROSS_ONLY_UNRECONCILED'});
