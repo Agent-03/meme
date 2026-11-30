@@ -47,7 +47,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         runtime: "rust",
-        phase: "RUST.1",
+        phase: "RUST.2",
         mode: "FOUNDATION_ONLY",
         alive: true,
         ready: false,
@@ -58,7 +58,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
         storage_enabled: false,
         trading_enabled: false,
         bandwidth_policy: "NO_LOCAL_CUMULATIVE_CAP_PLANNED",
-        reason: "Decoder, storage, live ingestion and dashboard parity are not ported yet",
+        reason: "Native event decoder library available; storage, ingestion and dashboard parity are not ported yet",
     })
 }
 async fn readiness() -> (StatusCode, Json<serde_json::Value>) {
@@ -68,7 +68,7 @@ async fn readiness() -> (StatusCode, Json<serde_json::Value>) {
 }
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
-        "error": "NOT_IMPLEMENTED_IN_RUST_1"
+        "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
     })))
 }
 pub fn router(state: EngineState) -> Router {

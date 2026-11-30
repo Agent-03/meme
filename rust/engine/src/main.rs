@@ -14,9 +14,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     runtime.block_on(async move {
         let listener = TcpListener::bind(config.bind).await?;
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, "RUST.1 foundation started; no collector or database writes");
+            compute_workers = config.compute_workers, "RUST.2 foundation started; no collector or database writes");
         axum::serve(listener, router(state)).with_graceful_shutdown(shutdown_signal()).await?;
-        tracing::info!("RUST.1 stopped");
+        tracing::info!("RUST.2 stopped");
         Ok::<(), std::io::Error>(())
     })?;
     Ok(())
