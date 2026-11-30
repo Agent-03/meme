@@ -60,6 +60,7 @@ export class HistoryRecovery{
    blockGet:q('SELECT record FROM wallet_history_block_order WHERE slot=?'),
    blockSigs:q('SELECT DISTINCT signature FROM wallet_history_signatures WHERE slot=?'),
    totals:q("SELECT (SELECT COUNT(*) FROM wallet_history_ranges) AS ranges,(SELECT COUNT(*) FROM wallet_history_ranges WHERE done=1) AS completedRanges,(SELECT COUNT(*) FROM wallet_history_order) AS orderedSignatures,(SELECT COUNT(*) FROM wallet_history_owned_accounts) AS ownedAccountObservations,(SELECT COUNT(*) FROM wallet_history_block_order) AS blocks"),
+   currentCounts:q("SELECT (SELECT COUNT(*) FROM wallet_history_evidence WHERE version=?) AS currentEvidenceRecords,(SELECT COUNT(DISTINCT signature) FROM wallet_history_signatures) AS distinctListedSignatures"),
    focusCounts:q("SELECT (SELECT COUNT(*) FROM wallet_history_signatures WHERE wallet=?) AS listed,(SELECT COUNT(*) FROM wallet_history_evidence WHERE wallet=? AND version=?) AS evidence,(SELECT COUNT(*) FROM wallet_history_signatures s JOIN wallet_history_order o ON o.signature=s.signature AND o.slot=s.slot WHERE s.wallet=?) AS ordered"),
    rangeList:q("SELECT r.id,r.wallet,r.lo,r.hi,r.kind,r.done,r.pages,r.transactions,r.attempts,r.next_at FROM wallet_history_ranges r JOIN wallet_history_targets t ON t.wallet=r.wallet ORDER BY t.priority DESC,r.done,r.id LIMIT 50")
   };
@@ -249,7 +250,7 @@ export class HistoryRecovery{
  snapshot(){
   const now=this.now();
   if(!this.statusCache||now-this.lastStatus>=1000){
-   this.lastStatus=now;this.statusCache={...this.st.totals.get(),pending:this.st.pending.get().n,rangesDetail:this.st.rangeList.all(),ownedFallback:this.ownedRecovery.snapshot(),focus:this.focus?{wallet:this.focus,...this.st.focusCounts.get(this.focus,this.focus,this.h.version,this.focus)}:null};
+   this.lastStatus=now;this.statusCache={...this.st.totals.get(),...this.st.currentCounts.get(this.h.version),pending:this.st.pending.get().n,rangesDetail:this.st.rangeList.all(),ownedFallback:this.ownedRecovery.snapshot(),focus:this.focus?{wallet:this.focus,...this.st.focusCounts.get(this.focus,this.focus,this.h.version,this.focus)}:null};
   }
   const elapsed=Math.max(1,now-this.started);
   return {version:RECOVERY_VERSION,...this.statusCache,concurrency:this.concurrency,inflight:this.active.size,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
