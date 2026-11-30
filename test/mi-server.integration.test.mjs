@@ -63,6 +63,12 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.deepEqual((await(await fetch(base+'/api/mi/wallet-participants?mint='+'5'.repeat(44))).json()).participants,[]);
   assert.equal((await fetch(base+'/api/mi/wallets',{method:'POST'})).status,405);
   const research=await(await fetch(base+'/api/mi/wallet-research')).json();
+  assert.equal(research.history.scope,'FINALIZED_WALLET_ADDRESS_ONLY');
+  assert.equal(research.history.netProfitVerified,false);
+  assert.equal((await fetch(base+'/api/mi/wallet-history?address='+'5'.repeat(44))).status,404);
+  const historyTrack=await fetch(base+'/api/mi/wallet-history-track',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wallet:'5'.repeat(44),enabled:true})});
+  assert.equal(historyTrack.status,200);
+  assert.equal((await(await fetch(base+'/api/mi/wallet-history?address='+'5'.repeat(44))).json()).coverageComplete,false);
   assert.equal(research.version,'MI4C-DISC-3');assert.deepEqual(research.whales,[]);assert.deepEqual(research.leaderboard,[]);
   const watchAddress='5'.repeat(44);
   const watch=await fetch(base+'/api/mi/wallet-watch',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({wallet:watchAddress,watching:true})});
