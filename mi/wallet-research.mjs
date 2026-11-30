@@ -40,7 +40,7 @@ export class WalletResearch{
    indexedEver:q('SELECT COUNT(*) AS n FROM wallet_research'),
    excluded:q("SELECT COUNT(*) AS n"+current+" AND r.observations>50000"),
    qualified:q('SELECT COUNT(*) AS n'+current+' AND r.qualified=1'),
-   categoryCounts:q('SELECT COUNT(r.whale) AS whales,COALESCE(SUM(r.systematic),0) AS systematic,COALESCE(SUM(r.fast),0) AS fast,COALESCE(SUM(r.qualified),0) AS qualified'+current),
+   categoryCounts:q('SELECT COUNT(*) AS currentCount,COALESCE(SUM(r.observations>50000),0) AS excluded,COUNT(r.whale) AS whales,COALESCE(SUM(r.systematic),0) AS systematic,COALESCE(SUM(r.fast),0) AS fast,COALESCE(SUM(r.qualified),0) AS qualified'+current),
    currentRecord:q('SELECT r.record'+current+' AND r.wallet=?'),
    evidenceCounts:q('SELECT (SELECT COUNT(DISTINCT signature) FROM wallet_reconciliations) AS signaturesWithEvidence,(SELECT COUNT(*) FROM wallet_reconcile_raw) AS rawTransactions,(SELECT COUNT(*) FROM wallet_reconciliations) AS participantRecords'),
    watch:q("SELECT w.wallet,w.added,p.last_seen AS lastSeen,p.buys,p.sells,r.record FROM wallet_watch w LEFT JOIN wallet_profiles p ON p.wallet=w.wallet LEFT JOIN wallet_research r ON r.wallet=w.wallet AND r.version='"+VERSION+"' AND r.observations=p.buys+p.sells ORDER BY w.added DESC,w.wallet"),
@@ -197,14 +197,14 @@ export class WalletResearch{
   const clusterRows=this.pool?[]:read(this.st.cluster).filter(x=>x.behavior);
   const clusterKey=JSON.stringify(clusterRows.map(x=>[x.wallet,x.observations]));
   if(this.clusterKey!==clusterKey){this.clusterKey=clusterKey;this.clusterCache=clusterProfiles(clusterRows)}
-  const currentCount=this.st.count.get().n,total=this.store.st.count.get().n;
+  const {currentCount,excluded,...categories}=this.st.categoryCounts.get(),total=this.store.st.count.get().n;
   const cluster=this.pool?.cluster;
   // Drop groups whose member receipt counts changed since the worker snapshot.
   const liveGroups=cluster?cluster.clusters.slice(0,100).filter(g=>g.members.every((w,i)=>{const p=this.store.st.profile.get(w);return p&&p.buys+p.sells===g.memberObservations[i]})):this.clusterCache;
   return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
    progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
    performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},observedHistoryCoverage:cluster?.coverage??null,clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
-   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,categoryCounts:this.st.categoryCounts.get(),forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
+   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:excluded,categoryCounts:categories,forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:categories.qualified,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all(),evidence:this.st.evidenceCounts.get()},counters:this.counters,
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
