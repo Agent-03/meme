@@ -88,7 +88,7 @@ async function inspect(address){
    ['Ambiguous groups',fmt(d.ambiguousGroups)],['Open gross mark',usd(d.observedUnrealizedGrossUsd)],['Net P&L','UNVERIFIED']
   ].map(([l,v])=>stat(l,v)));
   const q=d.research?.qualification;
-  if(q)$('qualification').replaceChildren(...[['Status',q.status],['Matched sales',fmt(q.pricedMatchedSells)],['Matched tokens',fmt(q.matchedMints)],['Sale match share',pct(q.matchShare)],['Earlier gross P&L',usd(q.earlyGrossUsd)],['Later gross P&L',usd(q.lateGrossUsd)],...Object.entries(q.gates).map(([k,v])=>[k,v?'Pass':'Not met'])].map(([l,v])=>stat(l,v)));
+  if(q)$('qualification').replaceChildren(...[['Status',q.status],['Matched sales',fmt(q.pricedMatchedSells)],['Matched tokens',fmt(q.matchedMints)],['Sale match share',pct(q.matchShare)],['Earlier gross P&L',usd(q.earlyGrossUsd)],['Later gross P&L',usd(q.lateGrossUsd)],['New-mint holdout',fmt(q.holdoutNewMints)],['Exploratory sign p',Number.isFinite(q.exploratorySignP)?q.exploratorySignP.toPrecision(3):'—'],...Object.entries(q.gates).map(([k,v])=>[k,v?'Pass':'Not met'])].map(([l,v])=>stat(l,v)));
   const b=d.behavior;
   if(b){
    const fixed=b.fixedSizing.byQuote[0],f=b.frequency,h=b.holding,e=b.entryTiming,c=b.capital;
