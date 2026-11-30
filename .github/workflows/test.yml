@@ -1,7 +1,7 @@
-name: MEME Radar tests
+name: MEME Radar native intelligence tests
 on:
   push:
-    branches: [main]
+    branches: [main, 'cleanup/**', 'feature/mi2b-token-discovery-and-stable-cards']
   pull_request:
 permissions:
   contents: read
@@ -13,13 +13,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Run Node tests
+      - name: Run native intelligence regression suite
         run: npm test
-
-  reset-windows:
+  windows-audit:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Verify guarded PowerShell paper-data reset on a disposable fixture
-        shell: pwsh
-        run: .\\test\\reset-windows.ps1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify native intelligence audit export
+        run: node --test test/mi-audit-export.test.mjs test/mi-export-windows.integration.test.mjs
