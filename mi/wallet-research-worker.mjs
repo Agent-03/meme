@@ -41,7 +41,8 @@ function clusters(version){
  const groupOf=new Map(),groups=new Map();let comparisons=0,limited=0;
  const feature=p=>{const b=p.behavior;return [b.fixedSizing.dominantQuote??'',b.fixedSizing.byQuote[0]?.modalQuoteAmount??-1,b.patterns.buyShare??-1,b.frequency.transactionsPerMinute??-1]};
  const cmp=(a,b)=>{comparisons++;return compareFingerprints(a.behavior,b.behavior)};
- const order=[...profiles].sort((a,b)=>{const x=feature(a),y=feature(b);return x[0].localeCompare(y[0])||x[1]-y[1]||x[2]-y[2]||x[3]-y[3]||a.wallet.localeCompare(b.wallet)});
+ const features=new Map(profiles.map(p=>[p.wallet,feature(p)]));
+ const order=[...profiles].sort((a,b)=>{const x=features.get(a.wallet),y=features.get(b.wallet);return x[0].localeCompare(y[0])||x[1]-y[1]||x[2]-y[2]||x[3]-y[3]||a.wallet.localeCompare(b.wallet)});
  for(let i=0;i<order.length;i++){
   const p=order[i];let match=null;
   const candidates=new Set();
@@ -55,7 +56,8 @@ function clusters(version){
   if(!match){match={members:[],minimumSimilarity:1};groups.set(p.wallet,match)}
   match.members.push(p);groupOf.set(p.wallet,match);
  }
- return {clusters:[...groups.values()].filter(g=>g.members.length>1).map(g=>({members:g.members.map(p=>p.wallet),memberObservations:g.members.map(p=>p.observations),minimumSimilarity:g.minimumSimilarity,threshold:.85,ownershipInferred:false,coordinationVerified:false})),eligibleProfiles:profiles.length,comparisons,limited,method:'ALL_CURRENT_ELIGIBLE_SORTED_NEIGHBORHOODS_COMPLETE_LINK_APPROXIMATE',maxNeighbors:32,maxClusterSize:32};
+ const coverage=db.prepare("SELECT (SELECT COUNT(DISTINCT json_extract(record,'$.signature')) FROM wallet_receipts) AS observedSignatures,(SELECT COUNT(DISTINCT signature) FROM wallet_reconciliations) AS reconciledSignatures,(SELECT COUNT(*) FROM wallet_reconcile_raw) AS rawTransactions").get();
+ return {coverage:{...coverage,fullHistoryVerified:false,netProfitVerified:false},clusters:[...groups.values()].filter(g=>g.members.length>1).map(g=>({members:g.members.map(p=>p.wallet),memberObservations:g.members.map(p=>p.observations),minimumSimilarity:g.minimumSimilarity,threshold:.85,ownershipInferred:false,coordinationVerified:false})),eligibleProfiles:profiles.length,comparisons,limited,method:'ALL_CURRENT_ELIGIBLE_SORTED_NEIGHBORHOODS_COMPLETE_LINK_APPROXIMATE',maxNeighbors:32,maxClusterSize:32};
 }
 parentPort.on('message',m=>{
  try{
