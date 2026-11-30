@@ -41,7 +41,7 @@ pub struct Status{
     pub observed_batches:u64,pub durable_through_batch:u64,pub observed_candidates:u64,pub duplicate_candidates:u64,
     pub ambiguous_receipts:u64,pub invalid_candidates:u64,pub unsupported_quotes:u64,pub signature_conflicts:u64,
     pub rejected_by_index:u64,pub canonical_trades:usize,pub provisional_candidates:usize,pub unresolved_candidates:usize,
-    pub provisional_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
+    pub provisional_trades:usize,pub raw_durable_unindexed_trades:usize,pub uncommitted_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
     pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
     pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
     pub last_error:Option<&'static str>,pub coverage_complete:bool,pub retained_window_ms:i64,pub max_canonical_trades:usize,pub max_candidates:usize,pub max_identities:usize,
@@ -245,6 +245,8 @@ fn status_at(m:&Memory,at:i64)->Status{
     // Count resolution eligibility without constructing every Fact or looking up
     // historical oracle prices on status requests.
     status.provisional_trades=m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)&&resolved_identity(m,c)).count();
+    status.raw_durable_unindexed_trades=m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&c.batch<=status.durable_through_batch&&!m.canonical.contains_key(&c.key)&&resolved_identity(m,c)).count();
+    status.uncommitted_trades=status.provisional_trades.saturating_sub(status.raw_durable_unindexed_trades);
     status.unresolved_candidates=status.provisional_candidates.saturating_sub(status.provisional_trades);
     status.tracked_identities=m.identities.len();status.tracked_pools=m.pools.len();
     status
@@ -291,7 +293,7 @@ fn token_view(mint:String,rows:&[Fact],identities:&HashMap<String,Identity>,pric
     let f=rows.last().expect("nonempty token group");
     let identity=identities.get(&mint);
     let is_curve=f.is_curve;
-    let stale=at-f.chain>30_000||is_curve&&identity.is_some_and(|i|i.completed.is_some_and(|s|f.slot<=s));
+    let stale=at-f.chain>30_000||(is_curve&&identity.is_some_and(|i|i.completed.is_some_and(|s|f.slot<=s)));
     let quote=if stale{None}else{oracle(prices,&f.quote,at,at)};
     let price=quote.map(|p|p*f.mark);
     let fdv=price.zip(identity.and_then(|i|i.supply.filter(|_|i.supply_valid_until.is_none_or(|t|at<=t)))).map(|(p,n)|p*n as f64/1e6);
@@ -447,6 +449,32 @@ mod tests{
         assert_eq!(view.tokens[0].windows["5m"].volume_usd,Some(5.0));
         reconcile(&db,&db,&m,2).unwrap();
         assert_eq!(m.status().canonical_trades,2);
+    }
+    #[test]
+    fn provisional_and_canonical_are_not_double_counted(){
+        let m=Monitor::new(true);let at=tokens::now();
+        let mint=bs58::encode([7_u8;32]).into_string();let wallet=bs58::encode([8_u8;32]).into_string();
+        let curve=ident::curve(&mint).unwrap();
+        let identity=Identity{mint:mint.clone(),curve:curve.clone(),quote:ident::SOL.into(),slot:1,launch:Some(at-1000),
+            completed:None,supply:Some(1_000_000),supply_source:"NATIVE_LAUNCH_SUPPLY",supply_valid_until:None,last_seen:at,
+            name:None,symbol:None,image:None};
+        {
+            let mut data=m.0.lock().unwrap();insert_identity(&mut data,identity);
+            let candidate=Candidate{key:"key".into(),signature:"fixture".into(),receipt_hash:"fixture".into(),slot:2,chain:at,received:at,batch:1,ordinal:0,
+                mint:Some(mint.clone()),pair:curve,quote:Some(ident::SOL.into()),wallet,buy:true,base:1000,amount:2000,curve_mark:Some(1.0),reserve:Some(1000)};
+            data.status.observed_batches=1;data.candidates.insert(candidate.key.clone(),candidate);
+        }
+        let v=m.view(10,Some(&mint),false);assert_eq!(v.tokens[0].latest_evidence,"PROVISIONAL_UNCOMMITTED");
+        m.ack(1);assert_eq!(m.view(10,Some(&mint),false).tokens[0].latest_evidence,"RAW_DURABLE_UNINDEXED");
+        {
+            let mut data=m.0.lock().unwrap();
+            let f=resolve(&data.identities,&data.pools,&data.prices,&data.candidates["key"]).unwrap();
+            let mut f=f;f.batch=None;f.receipt=Some(1);
+            data.canonical.insert(f.key.clone(),f);
+        }
+        let v=m.view(10,Some(&mint),false);
+        assert_eq!(v.tokens[0].windows["5m"].buys,1);assert_eq!(v.tokens[0].latest_evidence,"CANONICAL_INDEXED");
+        assert_eq!(m.status().provisional_candidates,0);
     }
     #[test]
     fn expired_memory_does_not_delete_persistent_evidence(){

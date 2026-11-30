@@ -20,7 +20,7 @@ For an exact full scan and per-object SQLite page accounting (when dbstat is ava
 
 No source schema or runtime change in this phase. No restart needed for bounded audit. A full audit is not necessary to begin design if the bounded evidence is sufficient. Data retention decisions must distinguish exact physical footprint, logical payload sizes, overlapping subsets, and measured disk activity. Repeated observations still carry timing/provenance. Compression estimate isn't a production archive benchmark.
 
-## 5S.2 — compressed evidence archive (implemented, AWS validation pending)
+## 5S.2 — compressed evidence archive (accepted for real 10,000-receipt offline sample)
 
 See [RUST5S2.md](RUST5S2.md) for binary format, committed head, source replay parity and offline sample commands. Live storage remains unchanged.
 

@@ -1,0 +1,152 @@
+#!/usr/bin/env python3
+"""RUST.5S.3: real live hot-memory acceptance and canonical window parity."""
+import argparse
+import collections
+import contextlib
+import json
+import math
+from pathlib import Path
+import sqlite3
+import time
+import urllib.request
+
+BASE="http://127.0.0.1:8788/api/mi/"
+WINDOWS={"1s":1000,"5s":5000,"15s":15000,"30s":30000,"1m":60000,"5m":300000}
+
+def get(route):
+    with urllib.request.urlopen(BASE+route,timeout=15) as response:
+        return json.load(response)
+
+def expected(rows,asof,span):
+    r=[v for v in rows if asof-span<=v[0]<=asof]
+    buys=sum(v[1]=="buy" for v in r)
+    sells=sum(v[1]=="sell" for v in r)
+    priced=[v[6] for v in r if v[6] is not None]
+    volume=sum(priced)
+    net=sum(v[6] if v[1]=="buy" else -v[6] for v in r if v[6] is not None)
+    flow=collections.defaultdict(lambda:{"buys":0,"sells":0,"buyRaw":0,"sellRaw":0,"baseBuyRaw":0,"baseSellRaw":0})
+    for _,side,wallet,quote,base,amount,usd in r:
+        f=flow[quote]
+        if side=="buy":
+            f["buys"]+=1;f["buyRaw"]+=int(amount);f["baseBuyRaw"]+=int(base)
+        else:
+            f["sells"]+=1;f["sellRaw"]+=int(amount);f["baseSellRaw"]+=int(base)
+    byquote={k:{field:(str(n) if field.endswith("Raw") else n) for field,n in f.items()} for k,f in flow.items()}
+    return {"buys":buys,"sells":sells,
+            "uniqueBuyers":len({v[2] for v in r if v[1]=="buy"}),"uniqueSellers":len({v[2] for v in r if v[1]=="sell"}),
+            "canonicalTrades":len(r),"provisionalTrades":0,"rawDurableUnindexedTrades":0,
+            "unpricedTrades":len(r)-len(priced),"observedPricedVolumeUsd":volume,
+            "volumeUsd":volume if len(priced)==len(r) else None,"netObservedUsd":net if len(priced)==len(r) else None,"byQuote":byquote}
+
+def equivalent(a,b):
+    if a is None or b is None:
+        return a is None and b is None
+    if isinstance(b,float):
+        return isinstance(a,(int,float)) and math.isclose(a,b,rel_tol=1e-9,abs_tol=1e-7)
+    return a==b
+
+def parity(db,view):
+    status=view["status"];asof=view["asOfMs"];watermark=status["canonicalRowid"]
+    checked=0;mismatches=[]
+    for token in view["tokens"]:
+        # Exact fixed rowid upper bound: a later recovered trade can have an older chain timestamp.
+        rows=db.execute("SELECT chain_at,side,wallet,quote_symbol,base_raw,quote_raw,usd FROM trade WHERE mint=? AND chain_at BETWEEN ? AND ? AND rowid<=?",
+                        (token["mint"],asof-300000,asof,watermark)).fetchall()
+        for label,span in WINDOWS.items():
+            want=expected(rows,asof,span);actual=token["windows"][label];checked+=1
+            for k,v in want.items():
+                if not equivalent(actual.get(k),v):
+                    mismatches.append({"mint":token["mint"],"window":label,"field":k,"expected":v,"actual":actual.get(k)})
+    return {"asOfMs":asof,"canonicalRowid":watermark,"tokensChecked":len(view["tokens"]),
+            "windowsChecked":checked,"mismatches":mismatches,"passed":checked>0 and not mismatches}
+
+def main():
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--seconds",type=int,default=300)
+    p.add_argument("--interval",type=int,default=5)
+    p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"))
+    p.add_argument("--tokens",type=int,default=10)
+    p.add_argument("--output",type=Path,required=True)
+    a=p.parse_args()
+    if a.seconds<15 or not 1<=a.interval<a.seconds or not 1<=a.tokens<=30:
+        p.error("seconds >= 15, 1 <= interval < seconds, tokens 1..30")
+    if a.output.exists():
+        p.error("output already exists")
+    path=a.directory/"meme-token-v1.sqlite"
+    if not path.is_file() or path.is_symlink():
+        p.error("missing or unsafe token index")
+    samples=[];parities=[];start=time.monotonic()
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535:
+            p.error("foreign token index")
+        while True:
+            sample={"elapsedSeconds":time.monotonic()-start}
+            try:
+                phase=get("status")
+                if phase["phase"]!="RUST.5S.3":
+                    raise ValueError("wrong runtime phase")
+                sample.update(uptimeSeconds=phase["uptimeSeconds"],hot=get("hot-memory"),ingestion=get("ingestion"))
+                if not parities or sample["elapsedSeconds"]-parities[-1]["elapsedSeconds"]>=30 or sample["elapsedSeconds"]>=a.seconds:
+                    view=get("hot-tokens?canonical=1&limit="+str(a.tokens))
+                    result=parity(db,view)
+                    result["elapsedSeconds"]=sample["elapsedSeconds"]
+                    parities.append(result)
+            except Exception as exc:
+                sample["error"]=type(exc).__name__
+            samples.append(sample)
+            if time.monotonic()-start>=a.seconds:
+                break
+            time.sleep(min(a.interval,max(0,a.seconds-(time.monotonic()-start))))
+    valid=[s for s in samples if "error" not in s]
+    checks={"allSamplesAvailable":len(valid)==len(samples),"enoughSamples":len(valid)>=3}
+    metrics={};review=[]
+    if len(valid)>=2:
+        first,last=valid[0],valid[-1];x,y=first["hot"],last["hot"];u,v=first["ingestion"],last["ingestion"]
+        span=last["elapsedSeconds"]-first["elapsedSeconds"]
+        checks.update(
+            durationCovered=span>=a.seconds*.95,
+            memoryHealthy=all(s["hot"]["enabled"] and s["hot"]["healthy"] for s in valid),
+            seedCompleted=all(s["hot"]["seeded"] for s in valid[1:]),
+            noCapacityLoss=all(not s["hot"]["canonicalSeedTruncated"] and s["hot"]["capacityEvictions"]==0 for s in valid),
+            canonicalProgress=y["canonicalRowid"]>x["canonicalRowid"],
+            observedProgress=y["observedCandidates"]>x["observedCandidates"],
+            ackProgress=y["durableThroughBatch"]>x["durableThroughBatch"],
+            watermarkOrder=all(0<=s["hot"]["durableThroughBatch"]<=s["hot"]["observedBatches"] and s["hot"]["canonicalRowid"]<=s["hot"]["canonicalHighRowid"] for s in valid),
+            canonicalCaughtUp=y["canonicalHighRowid"]-y["canonicalRowid"]<=8192,
+            noReset=all(q["uptimeSeconds"]>=p["uptimeSeconds"] and q["hot"]["observedBatches"]>=p["hot"]["observedBatches"] for p,q in zip(valid,valid[1:])),
+            canonicalWindowParity=bool(parities) and all(r["passed"] for r in parities),
+            coverageNeverClaimedComplete=all(not s["hot"]["coverageComplete"] for s in valid),
+        )
+        metrics={"sampleSpanSeconds":span,"newObservedCandidates":y["observedCandidates"]-x["observedCandidates"],
+                 "observedBatchesDelta":y["observedBatches"]-x["observedBatches"],"durableBatchesDelta":y["durableThroughBatch"]-x["durableThroughBatch"],
+                 "canonicalRowidDelta":y["canonicalRowid"]-x["canonicalRowid"],"canonicalTrades":y["canonicalTrades"],
+                 "provisionalCandidates":y["provisionalCandidates"],"unresolvedCandidates":y["unresolvedCandidates"],
+                 "maxSampledUncommittedTrades":max(s["hot"]["uncommittedTrades"] for s in valid),
+                 "maxSampledRawDurableUnindexedTrades":max(s["hot"]["rawDurableUnindexedTrades"] for s in valid),
+                 "lifetimeMaxObserveMs":y["maxObserveMs"],"lifetimeMaxReceiptToMemoryMs":y["maxReceiptToMemoryMs"],
+                 "lifetimeMaxReconcileMs":y["maxReconcileMs"],"lifetimeMaxCommitAckMs":v["maxCommitAckMs"],
+                 "canonicalWindowsCompared":sum(r["windowsChecked"] for r in parities),
+                 "canonicalMismatches":sum(len(r["mismatches"]) for r in parities),
+                 "coverageGapsDelta":v["coverageGaps"]-u["coverageGaps"],
+                 "fullInputQueueSampleFraction":sum(s["ingestion"]["inputQueueDepth"]>=s["ingestion"]["inputQueueCapacity"] for s in valid)/len(valid),
+                 "endHotStatus":y}
+        if not metrics["maxSampledUncommittedTrades"]:
+            review.append("No uncommitted trade observed in sampled readings; precommit lead not independently demonstrated by this audit.")
+        if metrics["coverageGapsDelta"] or metrics["fullInputQueueSampleFraction"]>=.05:
+            review.append("Existing SQLite collection pressure persists; hot-memory acceptance is not full operational acceptance.")
+        if y["unresolvedCandidates"]:
+            review.append("Some live trade candidates lack sufficient token/pool identity evidence.")
+    else:
+        checks["canonicalWindowParity"]=False
+    report={"phase":"RUST.5S.3","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
+            "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"fullOperationalAcceptance":False,
+            "samples":samples,"parity":parities}
+    a.output.parent.mkdir(parents=True,exist_ok=True)
+    with a.output.open("x") as out:
+        json.dump(report,out,indent=2,allow_nan=False)
+    print(json.dumps({k:v for k,v in report.items() if k not in ("samples","parity")},indent=2))
+    return 0 if report["hotMemoryPassed"] else 1
+
+if __name__=="__main__":
+    raise SystemExit(main())
