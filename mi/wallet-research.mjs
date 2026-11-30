@@ -5,7 +5,7 @@ import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
 import {reconcileTransaction,compareObservedFlows,RECON_VERSION} from './wallet-reconcile.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
-const VERSION='MI4C-DISC-2',MAX=50000;
+const VERSION='MI4C-DISC-3',MAX=50000;
 export class WalletResearch{
  constructor({store,now=()=>Date.now(),workerFile=null,workers}){
   this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
@@ -40,6 +40,9 @@ export class WalletResearch{
    indexedEver:q('SELECT COUNT(*) AS n FROM wallet_research'),
    excluded:q("SELECT COUNT(*) AS n"+current+" AND r.observations>50000"),
    qualified:q('SELECT COUNT(*) AS n'+current+' AND r.qualified=1'),
+   categoryCounts:q('SELECT COUNT(r.whale) AS whales,COALESCE(SUM(r.systematic),0) AS systematic,COALESCE(SUM(r.fast),0) AS fast,COALESCE(SUM(r.qualified),0) AS qualified'+current),
+   currentRecord:q('SELECT r.record'+current+' AND r.wallet=?'),
+   evidenceCounts:q('SELECT (SELECT COUNT(DISTINCT signature) FROM wallet_reconciliations) AS signaturesWithEvidence,(SELECT COUNT(*) FROM wallet_reconcile_raw) AS rawTransactions,(SELECT COUNT(*) FROM wallet_reconciliations) AS participantRecords'),
    watch:q("SELECT w.wallet,w.added,p.last_seen AS lastSeen,p.buys,p.sells,r.record FROM wallet_watch w LEFT JOIN wallet_profiles p ON p.wallet=w.wallet LEFT JOIN wallet_research r ON r.wallet=w.wallet AND r.version='"+VERSION+"' AND r.observations=p.buys+p.sells ORDER BY w.added DESC,w.wallet"),
    watched:q('SELECT wallet FROM wallet_watch WHERE wallet=?'),
    addWatch:q('INSERT OR IGNORE INTO wallet_watch VALUES(?,?)'),
@@ -201,10 +204,11 @@ export class WalletResearch{
   return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
    progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
    performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groupsAtSnapshot:cluster.clusters.length,returned:liveGroups.length,computedAt:this.pool.clusterAt}:null,
-   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
+   indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,categoryCounts:this.st.categoryCounts.get(),forwardCohorts:this.st.cohortCount.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
    fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
-   reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
+   reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all(),evidence:this.st.evidenceCounts.get()},counters:this.counters,
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
  }
+ currentProfile(wallet){const x=this.st.currentRecord.get(wallet);return x?JSON.parse(x.record):null}
  close(){this.closed=true;this.pool?.close()}
 }
