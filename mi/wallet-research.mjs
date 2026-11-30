@@ -50,7 +50,7 @@ export class WalletResearch{
    watchCount:q('SELECT COUNT(*) AS n FROM wallet_watch'),
    getRecon:q('SELECT record FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
    reconExists:q('SELECT 1 AS present FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
-   receipts:q("SELECT record FROM wallet_receipts WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
+   receipts:q("SELECT record FROM wallet_receipts INDEXED BY wallet_receipts_signature WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
    enqueue:q("INSERT INTO wallet_reconcile_jobs(signature,slot,requested,next_at,status,priority) VALUES(?,?,?,?,'PENDING',?) ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
    job:q('SELECT status,priority FROM wallet_reconcile_jobs WHERE signature=?'),
    ready:q("SELECT * FROM wallet_reconcile_jobs WHERE status='PENDING' AND next_at<=? ORDER BY priority DESC,requested LIMIT 1"),
