@@ -88,7 +88,8 @@ async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,mut stop:wa
         let jobs=monitor.jobs();
         let count=if settings.rpc_per_minute>=120{48}else{24};
         let mut selected:Vec<_>=jobs.iter().filter(|j|j.kind=="vaults").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(8).cloned().collect();
-        selected.extend(jobs.iter().filter(|j|j.kind=="mint"||j.kind=="pool").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(count-selected.len()).cloned());
+        let remaining=count-selected.len();
+        selected.extend(jobs.iter().filter(|j|j.kind=="mint"||j.kind=="pool").filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).take(remaining).cloned());
         if settings.rpc_per_minute>0&&!selected.is_empty()&&at>=rpc_next{
             // Two bounded account batches in flight, independent of metadata.
             let groups=24;

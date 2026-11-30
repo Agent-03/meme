@@ -103,7 +103,8 @@ fn recover(tx:&Transaction<'_>,kind:&str,key:&str,uri:Option<&str>,priority:i64)
     tx.execute("INSERT INTO recovery(kind,key,uri,priority) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,key) DO UPDATE SET uri=excluded.uri,priority=max(recovery.priority,excluded.priority),next_at=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.next_at END",params![kind,key,uri,priority])?;Ok(())
 }
 fn retry(tx:&Transaction<'_>,kind:&str,key:&str,at:i64)->Result<()>{
-    tx.execute("UPDATE recovery SET next_at=?3 WHERE kind=?1 AND key=?2",params![kind,key,at+300_000])?;Ok(())
+    let delay=if kind=="metadata"{60_000}else if kind=="vaults"{30_000}else{120_000};
+    tx.execute("UPDATE recovery SET next_at=?3 WHERE kind=?1 AND key=?2",params![kind,key,at+delay])?;Ok(())
 }
 fn remove_job(tx:&Transaction<'_>,kind:&str,key:&str)->Result<()>{tx.execute("DELETE FROM recovery WHERE kind=?1 AND key=?2",params![kind,key])?;Ok(())}
 fn strf<'a>(v:&'a Value,k:&str)->Option<&'a str>{v[k].as_str()}
@@ -282,7 +283,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             let Some(kind)=raw["kind"].as_str()else{return Ok(());};
             let Some(key)=pk(raw,"key")else{return Ok(());};
             retry(tx,kind,key,at)?;
-            let Some(slot)=raw["result"]["context"]["slot"].as_i64()else{return Ok(());};
+            let Some(slot)=raw["result"]["context"]["slot"].as_i64().filter(|s|*s>=0)else{return Ok(());};
             let Some(accounts)=raw["result"]["value"].as_array()else{return Ok(());};
             let expected=match kind{
                 "pool"=>vec![key.to_owned()],
@@ -322,7 +323,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         complete_slot=COALESCE(token.complete_slot,excluded.complete_slot),identity_source=COALESCE(token.identity_source,excluded.identity_source)",
                         params![i.mint,i.curve,i.creator,i.quote,i.supply.map(|v|v.to_string()),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
                     tx.execute("UPDATE token SET supply_read_at=?2,supply_read_slot=?3 WHERE mint=?1 AND (supply_read_slot IS NULL OR supply_read_slot<=?3)",params![key,at,slot])?;
-                    retry(tx,"mint",key,at)?;queue_image(tx,key,i.uri.as_deref())?;
+                    tx.execute("UPDATE recovery SET next_at=?2 WHERE kind='mint' AND key=?1",params![key,at+300_000])?;queue_image(tx,key,i.uri.as_deref())?;
                     if let Some(p)=pool{let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pool WHERE address=?1)",[&p],|r|r.get(0))?;if !exists{recover(tx,"pool",&p,None,at)?;}}
                     drain(tx,&format!("mint:{key}"))?;
                     let mut stmt=tx.prepare("SELECT address FROM pool WHERE mint=?1 LIMIT 32")?;
@@ -413,7 +414,17 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
     let mut counters=HashMap::new();
     {let mut s=db.prepare("SELECT name,n FROM counters")?;for row in s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?{let (k,v)=row?;counters.insert(k,v);}}
     let jobs={
-        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind IN ('mint','pool') AND (kind='pool' OR priority>=?1-300000 OR NOT EXISTS(SELECT 1 FROM token t WHERE t.mint=recovery.key AND t.supply_read_at IS NOT NULL)) ORDER BY priority DESC,next_at,key LIMIT 160) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
+        let mut s=db.prepare("WITH recent AS (
+            SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind IN ('mint','pool')
+            AND (kind='pool' OR priority>=?1-300000 OR NOT EXISTS(SELECT 1 FROM token t WHERE t.mint=recovery.key AND t.supply_read_at IS NOT NULL))
+            ORDER BY priority DESC,next_at,key LIMIT 512
+        ), hot AS (
+            SELECT kind,key,uri,priority,(SELECT count(*) FROM event e WHERE e.state='PENDING' AND e.dependency=recent.kind||':'||recent.key AND e.chain_at>=?1-300000) AS activity
+            FROM recent ORDER BY activity DESC,priority DESC,key LIMIT 160
+        )
+        SELECT kind,key,uri FROM hot
+        UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24)
+        UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
         let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
@@ -452,7 +463,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let current_supply_value=usd.zip(current_units).map(|(p,n)|p*n as f64/1e6);
         let vault:Option<(String,String,i64)>=db.query_row("SELECT base_raw,quote_raw,received FROM vault_snapshot WHERE pool=?1",[&pair],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let liquidity=vault.as_ref().and_then(|(b,qraw,t)|{
-            if at-*t>30_000||kind!="AMM_EXECUTION_PRICE"{return None;}
+            if *t>at||at-*t>30_000||kind!="AMM_EXECUTION_PRICE"{return None;}
             let base=b.parse::<u64>().ok()?;let amount=qraw.parse::<u64>().ok()?;
             if base==0||amount==0{return None;}
             let dec=if q=="SOL"{9}else{6};
@@ -498,11 +509,18 @@ pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<(
         if last.is_none_or(|t|t.elapsed()>=Duration::from_secs(2)){
             let tx=db.transaction()?;
             let deps={
-                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND COALESCE(t.supply,t.mint_supply) IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 8")?;
+                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND COALESCE(t.supply,t.mint_supply) IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND COALESCE(t.supply,t.mint_supply) IS NOT NULL))) LIMIT 8")?;
                 let rows=s.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
             };
             for dep in deps{drain(&tx,&dep)?;}
             tx.execute("INSERT OR IGNORE INTO recovery(kind,key,priority) SELECT 'pool',p.address,t.last_seen FROM pool p JOIN token t ON t.mint=p.mint WHERE t.last_seen>=?1 AND NOT EXISTS(SELECT 1 FROM recovery r WHERE r.kind='vaults' AND r.key=p.address) LIMIT 32",[now()-120_000])?;
+            // Existing RUST.5 tokens may have no scheduled supply or newly supported metadata job.
+            tx.execute("INSERT OR IGNORE INTO recovery(kind,key,priority) SELECT 'mint',mint,last_seen FROM token WHERE last_seen>=?1 AND (supply_read_at IS NULL OR supply_read_at<?2) ORDER BY last_seen DESC LIMIT 32",params![now()-120_000,now()-300_000])?;
+            let image_jobs={
+                let mut stmt=tx.prepare("SELECT mint,uri,last_seen FROM token WHERE image IS NULL AND uri IS NOT NULL AND last_seen>=?1 AND NOT EXISTS(SELECT 1 FROM recovery r WHERE r.kind='metadata' AND r.key=token.mint) ORDER BY last_seen DESC LIMIT 64")?;
+                let rows=stmt.query_map([now()-300_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
+            };
+            for (mint,uri,priority) in image_jobs{if !ident::metadata_urls(&uri).is_empty(){recover(&tx,"metadata",&mint,Some(&uri),priority)?;}}
             tx.commit()?;
             last=Some(Instant::now());
         }
