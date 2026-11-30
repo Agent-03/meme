@@ -33,11 +33,11 @@ test('real worker pool indexes historical receipts, excludes stale rows, reads n
   assert.ok(s.performance.incrementalReads>=1);
   assert.equal(research.currentProfile(wallet).observations,2);
   assert.equal(research.currentProfile(wallet).compute.receiptsRead,1);
-  research.close();research=null;store.close();store=null;
+  await research.close();research=null;store.close();store=null;
   store=new WalletStore({file});research=new WalletResearch({store,workerFile:file,workers:1});
   assert.equal(research.snapshot().scannedWallets,2);
   assert.equal(research.snapshot().performance.pending,0);
- }finally{research?.close();store?.close();await wait(100);rmSync(dir,{recursive:true,force:true})}
+ }finally{await research?.close();store?.close();rmSync(dir,{recursive:true,force:true})}
 });
 test('prospective evidence rejects late old slots and preselection mints',()=>{
  const fresh='9'.repeat(44),old='A'.repeat(44),cohort={selectedAt:NOW+5000,cutoffSlot:105,selectedObservations:1};
