@@ -16,12 +16,13 @@ if(!input||!out)throw Error('Usage: node scripts/verify-mi4-history.mjs <audit.n
 const stable=v=>v===null||typeof v!=='object'?JSON.stringify(v):Array.isArray(v)?'['+v.map(stable).join(',')+']':'{'+Object.keys(v).sort().map(k=>JSON.stringify(k)+':'+stable(v[k])).join(',')+'}';
 const equal=(a,b)=>stable(a)===stable(b);
 const lines=()=>createInterface({input:createReadStream(input,{encoding:'utf8'}),crlfDelay:Infinity});
-const hash=createHash('sha256'),counts={},raw=new Map(),evidence=new Map(),signatures=new Map(),revisions=new Map(),analyses=new Map(),profiles=new Map(),research=new Map(),dirty=new Set(),wanted=new Set(),receiptKeys=new Set();
+const hash=createHash('sha256'),counts={},revisions=new Map(),analyses=new Map(),profiles=new Map(),research=new Map(),dirty=new Set(),receiptKeys=new Set();
 const issues=[];let issueCount=0,manifest=null,footer=null;
 const temp=mkdtempSync(join(tmpdir(),'mi4-replay-')),db=new DatabaseSync(join(temp,'receipts.sqlite'));
 process.on('exit',()=>{try{db.close()}catch{}try{rmSync(temp,{recursive:true,force:true})}catch{}});
-db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE receipts(wallet TEXT NOT NULL,record TEXT NOT NULL); BEGIN');
-const insert=db.prepare('INSERT INTO receipts VALUES(?,?)');
+db.exec('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; CREATE TABLE receipts(event_key TEXT PRIMARY KEY,wallet TEXT NOT NULL,record TEXT NOT NULL); CREATE TABLE raw(signature TEXT PRIMARY KEY,slot INTEGER,record TEXT); CREATE TABLE evidence(wallet TEXT,signature TEXT,version TEXT,record TEXT,PRIMARY KEY(wallet,signature)); CREATE TABLE history(wallet TEXT,signature TEXT,slot INTEGER,block_time INTEGER,PRIMARY KEY(wallet,signature)); CREATE TABLE ord(signature TEXT PRIMARY KEY,slot INTEGER,idx INTEGER,source TEXT,UNIQUE(slot,idx)); CREATE TABLE blocks(slot INTEGER PRIMARY KEY,record TEXT); CREATE TABLE ranges(id INTEGER PRIMARY KEY,wallet TEXT,lo INTEGER,hi INTEGER,done INTEGER,pages INTEGER,transactions INTEGER); CREATE TABLE range_receipts(range_id INTEGER,signature TEXT,slot INTEGER,idx INTEGER,PRIMARY KEY(range_id,signature)); BEGIN');
+const insert=db.prepare('INSERT OR IGNORE INTO receipts VALUES(?,?,?)');
+const putRaw=db.prepare('INSERT INTO raw VALUES(?,?,?)'),putEvidence=db.prepare('INSERT INTO evidence VALUES(?,?,?,?)'),putHistory=db.prepare('INSERT INTO history VALUES(?,?,?,?)'),putOrder=db.prepare('INSERT INTO ord VALUES(?,?,?,?)'),putBlock=db.prepare('INSERT INTO blocks VALUES(?,?)'),putRange=db.prepare('INSERT INTO ranges VALUES(?,?,?,?,?,?,?)'),putRangeReceipt=db.prepare('INSERT INTO range_receipts VALUES(?,?,?,?)');
 function issue(code,detail){issueCount++;if(issues.length<100)issues.push({code,detail})}
 for await(const line of lines()){
  if(!line)continue;
@@ -33,22 +34,22 @@ for await(const line of lines()){
  if(x.type!=='row'){issue('UNKNOWN_LINE',x.type);continue}
  const r=x.row;counts[x.table]=(counts[x.table]||0)+1;
  switch(x.table){
- case 'wallet_receipts':if(receiptKeys.has(r.event_key))issue('DUPLICATE_RECEIPT',r.event_key);receiptKeys.add(r.event_key);insert.run(r.wallet,JSON.stringify(r.record));break;
+ case 'wallet_receipts':if(receiptKeys.has(r.event_key))issue('DUPLICATE_RECEIPT',r.event_key);receiptKeys.add(r.event_key);insert.run(r.event_key,r.wallet,JSON.stringify(r.record));break;
  case 'wallet_profiles':profiles.set(r.wallet,r.buys+r.sells);break;
  case 'wallet_research':research.set(r.wallet,{observations:r.observations,version:r.version,record:r.record});break;
  case 'wallet_research_dirty':dirty.add(r.wallet);break;
- case 'wallet_history_raw':raw.set(r.signature,r);break;
- case 'wallet_history_evidence':{
-  evidence.set(r.wallet+':'+r.signature,r.record);
-  for(const k of r.record.observedReceiptKeys||[])wanted.add(k);
-  break;
- }
- case 'wallet_history_signatures':{const a=signatures.get(r.wallet)||[];a.push(r);signatures.set(r.wallet,a);break}
+ case 'wallet_history_raw':putRaw.run(r.signature,r.slot,JSON.stringify(r.record));break;
+ case 'wallet_history_evidence':putEvidence.run(r.wallet,r.signature,r.version,JSON.stringify(r.record));break;
+ case 'wallet_history_signatures':putHistory.run(r.wallet,r.signature,r.slot,r.block_time);break;
+ case 'wallet_history_order':putOrder.run(r.signature,r.slot,r.transaction_index,r.source);break;
+ case 'wallet_history_block_order':putBlock.run(r.slot,JSON.stringify(r.record));break;
+ case 'wallet_history_ranges':putRange.run(r.id,r.wallet,r.lo,r.hi,r.done,r.pages,r.transactions);break;
+ case 'wallet_history_range_receipts':putRangeReceipt.run(r.range_id,r.signature,r.slot,r.transaction_index);break;
  case 'wallet_history_revision':revisions.set(r.wallet,r.revision);break;
  case 'wallet_history_analysis':analyses.set(r.wallet,r);break;
  }
 }
-db.exec('COMMIT; CREATE INDEX receipts_wallet ON receipts(wallet)');
+db.exec('COMMIT; CREATE INDEX receipts_wallet ON receipts(wallet); CREATE INDEX history_wallet_slot ON history(wallet,slot,signature); CREATE INDEX range_receipts_signature ON range_receipts(signature)');
 const digest=hash.digest('hex');
 if(!manifest||!footer)issue('MANIFEST_OR_FOOTER_MISSING',null);
 if(footer?.sha256PreviousLines!==digest)issue('CHECKSUM_MISMATCH',null);
@@ -73,39 +74,53 @@ for(const [wallet,p] of research){
  const {compute,forward,maxObservedSlot,...expected}=p.record;
  if(!equal(replay,expected))issue('GROSS_RESEARCH_REPLAY_DIFFERENCE',wallet);else grossReplays++;
 }
-const observed=new Map();
-if(wanted.size)for await(const line of lines()){
- if(!line)continue;const x=JSON.parse(line);
- if(x.type==='row'&&x.table==='wallet_receipts'&&wanted.has(x.row.event_key))observed.set(x.row.event_key,x.row.record);
+let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0,orderedChecks=0,rangeChecks=0,matchedSales=0,nonemptyLedgers=0;
+const getRaw=db.prepare('SELECT slot,record FROM raw WHERE signature=?'),getReceipt=db.prepare('SELECT record FROM receipts WHERE event_key=?'),getBlock=db.prepare('SELECT record FROM blocks WHERE slot=?');
+for(const row of db.prepare('SELECT * FROM ord ORDER BY slot,idx').iterate()){
+ const raw=getRaw.get(row.signature);
+ let ok=false;
+ if(row.source==='HELIUS_FINALIZED_FULL_PAGE'){
+  const tx=raw?JSON.parse(raw.record):null;
+  ok=raw?.slot===row.slot&&tx?.slot===row.slot&&tx?.transaction?.signatures?.[0]===row.signature&&tx?.transactionIndex===row.idx;
+ }else if(row.source==='FINALIZED_BLOCK_SIGNATURES'){
+  const block=getBlock.get(row.slot);ok=!!block&&JSON.parse(block.record).signatures?.[row.idx]===row.signature;
+ }
+ if(ok)orderedChecks++;else issue('CANONICAL_ORDER_PROOF_MISSING',row.signature);
 }
-let reproduced=0,unverifiable=0,currentAnalyses=0,staleAnalyses=0,ledgerChecks=0;
-for(const [id,saved] of evidence){
- if(saved.version!==HISTORY_VERSION||!Array.isArray(saved.observedReceiptKeys)){unverifiable++;continue}
- const tx=raw.get(saved.signature);
- if(!tx||saved.observedReceiptKeys.some(k=>!observed.has(k))){unverifiable++;issue('MISSING_DERIVATION_INPUT',id);continue}
- const replay=deriveHistoryEvidence(tx.record,{wallet:saved.wallet,signature:saved.signature,slot:saved.slot,observed:saved.observedReceiptKeys.map(k=>observed.get(k))});
+for(const r of db.prepare('SELECT rr.*,r.wallet,r.lo,r.hi,o.idx AS proven_index,o.slot AS proven_slot,h.signature AS participant FROM range_receipts rr LEFT JOIN ranges r ON r.id=rr.range_id LEFT JOIN ord o ON o.signature=rr.signature LEFT JOIN history h ON h.wallet=r.wallet AND h.signature=rr.signature AND h.slot=rr.slot').iterate()){
+ if(!r.participant||r.slot<r.lo||r.slot>r.hi||r.proven_slot!==r.slot||r.proven_index!==r.idx)issue('RANGE_RECEIPT_PROOF_MISMATCH',r.signature);else rangeChecks++;
+}
+for(const r of db.prepare('SELECT r.id,r.transactions,COUNT(rr.signature) AS n FROM ranges r LEFT JOIN range_receipts rr ON rr.range_id=r.id GROUP BY r.id').iterate())if(r.transactions!==r.n)issue('RANGE_TRANSACTION_COUNT_MISMATCH',r.id);
+for(const row of db.prepare('SELECT * FROM evidence').iterate()){
+ const saved=JSON.parse(row.record),id=row.wallet+':'+row.signature;
+ if(row.version!==HISTORY_VERSION||saved.version!==HISTORY_VERSION||!Array.isArray(saved.observedReceiptKeys)){unverifiable++;continue}
+ const tx=getRaw.get(saved.signature),observed=saved.observedReceiptKeys.map(k=>getReceipt.get(k));
+ if(!tx||tx.slot!==saved.slot||observed.some(x=>!x)){unverifiable++;issue('MISSING_DERIVATION_INPUT',id);continue}
+ const replay=deriveHistoryEvidence(JSON.parse(tx.record),{wallet:saved.wallet,signature:saved.signature,slot:saved.slot,observed:observed.map(x=>JSON.parse(x.record))});
  if(!replay){issue('EVIDENCE_REPLAY_REJECTED',id);continue}
  const {observedReceiptKeys,observedReceiptLimitExceeded,...expected}=saved;
  if(!equal(replay,expected))issue('EVIDENCE_REPLAY_DIFFERENCE',id);else reproduced++;
 }
+const streamQuery=db.prepare('SELECT h.signature,h.slot,h.block_time,e.record,o.idx FROM history h LEFT JOIN evidence e ON e.wallet=h.wallet AND e.signature=h.signature AND e.version=? LEFT JOIN ord o ON o.signature=h.signature AND o.slot=h.slot WHERE h.wallet=? ORDER BY h.slot,h.signature');
 for(const [wallet,a] of analyses){
- if(revisions.get(wallet)!==a.revision){staleAnalyses++;continue}
+ if(revisions.get(wallet)!==a.revision||a.record.version!==HISTORY_VERSION){staleAnalyses++;continue}
  currentAnalyses++;
- if(a.record.status==='HISTORY_ANALYSIS_LIMIT')continue;
- const list=signatures.get(wallet)||[];
- const rows=list.map(s=>evidence.get(wallet+':'+s.signature)||{signature:s.signature,slot:s.slot,blockTime:s.block_time,status:'MISSING_TRANSACTION'});
- const ledger=reconstructHistory(rows),inclusive=reconstructHistory(rows,{includeExternalTransfers:true});
- const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions','unclassifiedDisposals','unknownOpeningBasis'];
+ function* records(){for(const r of streamQuery.iterate(HISTORY_VERSION,wallet))yield {...(r.record?JSON.parse(r.record):{signature:r.signature,slot:r.slot,blockTime:r.block_time,status:'MISSING_TRANSACTION'}),transactionIndex:r.idx??null}}
+ const ledger=reconstructHistory(records(),{presorted:true}),inclusive=reconstructHistory(records(),{presorted:true,includeExternalTransfers:true});
+ const fields=['transactions','cashFlowCandidates','matchedSales','unknownSales','matchedCashFlowPnlLamports','networkFeesLamports','failedTransactionFeesLamports','discontinuities','ambiguousTransactions','partialTransactions','unclassifiedDisposals','unknownOpeningBasis','canonicalOrderedTransactions','unknownNetworkFees','explicitExternalTransfersLamports','matchedPurchaseCashLamports','matchedSaleCashLamports','eventFeeFields'];
  for(const k of fields)if(!equal(ledger[k],a.record[k]))issue('LEDGER_REPLAY_DIFFERENCE',{wallet,field:k});
- if(!equal(historyFingerprint(rows,ledger),a.record.historyFingerprint))issue('FINGERPRINT_REPLAY_DIFFERENCE',wallet);
+ if(!equal(historyFingerprint(records(),ledger,{presorted:true}),a.record.historyFingerprint))issue('FINGERPRINT_REPLAY_DIFFERENCE',wallet);
  if(!equal(inclusive.matchedCashFlowPnlLamports,a.record.inclusiveCashFlow?.matchedCashFlowPnlLamports))issue('INCLUSIVE_REPLAY_DIFFERENCE',wallet);
- ledgerChecks++;
+ ledgerChecks++;matchedSales+=ledger.matchedSales;if(ledger.cashFlowCandidates>0)nonemptyLedgers++;
 }
-const report={version:'MI4C-DISC3-REPLAY-1',exportedAt:manifest?.exportedAt??null,gitCommit:manifest?.gitCommit??null,checksum:digest,
+const evidenceCount=db.prepare('SELECT COUNT(*) AS n FROM evidence').get().n;
+const acceptance={checksumAndReplayPassed:issueCount===0,rawEvidenceNonempty:reproduced>0,canonicalOrderNonempty:orderedChecks>0,rangeEvidenceNonempty:rangeChecks>0,matchedCashFlowNonempty:matchedSales>0,
+ status:issueCount?'REPLAY_FAILED':reproduced===0?'NO_CURRENT_HISTORICAL_EVIDENCE':orderedChecks===0?'ORDER_NOT_EXERCISED':matchedSales===0?'NO_MATCHED_CASH_FLOW':'NONEMPTY_REPLAY_PASSED',fullHistoryVerified:false,netProfitVerified:false};
+const report={version:'MI4C-DISC3R-REPLAY-2',exportedAt:manifest?.exportedAt??null,gitCommit:manifest?.gitCommit??null,checksum:digest,
  passed:issueCount===0,issueCount,issues,counts,profileReceipts,uniqueReceiptKeys:receiptKeys.size,currentDirty,
- grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidence.size,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks},
+ grossResearch:{currentGrossProfiles,grossReplays,excludedGrossProfiles},historicalEvidence:{records:evidenceCount,reproduced,unverifiable,currentAnalyses,staleAnalyses,ledgerChecks,orderedChecks,rangeChecks,matchedSales,nonemptyLedgers},acceptance,
  note:'Reproduces current stored implementation from exported inputs. Does not verify full history, native provider completeness, true net profit, statistical independence or future results.'};
 db.close();rmSync(temp,{recursive:true,force:true});
 writeFileSync(out,JSON.stringify(report,null,2)+'\n',{flag:'wx'});
-console.log(JSON.stringify({passed:report.passed,issueCount,reproduced,unverifiable,ledgerChecks}));
+console.log(JSON.stringify({passed:report.passed,issueCount,reproduced,unverifiable,ledgerChecks,acceptance:acceptance.status}));
 if(issueCount)process.exitCode=2;
