@@ -40,6 +40,9 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.equal(status.noTrading,true);
   assert.equal(status.transactionsDecoded,false);
   assert.equal(status.native.connected,false);
+  assert.equal(status.walletIntelligence.connected,false);
+  assert.equal(status.walletIntelligence.receipts,0);
+  assert.equal(status.walletIntelligence.netProfitVerified,false);
   assert.equal(status.subscriptions.length,0);
   assert.equal(status.quota.actualCreditsRemaining,null);
   const page=await(await fetch(base+'/')).text();
@@ -47,6 +50,16 @@ test('MI1 default local server exposes only read-only market intelligence, no st
   assert.match(page,/OBSERVATION ONLY/);
   assert.match(page,/Live <span>tokens/);
   assert.doesNotMatch(page,/BUY NOW|PAPER P\/L|FIRST ALERT/i);
+  const walletPage=await(await fetch(base+'/wallets')).text();
+  assert.match(walletPage,/WALLET INTELLIGENCE/);
+  assert.match(walletPage,/No verified wallet profitability/);
+  const wallets=await(await fetch(base+'/api/mi/wallets')).json();
+  assert.deepEqual(wallets.wallets,[]);assert.equal(wallets.coverageComplete,false);
+  assert.equal((await fetch(base+'/api/mi/wallet?address=invalid')).status,400);
+  assert.equal((await fetch(base+'/api/mi/wallet?address='+'5'.repeat(44))).status,404);
+  assert.equal((await fetch(base+'/api/mi/wallet-participants?mint=invalid')).status,400);
+  assert.deepEqual((await(await fetch(base+'/api/mi/wallet-participants?mint='+'5'.repeat(44))).json()).participants,[]);
+  assert.equal((await fetch(base+'/api/mi/wallets',{method:'POST'})).status,405);
   const tokens=await(await fetch(base+'/api/mi/tokens')).json();
   assert.equal(tokens.total,0);
   assert.deepEqual(tokens.tokens,[]);
