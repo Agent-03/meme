@@ -30,18 +30,21 @@ export function reconcileTransaction(tx,{signature,slot,wallet}){
   if((a&&!key(a.owner))||(b&&!key(b.owner))||a&&b&&(a.mint!==b.mint||a.owner!==b.owner||a.uiTokenAmount.decimals!==b.uiTokenAmount.decimals)){
    issues.push('TOKEN_OWNERSHIP_OR_MINT_CHANGED');continue;
   }
+  // A missing balance row is not automatically zero. Require evidence of
+  // account creation or closure before interpreting an absent side.
+  if(!a&&pre[idx]!==0||!b&&post[idx]!==0){issues.push('MISSING_TOKEN_BALANCE_SIDE');continue}
   const x=a||b, mint=x.mint,decimals=x.uiTokenAmount.decimals;
   const value=BigInt(b?.uiTokenAmount.amount??'0')-BigInt(a?.uiTokenAmount.amount??'0');
   const current=tokens.get(mint)||{mint,decimals,delta:0n,accounts:[]};
   if(current.decimals!==decimals){issues.push('DECIMAL_CONFLICT');continue}
-  current.delta+=value;current.accounts.push(keys[idx]);tokens.set(mint,current);
+  current.delta+=value;current.accounts.push({address:keys[idx],preRaw:a?.uiTokenAmount.amount??'0',postRaw:b?.uiTokenAmount.amount??'0'});tokens.set(mint,current);
  }
  if(i<0&&!tokens.size)return null;
  return {wallet,signature,slot,status:'CONFIRMED_ACCOUNT_DELTAS',coverageComplete:false,
-  walletNativeLamportDelta:delta?.toString()??null,feePayer,networkFeeLamports:feePayer?fee:null,
+  walletNativeLamportDelta:delta?.toString()??null,nativePreLamports:i>=0&&safe(pre[i])?String(pre[i]):null,nativePostLamports:i>=0&&safe(post[i])?String(post[i]):null,feePayer,networkFeeLamports:feePayer?fee:null,
   nativeDeltaExcludingNetworkFee:delta!==null&&(!feePayer||fee!==null)?(delta+(feePayer?BigInt(fee):0n)).toString():null,
   tokenDeltas:[...tokens.values()].map(t=>({...t,delta:t.delta.toString()})),issues:[...new Set(issues)],
-  tokenEvidencePartial:issues.length>0||sides.some(s=>s?.some(x=>!key(x.owner))),
+  tokenEvidencePartial:issues.length>0||sides.some(s=>!Array.isArray(s)||s.some(x=>!key(x.owner))),
   tradeSpendVerified:false,netProfitVerified:false,
   note:'Confirmed transaction-wide account changes. Rent, transfers, wrapped SOL, other swaps and tips may contribute; not per-swap spend or net P&L.'};
 }
