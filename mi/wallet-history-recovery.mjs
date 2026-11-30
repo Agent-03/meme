@@ -93,8 +93,8 @@ export class HistoryRecovery{
  }
  repairJobs(){
   if(this.closed||this.repairDone)return;
-  let cursor=this.repairCursor;
-  try{const rows=this.repairRows.all(this.repairCursor);this.h.atomic(()=>{for(const r of rows){this.repairOne.run(r.signature,r.slot,r.wallet,r.signature,r.signature,r.slot,r.wallet,r.signature,this.h.version);cursor=r.cursor}this.repairMeta.run(this.repairKey,rows.length<256?'DONE':String(cursor))});this.repairCursor=cursor;this.repairDone=rows.length<256}catch{this.metrics.errors++}
+  let cursor=this.repairCursor,processed=0,done=false;const start=performance.now();
+  try{const rows=this.repairRows.all(this.repairCursor);this.h.atomic(()=>{for(const r of rows){this.repairOne.run(r.signature,r.slot,r.wallet,r.signature,r.signature,r.slot,r.wallet,r.signature,this.h.version);cursor=r.cursor;processed++;if(this.h.workerFile&&performance.now()-start>=15)break}done=processed===rows.length&&rows.length<256;this.repairMeta.run(this.repairKey,done?'DONE':String(cursor))});this.repairCursor=cursor;this.repairDone=done}catch{this.metrics.errors++}
  }
  promoteFocus(){
   if(!this.focus)return;
@@ -334,7 +334,7 @@ export class HistoryRecovery{
   if(jobs.length)return true; // local cache work, no additional RPC
   // Standard signature-only discovery is a fallback, never grow the queue
   // faster than it can be drained. Existing cursor is preserved.
-  if(this.st.pending.get().n<this.backlogLimit&&!kinds.includes('legacy')&&(!this.fullPages||!this.fullSupported||!this.st.rangeReady.all(now).length)){
+  if(!kinds.includes('legacy')&&(!this.fullPages||!this.fullSupported||!this.st.rangeReady.all(now).length)&&this.st.pending.get().n<this.backlogLimit){
    if((!this.fullPages||!this.fullSupported)&&this.ownedRecovery.dispatch(collector,kinds))return true;
    const t=this.h.st.pageRefresh.get(now)||this.h.st.pageBack.get(now);
    if(t&&collector.canNativeRpc()){const id=++this.seq;this.active.set(id,{kind:'legacy',started:now});const p=this.h.tick(collector,{discoverOnly:true}).catch(()=>{this.metrics.errors++}).finally(()=>this.active.delete(id));this.active.get(id).promise=p;return true}
