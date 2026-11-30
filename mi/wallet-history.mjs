@@ -1,9 +1,11 @@
-import {deriveHistoryEvidence,reconstructHistory,HISTORY_VERSION} from './wallet-history-accounting.mjs';
+import {Worker} from 'node:worker_threads';
+import {analyzeHistory} from './wallet-history-analysis.mjs';
+import {deriveHistoryEvidence,HISTORY_VERSION} from './wallet-history-accounting.mjs';
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 export class WalletHistory{
- constructor({store,research,now=Date.now,autoLimit=25}){
-  this.store=store;this.research=research;this.db=store.db;this.now=now;this.autoLimit=autoLimit;this.lastRpc=0;this.closed=false;this.busy=false;this.turn=0;
+ constructor({store,research,now=Date.now,autoLimit=25,workerFile=null}){
+  this.store=store;this.research=research;this.db=store.db;this.now=now;this.autoLimit=autoLimit;this.lastRpc=0;this.closed=false;this.busy=false;this.turn=0;this.workerFile=workerFile;this.analysisBusy=null;this.analysisRetryAt=0;
   this.db.exec(
    'CREATE TABLE IF NOT EXISTS wallet_history_targets(wallet TEXT PRIMARY KEY,reason TEXT NOT NULL,priority INTEGER NOT NULL,added INTEGER NOT NULL,enabled INTEGER NOT NULL,head TEXT,back_cursor TEXT,back_done INTEGER NOT NULL DEFAULT 0,refresh_cursor TEXT,refresh_head TEXT,refresh_anchor TEXT,next_refresh INTEGER NOT NULL DEFAULT 0,next_back INTEGER NOT NULL DEFAULT 0,gaps INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0);'+
    'CREATE TABLE IF NOT EXISTS wallet_history_signatures(wallet TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,block_time INTEGER,err TEXT,seen_at INTEGER NOT NULL,PRIMARY KEY(wallet,signature));'+
@@ -15,8 +17,25 @@ export class WalletHistory{
    'CREATE TABLE IF NOT EXISTS wallet_history_evidence(wallet TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,version TEXT NOT NULL,record TEXT NOT NULL,PRIMARY KEY(wallet,signature));'+
    'CREATE INDEX IF NOT EXISTS wallet_history_evidence_slot ON wallet_history_evidence(wallet,slot);'
   );
+  if(!this.db.prepare('PRAGMA table_info(wallet_history_targets)').all().some(x=>x.name==='last_refresh_success'))this.db.exec('ALTER TABLE wallet_history_targets ADD COLUMN last_refresh_success INTEGER NOT NULL DEFAULT 0');
+  this.db.exec(
+   'CREATE TABLE IF NOT EXISTS wallet_history_revision(wallet TEXT PRIMARY KEY,revision INTEGER NOT NULL);'+
+   'CREATE TABLE IF NOT EXISTS wallet_history_analysis(wallet TEXT PRIMARY KEY,revision INTEGER NOT NULL,record TEXT NOT NULL,computed_at INTEGER NOT NULL);'+
+   'CREATE TABLE IF NOT EXISTS wallet_history_cohort(wallet TEXT PRIMARY KEY,ordinal INTEGER NOT NULL UNIQUE,record TEXT NOT NULL);'
+  );
+  for(const [table,op] of [['wallet_history_targets','INSERT'],['wallet_history_targets','UPDATE'],['wallet_history_signatures','INSERT'],['wallet_history_evidence','INSERT']]){
+   this.db.exec('CREATE TRIGGER IF NOT EXISTS disc3_revision_'+table+'_'+op+' AFTER '+op+' ON '+table+' BEGIN INSERT INTO wallet_history_revision VALUES(NEW.wallet,1) ON CONFLICT(wallet) DO UPDATE SET revision=revision+1; END;');
+  }
+  this.db.exec('INSERT OR IGNORE INTO wallet_history_revision SELECT wallet,1 FROM wallet_history_targets');
   const q=s=>this.db.prepare(s);
   this.st={
+   dirtyAnalysis:q('SELECT v.wallet,v.revision FROM wallet_history_revision v JOIN wallet_history_targets t ON t.wallet=v.wallet LEFT JOIN wallet_history_analysis a ON a.wallet=v.wallet WHERE t.enabled=1 AND (a.wallet IS NULL OR a.revision<>v.revision) ORDER BY COALESCE(a.computed_at,0),t.priority DESC,t.added LIMIT 1'),
+   revision:q('SELECT revision FROM wallet_history_revision WHERE wallet=?'),
+   saveAnalysis:q('INSERT OR REPLACE INTO wallet_history_analysis VALUES(?,?,?,?)'),
+   readAnalysis:q('SELECT revision,record,computed_at FROM wallet_history_analysis WHERE wallet=?'),
+   cohort:q('SELECT record FROM wallet_history_cohort WHERE wallet=?'),
+   ordinal:q('SELECT COALESCE(MAX(ordinal),0)+1 AS n FROM wallet_history_cohort'),
+   saveCohort:q('INSERT OR IGNORE INTO wallet_history_cohort VALUES(?,?,?)'),
    target:q('SELECT * FROM wallet_history_targets WHERE wallet=?'),
    track:q("INSERT INTO wallet_history_targets(wallet,reason,priority,added,enabled) VALUES(?,?,?,?,1) ON CONFLICT(wallet) DO UPDATE SET enabled=1,priority=MAX(priority,excluded.priority),reason=CASE WHEN priority>excluded.priority THEN reason ELSE excluded.reason END"),
    disable:q('UPDATE wallet_history_targets SET enabled=0 WHERE wallet=?'),
@@ -41,6 +60,7 @@ export class WalletHistory{
    ledger:q('SELECT s.signature,s.slot,e.record FROM wallet_history_signatures s LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.wallet=? ORDER BY s.slot,s.signature LIMIT 20001')
   };
   this.counters={pages:0,signatureRows:0,transactions:0,errors:0,unavailable:0};this.lastAuto=0;
+  if(workerFile)this.startAnalysisWorker();
  }
  atomic(fn){this.db.exec('BEGIN IMMEDIATE');try{const x=fn();this.db.exec('COMMIT');return x}catch(e){this.db.exec('ROLLBACK');throw e}}
  track(wallet,{enabled=true,manual=true,reason='HIGH_ACTIVITY_OR_VOLUME'}={}){
@@ -49,7 +69,40 @@ export class WalletHistory{
   else this.st.disable.run(wallet);
   return {wallet,enabled,scope:'FINALIZED_WALLET_ADDRESS_HISTORY'};
  }
+ startAnalysisWorker(){
+  if(this.closed||!this.workerFile)return;
+  const worker=new Worker(new URL('./wallet-history-worker.mjs',import.meta.url),{workerData:{file:this.workerFile}});this.analysisWorker=worker;
+  worker.on('message',m=>{if(this.closed||this.analysisWorker!==worker||m.wallet!==this.analysisBusy)return;this.analysisBusy=null;
+   if(m.error||!m.result){this.counters.errors++;this.analysisRetryAt=this.now()+5000;return}
+   try{this.saveAnalysis(m.result)}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
+  });
+  worker.on('error',()=>{this.counters.errors++});
+  worker.on('exit',()=>{if(this.closed||this.analysisWorker!==worker)return;this.analysisWorker=null;this.analysisBusy=null;const timer=setTimeout(()=>this.startAnalysisWorker(),2000);timer.unref?.()});
+ }
+ saveAnalysis(result){
+  this.atomic(()=>{
+   const revision=this.st.revision.get(result.wallet)?.revision;
+   if(revision===undefined)return;
+   const previous=this.st.readAnalysis.get(result.wallet);
+   if(previous&&previous.revision>result.revision)return;
+   if(revision===result.revision&&result.candidate&&!this.st.cohort.get(result.wallet)){
+    const ordinal=this.st.ordinal.get().n,selectedAt=this.now();
+    const cohort={...result.candidate,ordinal,alpha:.05/(ordinal*(ordinal+1)),selectedAt,deadlineAt:selectedAt+7*86400000};
+    this.st.saveCohort.run(result.wallet,ordinal,JSON.stringify(cohort));
+    this.db.prepare('UPDATE wallet_history_revision SET revision=revision+1 WHERE wallet=?').run(result.wallet);
+   }
+   this.st.saveAnalysis.run(result.wallet,result.revision,JSON.stringify(result.summary),this.now());
+  });
+ }
+ analyze(){
+  if(this.closed||this.analysisBusy||this.now()<this.analysisRetryAt)return;
+  const task=this.st.dirtyAnalysis.get();if(!task)return;
+  if(this.workerFile){if(!this.analysisWorker)return;this.analysisBusy=task.wallet;this.analysisWorker.postMessage({wallet:task.wallet,now:this.now()});return}
+  // Synchronous mode is reserved for in-memory offline tests.
+  try{const result=analyzeHistory(this.db,task.wallet,this.now());if(result)this.saveAnalysis(result)}catch{this.counters.errors++;this.analysisRetryAt=this.now()+5000}
+ }
  auto(){
+  this.analyze();
   if(this.closed||this.now()-this.lastAuto<10000)return;
   this.lastAuto=this.now();
   try{
@@ -91,7 +144,7 @@ export class WalletHistory{
     const finished=ix>=0||rows.length<1000;
     // Keep the last established head if a provider cannot find its anchor.
     // Explicitly record the gap and retry instead of advancing past it.
-    this.db.prepare('UPDATE wallet_history_targets SET head=?,refresh_cursor=?,refresh_head=?,refresh_anchor=?,next_refresh=?,gaps=gaps+?,pages=pages+1 WHERE wallet=?').run(ix>=0?newHead:t.head,finished?null:rows.at(-1).signature,finished?null:newHead,finished?null:anchor,now+(finished?60000:1000),finished&&ix<0?1:0,t.wallet);
+    this.db.prepare('UPDATE wallet_history_targets SET head=?,refresh_cursor=?,refresh_head=?,refresh_anchor=?,next_refresh=?,gaps=gaps+?,last_refresh_success=CASE WHEN ?=1 THEN ? ELSE last_refresh_success END,pages=pages+1 WHERE wallet=?').run(ix>=0?newHead:t.head,finished?null:rows.at(-1).signature,finished?null:newHead,finished?null:anchor,now+(finished?60000:1000),finished&&ix<0?1:0,ix>=0?1:0,now,t.wallet);
    }
   });
   this.counters.pages++;this.counters.signatureRows+=selected.length;
@@ -136,14 +189,10 @@ export class WalletHistory{
  }
  profile(wallet){
   if(!key(wallet))return null;const target=this.st.target.get(wallet);if(!target)return null;
-  const rows=this.st.ledger.all(HISTORY_VERSION,wallet);
-  if(rows.length>20000)return {target,status:'HISTORY_ANALYSIS_LIMIT',coverageComplete:false};
-  const records=rows.map(r=>r.record?JSON.parse(r.record):{signature:r.signature,slot:r.slot,status:'MISSING_TRANSACTION'});
-  const ledger=reconstructHistory(records);
-  const {outcomes,positions,...summary}=ledger;
-  return {target,coverageComplete:false,historyScope:'WALLET_ADDRESS_ONLY',listedSignatures:rows.length,recoveredRecords:rows.filter(x=>x.record).length,
-   ...summary,positions:positions.slice(0,100),positionsTotal:positions.length,recentOutcomes:outcomes.slice(-30),rawHistoryComplete:false};
+  const saved=this.st.readAnalysis.get(wallet),revision=this.st.revision.get(wallet)?.revision;
+  return saved?{...JSON.parse(saved.record),target,analysisCurrent:saved.revision===revision,computedAt:saved.computed_at,coverageComplete:false,netProfitVerified:false}
+   :{target,status:'AWAITING_HISTORY_ANALYSIS',analysisCurrent:false,coverageComplete:false,netProfitVerified:false};
  }
- snapshot(){return {version:HISTORY_VERSION,scope:'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),counters:this.counters,netProfitVerified:false}}
- close(){this.closed=true}
+ snapshot(){return {version:HISTORY_VERSION,scope:'FINALIZED_WALLET_ADDRESS_ONLY',coverageComplete:false,autoLimit:this.autoLimit,...this.st.totals.get(),jobs:this.st.counts.all(),targets:this.st.targetList.all(),analysis:{worker:!!this.analysisWorker,active:this.analysisBusy!==null,indexed:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_analysis').get().n,cohorts:this.db.prepare('SELECT COUNT(*) AS n FROM wallet_history_cohort').get().n},counters:this.counters,netProfitVerified:false}}
+ close(){this.closed=true;return this.analysisWorker?.terminate()}
 }
