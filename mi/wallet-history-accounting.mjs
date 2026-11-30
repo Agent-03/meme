@@ -43,7 +43,8 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  const compatible=observed.filter(x=>x.wallet===wallet&&x.signature===signature&&x.slot===slot&&x.mint===change.mint&&x.side===side&&x.baseRaw===base&&x.quoteRaw===quote&&x.program===e.program);
  const nativeSol=e.program==='pumpfun'&&f.mint===change.mint&&[SOL,ZERO].includes(f.quote_mint);
  const observedSol=compatible.length===1&&compatible[0].quoteSymbol==='SOL';
- const ammSol=e.program==='pumpswap'&&change.accounts.some(a=>a.address===f.user_base_token_account)&&r.tokenDeltas.some(t=>t.mint===SOL&&t.accounts.some(a=>a.address===f.user_quote_token_account));
+ const transientQuote=msg.instructions?.some(i=>i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&i.parsed.info?.account===f.user_quote_token_account);
+ const ammSol=e.program==='pumpswap'&&change.accounts.some(a=>a.address===f.user_base_token_account)&&(transientQuote||r.tokenDeltas.some(t=>t.mint===SOL&&t.accounts.some(a=>a.address===f.user_quote_token_account)));
  if(!nativeSol&&!observedSol&&!ammSol)return out;
  // Only direct single-swap outer transactions, optional compute budget and
  // associated token creation. Reject arbitrary routing/transfer instructions.
@@ -70,16 +71,16 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  // Extra native transfers are explicit wallet cash movements, not proven
  // tips/fees. Keep them visible; exclude them from strict swap FIFO.
  out.externalNativeTransfers=externalTransfers;out.externalNativeTransferLamports=external.toString();
- if(external>0n){out.status='SWAP_WITH_EXTERNAL_TRANSFERS';return out}
+ 
  if(side==='buy'&&BigInt(cash)>=0n||side==='sell'&&BigInt(cash)<=0n)return out;
  const fee=r.feePayer?r.networkFeeLamports:'0';if(!raw(fee))return out;
  const feeFields={};
  for(const k of ['fee','creator_fee','lp_fee','protocol_fee','coin_creator_fee','cashback','buyback_fee','user_quote_amount_in','user_quote_amount_out'])if(raw(f[k]))feeFields[k]=f[k];
  // Exact transaction-wide observed cash changes, not independent proof of
  // all instruction-level costs or complete wallet cash flow.
- out.status='SINGLE_SWAP_CASH_FLOW_CANDIDATE';
+ out.status=external>0n?'SWAP_WITH_EXTERNAL_TRANSFERS':'SINGLE_SWAP_CASH_FLOW_CANDIDATE';
  out.trade={mint:change.mint,side,baseRaw:base,quoteRaw:quote,cashLamports:(BigInt(cash)<0n?-BigInt(cash):BigInt(cash)).toString(),
-  feeLamports:fee,feeFields,observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
+  feeLamports:fee,feeFields,externalTransferLamports:external.toString(),attribution:external>0n?'TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS':'ISOLATED_SWAP_CASH_FLOW',observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
   quoteDifferenceLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)).toString(),
   quoteDifferenceExcludingNetworkFeeLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)+(side==='buy'?-BigInt(fee):BigInt(fee))).toString(),usd:null};
  return out;
@@ -87,7 +88,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
 // Conditional SOL FIFO for observed cash-flow candidates. Unknown acquisitions,
 // account discontinuities, ambiguous slots and other transfers invalidate basis.
 // No historical USD price is fabricated from a current oracle.
-export function reconstructHistory(records){
+export function reconstructHistory(records,{includeExternalTransfers=false}={}){
  const rows=[...records].sort((a,b)=>a.slot-b.slot||a.signature.localeCompare(b.signature));
  const slotCounts=new Map();for(const r of rows)slotCounts.set(r.slot,(slotCounts.get(r.slot)||0)+1);
  const states=new Map();let matched=0,unknown=0,net=0n,fees=0n,failedFees=0n,breaks=0,ambiguous=0,eligible=0,missing=0;
@@ -108,7 +109,7 @@ export function reconstructHistory(records){
     if(!s.accounts.has(a.address)&&a.preRaw!=='0')consistent=false;
     s.accounts.set(a.address,a.postRaw);
    }
-   const tr=r.trade?.mint===t.mint?r.trade:null;
+   const tr=r.trade?.mint===t.mint&&(includeExternalTransfers||r.trade.attribution!=='TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS')?r.trade:null;
    if(!consistent||!tr&&t.delta!=='0'){reset(s);if(tr?.side==='sell')unknown++;continue}
    if(!tr)continue;eligible++;
    const q=BigInt(tr.baseRaw),cash=BigInt(tr.cashLamports);
@@ -119,7 +120,7 @@ export function reconstructHistory(records){
    const pnl=cash-cost;net+=pnl;matched++;outcomes.push({mint:t.mint,signature:r.signature,slot:r.slot,pnlLamports:pnl.toString(),costLamports:cost.toString(),proceedsLamports:cash.toString(),holdingSeconds:knownAge?Number(age/q):null});
   }
  }
- return {version:HISTORY_VERSION,transactions:rows.length,cashFlowCandidates:eligible,matchedSales:matched,unknownSales:unknown,
+ return {version:HISTORY_VERSION,includeExternalTransfers,transactions:rows.length,cashFlowCandidates:eligible,matchedSales:matched,unknownSales:unknown,
   matchedCashFlowPnlLamports:matched?net.toString():null,networkFeesLamports:fees.toString(),failedTransactionFeesLamports:failedFees.toString(),
   discontinuities:breaks,ambiguousTransactions:ambiguous,partialTransactions:missing,netProfitVerified:false,inventoryVerified:false,
   positions:[...states.values()].map(s=>({mint:s.mint,knownObservedRaw:s.qty.toString(),lastTouchedAccounts:[...s.accounts].map(([address,raw])=>({address,raw})),discontinuities:s.discontinuities})),outcomes,
@@ -128,7 +129,7 @@ export function reconstructHistory(records){
 
 const quant=(v,p)=>{if(!v.length)return null;const a=[...v].sort((x,y)=>x-y),i=(a.length-1)*p,l=Math.floor(i);return a[l]+(a[Math.ceil(i)]-a[l])*(i-l)};
 export function historyFingerprint(records,ledger){
- const trades=records.filter(r=>r.trade).sort((a,b)=>a.slot-b.slot||a.signature.localeCompare(b.signature));
+ const trades=records.filter(r=>r.trade&&r.trade.attribution!=='TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS').sort((a,b)=>a.slot-b.slot||a.signature.localeCompare(b.signature));
  const sizes=new Map(),mints=new Map(),intervals=[],repeatBuys=new Map(),sessions=new Map();
  let prior=null,buys=0,sells=0,reentries=0,netBuy=0n,netSell=0n;
  for(const r of trades){
