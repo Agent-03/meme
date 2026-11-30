@@ -41,7 +41,7 @@ async function refresh(){
  }catch{$('capture').textContent='API UNAVAILABLE'}finally{listBusy=false}
 }
 async function inspect(address){
- selected=address;$('address').value=address;const id=++requestId;
+ selected=address;$('refreshProfile').disabled=false;$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
  $('behavior').replaceChildren();$('patterns').replaceChildren();$('similar').replaceChildren();
@@ -78,6 +78,7 @@ async function inspect(address){
   $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt))));
  }catch{if(id===requestId)$('detailStatus').textContent='Wallet not observed or local API unavailable.'}
 }
+$('refreshProfile').addEventListener('click',()=>{if(selected)void inspect(selected)});
 $('lookup').addEventListener('submit',e=>{e.preventDefault();inspect($('address').value.trim())});
 $('sort').addEventListener('change',()=>{offset=0;void refresh()});
 $('prev').addEventListener('click',()=>{offset=Math.max(0,offset-50);void refresh()});
