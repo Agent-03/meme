@@ -2,7 +2,7 @@
 import {DatabaseSync} from 'node:sqlite';
 import {parentPort,workerData} from 'node:worker_threads';
 import {accountObservedTrades} from './wallet-accounting.mjs';
-import {fingerprint,compareFingerprints} from './wallet-fingerprint.mjs';
+import {createFingerprintAccumulator,compareFingerprints} from './wallet-fingerprint.mjs';
 import {forwardEvidence} from './wallet-forward-evidence.mjs';
 import {researchSummary} from './wallet-discovery.mjs';
 const db=new DatabaseSync(workerData.file,{readOnly:true});
@@ -27,8 +27,10 @@ function analyze(wallet){
   const id=added.at(-1)?.id??old?.id??0;
   db.exec('COMMIT');
   if(old){cachedRows-=old.rows.length;cache.delete(wallet)}
-  cache.set(wallet,{rows,id});cachedRows+=rows.length;evict();
-  const a=accountObservedTrades(rows),b=fingerprint(rows,a);
+  const accumulator=incremental?old.accumulator:createFingerprintAccumulator();
+  accumulator.append(incremental?rows.slice(old.rows.length):rows);
+  cache.set(wallet,{rows,id,accumulator});cachedRows+=rows.length;evict();
+  const a=accountObservedTrades(rows),b=accumulator.result(a);
   return {...researchSummary(wallet,rows,b,a),maxObservedSlot:rows.reduce((n,r)=>Math.max(n,r.slot),0),forward:forwardEvidence(rows,cohort),compute:{incrementalRead:incremental,receiptsRead:added.length}};
  }catch(e){try{db.exec('ROLLBACK')}catch{}throw e}
 }
