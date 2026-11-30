@@ -325,7 +325,7 @@ fn window(rows:&[Fact],at:i64,span:i64,ack:u64)->Window{
     }
     sizes.sort_unstable_by(f64::total_cmp);
     let n=sizes.len();
-    let median=if n==0{None}else if n%2==0{Some((sizes[n/2-1]+sizes[n/2])/2.0)}else{Some(sizes[n/2])};
+    let median=if n==0{None}else if n&1==0{Some((sizes[n/2-1]+sizes[n/2])/2.0)}else{Some(sizes[n/2])};
     let share=|wallets:&HashMap<&str,f64>,total:f64|if total>0.0{wallets.values().copied().reduce(f64::max).map(|n|n/total)}else{None};
     let volume_quality=VolumeQuality{priced_trades:n as u64,priced_buys,priced_sells,buy_usd,sell_usd,
         average_trade_usd:(n>0).then(||volume/n as f64),median_trade_usd:median,largest_trade_usd:sizes.last().copied(),

@@ -7,6 +7,7 @@ import json
 import math
 from pathlib import Path
 import sqlite3
+import statistics
 import time
 import urllib.request
 
@@ -32,7 +33,30 @@ def expected(rows,asof,span):
         else:
             f["sells"]+=1;f["sellRaw"]+=int(amount);f["baseSellRaw"]+=int(base)
     byquote={k:{field:(str(n) if field.endswith("Raw") else n) for field,n in f.items()} for k,f in flow.items()}
-    return {"buys":buys,"sells":sells,
+    buyer=collections.defaultdict(float);seller=collections.defaultdict(float);wallet=collections.defaultdict(float)
+    buy_sizes=[];sell_sizes=[]
+    for _,side,w,_,_,_,usd in r:
+        if usd is None:
+            continue
+        wallet[w]+=usd
+        if side=="buy":
+            buyer[w]+=usd;buy_sizes.append(usd)
+        else:
+            seller[w]+=usd;sell_sizes.append(usd)
+    buy=sum(buy_sizes);sell=sum(sell_sizes)
+    def share(values,total):
+        return max(values.values())/total if total>0 and values else None
+    quality={"pricedTrades":len(priced),"pricedBuys":len(buy_sizes),"pricedSells":len(sell_sizes),
+             "buyUsd":float(buy),"sellUsd":float(sell),"averageTradeUsd":statistics.mean(priced) if priced else None,
+             "medianTradeUsd":statistics.median(priced) if priced else None,"largestTradeUsd":max(priced) if priced else None,
+             "tradesUnder1Usd":sum(n<1 for n in priced),"tradesUnder5Usd":sum(n<5 for n in priced),
+             "buysAtLeast5Usd":sum(n>=5 for n in buy_sizes),"sellsAtLeast5Usd":sum(n>=5 for n in sell_sizes),
+             "walletsOnBothSides":len({v[2] for v in r if v[1]=="buy"} & {v[2] for v in r if v[1]=="sell"}),
+             "buyerWalletsAtLeast5Usd":sum(n>=5 for n in buyer.values()),"sellerWalletsAtLeast5Usd":sum(n>=5 for n in seller.values()),
+             "topWalletPricedVolumeShare":share(wallet,volume),"topBuyerPricedNotionalShare":share(buyer,buy),
+             "topSellerPricedNotionalShare":share(seller,sell),"pricedNotionalImbalance":net/volume if volume>0 else None,
+             "allTradesPriced":len(priced)==len(r),"genuineParticipantsVerified":False}
+    return {"volumeQuality":quality,"buys":buys,"sells":sells,
             "uniqueBuyers":len({v[2] for v in r if v[1]=="buy"}),"uniqueSellers":len({v[2] for v in r if v[1]=="sell"}),
             "canonicalTrades":len(r),"provisionalTrades":0,"rawDurableUnindexedTrades":0,
             "unpricedTrades":len(r)-len(priced),"observedPricedVolumeUsd":volume,
@@ -41,6 +65,8 @@ def expected(rows,asof,span):
 def equivalent(a,b):
     if a is None or b is None:
         return a is None and b is None
+    if isinstance(b,dict):
+        return isinstance(a,dict) and a.keys()==b.keys() and all(equivalent(a[k],v) for k,v in b.items())
     if isinstance(b,float):
         return isinstance(a,(int,float)) and math.isclose(a,b,rel_tol=1e-9,abs_tol=1e-7)
     return a==b
@@ -116,6 +142,7 @@ def main():
             canonicalCaughtUp=y["canonicalHighRowid"]-y["canonicalRowid"]<=8192,
             noReset=all(q["uptimeSeconds"]>=p["uptimeSeconds"] and q["hot"]["observedBatches"]>=p["hot"]["observedBatches"] for p,q in zip(valid,valid[1:])),
             canonicalWindowParity=bool(parities) and all(r["passed"] for r in parities),
+            unresolvedReasonsReconcile=all(sum(s["hot"]["unresolvedByReason"].values())==s["hot"]["unresolvedCandidates"] for s in valid),
             coverageNeverClaimedComplete=all(not s["hot"]["coverageComplete"] for s in valid),
         )
         metrics={"sampleSpanSeconds":span,"newObservedCandidates":y["observedCandidates"]-x["observedCandidates"],
@@ -130,7 +157,9 @@ def main():
                  "canonicalMismatches":sum(len(r["mismatches"]) for r in parities),
                  "coverageGapsDelta":v["coverageGaps"]-u["coverageGaps"],
                  "fullInputQueueSampleFraction":sum(s["ingestion"]["inputQueueDepth"]>=s["ingestion"]["inputQueueCapacity"] for s in valid)/len(valid),
-                 "endHotStatus":y}
+                 "endHotStatus":y,"targetedIdentityHitsDelta":y["targetedIdentityHits"]-x["targetedIdentityHits"],
+                 "targetedPoolHitsDelta":y["targetedPoolHits"]-x["targetedPoolHits"],
+                 "unresolvedByReason":y["unresolvedByReason"]}
         if not metrics["maxSampledUncommittedTrades"]:
             review.append("No uncommitted trade observed in sampled readings; precommit lead not independently demonstrated by this audit.")
         if metrics["coverageGapsDelta"] or metrics["fullInputQueueSampleFraction"]>=.05:
@@ -139,8 +168,9 @@ def main():
             review.append("Some live trade candidates lack sufficient token/pool identity evidence.")
     else:
         checks["canonicalWindowParity"]=False
-    report={"phase":"RUST.5S.3","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
-            "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"fullOperationalAcceptance":False,
+    operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["fullInputQueueSampleFraction"]<.05
+    report={"phase":"RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
+            "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as out:
