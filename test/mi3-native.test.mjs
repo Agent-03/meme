@@ -6,6 +6,7 @@ import {NATIVE_SCHEMAS,NATIVE_VARIANTS} from '../mi/native-schema.mjs';
 import {base58Encode,base58Decode,decodeNativeEvent,decodeLogEvents,decodeTransactionEvents} from '../mi/native-decoder.mjs';
 import {decodeSolUsd,decodeQuoteUsd,QUOTE_ORACLES,PYTH_RECEIVER} from '../mi/native-oracle.mjs';
 import {NativeMarket} from '../mi/native-market.mjs';
+import {WalletStore} from '../mi/wallet-store.mjs';
 
 // Deterministic protocol-byte regression fixtures only. Not market research,
 // real transaction receipts, historical coverage or profit evidence.
@@ -48,10 +49,10 @@ function oracle(time=NOW,symbol='SOL',price=symbol==='SOL'?100:0.99){
  b.writeInt32LE(-8,89);b.writeBigInt64LE(BigInt(time/1000-1),93);
  return {owner:PYTH_RECEIVER,data:[b.toString('base64'),'base64']};
 }
-function setup(){
+function setup(walletStore=null){
  let now=NOW;const receipts=[];
  const registry={tokens:new Map(),enforceSize(){},persistSoon(){}};
- const market=new NativeMarket({registry,journal:{append:e=>receipts.push(e)},now:()=>now});
+ const market=new NativeMarket({registry,journal:{append:e=>receipts.push(e)},now:()=>now,walletStore});
  market.setConnected(true);
  return {market,registry,receipts,setNow:v=>{now=v},now:()=>now};
 }
@@ -160,4 +161,27 @@ test('native full transport uses one raw transaction subscription and two accoun
   ws.emit('message',{method:'accountNotification',params:{subscription:903,result:{value:oracle(NOW,'USDC')}}});
   assert.deepEqual(oracleSeen,['USDC']);
  }finally{await c.stop()}
+});
+
+test('accepted native trade hooks populate the durable wallet ledger, not just token cards',()=>{
+ const ledger=new WalletStore({file:':memory:',now:()=>NOW});
+ try{
+  const {market,setNow}=setup(ledger);
+  market.acceptOracle(oracle());
+  market.ingestLogs(logs('pumpfun',launch()),{signature:sig(1),slot:1});
+  const buy=trade(NOW,7,30000000000n,SOL,1000000000n,true);
+  const context={signature:sig(2),slot:2,at:NOW};
+  assert.equal(market.ingestLogs(logs('pumpfun',buy),context),1);
+  assert.equal(market.ingestLogs(logs('pumpfun',buy),context),0);
+  setNow(NOW+1000);
+  const sell=trade(NOW+1000,7,31000000000n,SOL,1200000000n,false);
+  assert.equal(market.ingestLogs(logs('pumpfun',sell),{signature:sig(3),slot:3,at:NOW+1000}),1);
+  const p=ledger.profile(pk(7));
+  assert.equal(p.observations,2);assert.equal(p.pricedMatchedSells,1);
+  assert.ok(Math.abs(p.observedGrossPnlUsd-20)<1e-6);
+  assert.equal(p.recentReceipts[0].costStatus,'GROSS_ONLY_UNRECONCILED');
+  assert.equal(p.recentReceipts[0].quoteRaw,'1200000000');
+  assert.equal(p.netProfitVerified,false);
+  market.setConnected(false);assert.equal(ledger.status().connected,false);
+ }finally{ledger.close()}
 });
