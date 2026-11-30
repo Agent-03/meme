@@ -77,8 +77,8 @@ export class HistoryRecovery{
   };
   // Re-evaluate old evidence under the new derivation version, using local raw
   // transactions first. Do not discard historical data or restart cursors.
-  this.db.prepare("UPDATE wallet_history_jobs SET status='PENDING',next_at=0 WHERE signature IN (SELECT signature FROM wallet_history_raw) AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.signature=wallet_history_jobs.signature AND t.enabled=1 AND e.signature IS NULL)").run(history.version);
-  this.db.prepare("INSERT OR IGNORE INTO wallet_history_jobs(signature,slot,priority,next_at,status) SELECT s.signature,s.slot,MAX(t.priority),0,'PENDING' FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE t.enabled=1 AND e.signature IS NULL GROUP BY s.signature,s.slot").run(history.version);
+  // Versioned local migration is handled independently of RPC scheduling.
+  this.db.prepare("INSERT OR IGNORE INTO wallet_history_jobs(signature,slot,priority,next_at,status) SELECT s.signature,s.slot,MAX(t.priority),0,'PENDING' FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE t.enabled=1 AND e.signature IS NULL AND NOT EXISTS(SELECT 1 FROM wallet_history_raw r WHERE r.signature=s.signature AND r.slot=s.slot) GROUP BY s.signature,s.slot").run(history.version);
   this.promoteFocus();this.lastPlan=0;this.lastStatus=0;this.lastBlockScan=0;this.statusCache=null;
  }
  promoteFocus(){
