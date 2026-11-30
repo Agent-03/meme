@@ -10,6 +10,7 @@ import {DailyUsageBudget} from './daily-budget.mjs';
 import {TokenIntelligence} from './token-intelligence.mjs';
 import {NativeMarket} from './native-market.mjs';
 import {NativeStore} from './native-store.mjs';
+import {WalletStore} from './wallet-store.mjs';
 import {NativeIdentityRecovery} from './native-identity.mjs';
 import {decodeLogEvents} from './native-decoder.mjs';
 import {configureQuoteOracles,QUOTE_ORACLES} from './native-oracle.mjs';
@@ -70,7 +71,8 @@ tokenRegistry.onEvict=t=>nativeStore.putIdentity(t);
 tokenRegistry.onMetadataResolved=t=>nativeStore.putIdentity(t);
 const oracleAccounts=configureQuoteOracles(env.MI_NATIVE_QUOTE_ORACLES||'[]');
 const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
-const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
+const walletStore=new WalletStore({file:env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_WALLET_DB||'.data/mi4/wallets.sqlite')});
+const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
   minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
   minBuys5m:int(env.MI_ACTIVE_MIN_BUYS,1,100000,3),
@@ -151,7 +153,10 @@ const json=(res,code,value)=>{
 const staticFiles=new Map([
  ['/',['token-index.html','text/html; charset=utf-8']],
  ['/app.js',['token-app.js','text/javascript; charset=utf-8']],
- ['/style.css',['token-style.css','text/css; charset=utf-8']]
+ ['/style.css',['token-style.css','text/css; charset=utf-8']],
+ ['/wallets',['wallet-index.html','text/html; charset=utf-8']],
+ ['/wallets.js',['wallet-app.js','text/javascript; charset=utf-8']],
+ ['/wallets.css',['wallet-style.css','text/css; charset=utf-8']]
 ]);
 async function archiveIndex(){
  try{
@@ -195,7 +200,7 @@ const server=createServer(async(req,res)=>{
   if(u.pathname==='/api/mi/status')
    return json(res,200,{...collector.status(),transactionsDecoded:native.counters.trades>0||native.counters.launches>0,
     native:native.view({limit:1}).coverage,
-    tokens:native.view({limit:1}).counters,identityRecovery:recovery.status(),identityStore:nativeStore.status(),activeTotal:native.view({limit:1}).activeTotal,
+    tokens:native.view({limit:1}).counters,identityRecovery:recovery.status(),identityStore:nativeStore.status(),walletIntelligence:walletStore.status(),activeTotal:native.view({limit:1}).activeTotal,
     liveDelivery:{intervalMs:100,transport:'SSE_CHANGED_SNAPSHOTS',clients:liveClients.size,
      note:'Native event-driven observations; local delivery at 100ms.'},
     serverUptimeSeconds:Math.floor((Date.now()-startTime)/1000)});
@@ -216,6 +221,18 @@ const server=createServer(async(req,res)=>{
      u.searchParams.get('sort'):'recent',
     limit:int(u.searchParams.get('limit')??NaN,1,150,100)
    }));
+  }
+  if(u.pathname==='/api/mi/wallets')
+   return json(res,200,walletStore.list({sort:u.searchParams.get('sort'),limit:int(u.searchParams.get('limit')??NaN,1,100,50),offset:int(u.searchParams.get('offset')??NaN,0,100000,0)}));
+  if(u.pathname==='/api/mi/wallet'){
+   const wallet=u.searchParams.get('address')||'';
+   if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet))return json(res,400,{error:'INVALID_WALLET'});
+   const profile=walletStore.profile(wallet,{marks:native.walletMarks()});
+   return json(res,profile?200:404,profile||{error:'WALLET_NOT_OBSERVED'});
+  }
+  if(u.pathname==='/api/mi/wallet-participants'){
+   const result=walletStore.tokenParticipants(u.searchParams.get('mint')||'',int(u.searchParams.get('limit')??NaN,1,100,50));
+   return json(res,result?200:400,result||{error:'INVALID_MINT'});
   }
   if(u.pathname==='/api/mi/health'){
    const s=collector.status();
@@ -253,7 +270,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.3R.8 native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.4A-C native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
@@ -278,7 +295,7 @@ async function shutdown(){
  journal.append({type:'mi3_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
  await collector.stop();
- nativeStore.close();
+ walletStore.close();nativeStore.close();
  server.close(()=>process.exit(0));
  setTimeout(()=>process.exit(1),4000).unref?.();
 }
