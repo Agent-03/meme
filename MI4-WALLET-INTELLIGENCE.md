@@ -374,3 +374,102 @@ revision, page checkpoint, anchor, dirty analysis and pause checks.
 The complete Node regression suite, actual native decoder fixtures,
 history worker, live provider recovery and Windows export wrapper remain
 to be executed locally; no full-suite certification is claimed.
+
+## MI.4C-DISC.3R — High-throughput historical recovery
+
+The prior live snapshot contained 81,410 listed address signatures,
+232 raw transactions and 81,117 pending jobs. This release preserves
+existing data and addresses the signature/detail imbalance.
+
+- Concurrent recovery: up to eight HTTP requests in flight by default,
+  independently of the live RPC mutex. Native history uses the same
+  configured logical-request pacing and persistent daily ledger. A JSON-RPC
+  batch consumes one logical allowance per member, not one per HTTP call.
+  Validate response IDs, reject duplicates, and back off on rate limits.
+  Unsupported batch requests fall back to single requests.
+- Primary recovery: Helius native getTransactionsForAddress, finalized,
+  jsonParsed, full transactions, all statuses, tokenAccounts=balanceChanged.
+  Default 100 transactions per page. Persist fixed slot ranges, cursor,
+  raw transaction, range receipt and canonical position in one transaction.
+  Do not advance a cursor on malformed or overlapping data. First recover
+  the observed interval; then extend earlier and newer ranges independently.
+  If full pages are unavailable, fall back to standard Solana RPC.
+  Helius plan capability and credits are not verified by the local budget.
+- Focus wallet: BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s
+  is the default focus when already observed/tracked; priority 1000 and
+  existing queued jobs are promoted. Paused targets remain paused.
+  Other targets can run concurrently. A configurable backlog threshold
+  (default 5000 pending/inflight distinct jobs) pauses signature-only
+  discovery, not full-transaction pages or recovery of existing jobs.
+- Canonical order: use finalized full-page transactionIndex, or finalized
+  getBlock transactionDetails=signatures for ambiguous slots. Store
+  provenance and enforce one signature per slot/index. Unknown or
+  conflicting order remains ambiguous. Recovery retains raw source proof.
+- Owned accounts: indexed balance-changing token-account history where
+  available; standard fallback uses finalized current-owner snapshots
+  (both token programs), observed historical token account ownership,
+  and durable account signature pages. Candidate signatures enter the
+  wallet ledger only after raw transaction metadata proves participation
+  or ownership at that transaction. Current ownership is not historical
+  proof; old closed/undiscovered accounts can remain missing.
+- Streaming accounting: no 20,000-address-signature history cutoff.
+  SQLite ordered iterators and slot groups avoid materializing every raw
+  transaction at once. FIFO lots, matched outcomes, and exact quantile
+  samples still scale with actual trade activity. Gross live research's
+  separate 50,000-receipt limit is unchanged. History analysis is a worker;
+  recovery is asynchronous HTTP with synchronous atomic SQLite writes.
+- Costs: exact native and touched owned-account balance deltas, canonical
+  FIFO, raw network fees, event fee fields, explicit external transfers,
+  unresolved inventory, and a sensitivity result subtracting all observed
+  failed fees from matched cash-flow P&L. Do not sum overlapping event
+  fee fields or label unrelated transfers as tips. Strict and inclusive
+  results remain conditional, not lifetime net profit. No historical
+  USD price is fabricated.
+- Dashboard: focus wallet shortcut, current-version evidence progress,
+  pending count, actual session-average transactions/sec, HTTP requests
+  in flight, full/batch/single fallback, canonical ordering and ownership
+  metrics. Old profiles/evidence are versioned; stale validation is withheld.
+- Export: existing npm.cmd run mi:wallet:export includes sanitized RPC
+  counters and effective limits, canonical block/full-page proof, ranges,
+  ownership evidence and history snapshots. Disk-backed verifier reproduces
+  current gross profiles, raw historical derivations, canonical positions,
+  range counts, ownership candidate checks and current historical ledgers.
+  Empty evidence or unmatched samples are explicitly not historical
+  acceptance. ZIP creation uses streaming .NET ZipArchive; original files
+  survive compression failure. Windows large-archive behavior needs local
+  acceptance testing.
+
+Optional .env settings (existing RPC settings are preserved):
+    MI_HISTORY_FOCUS_WALLET=BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s
+    MI_HISTORY_CONCURRENCY=8
+    MI_HISTORY_BATCH_SIZE=10
+    MI_HISTORY_PAGE_SIZE=100
+    MI_HISTORY_BACKLOG_LIMIT=5000
+    MI_HISTORY_FULL_PAGES=1
+
+The full-history provider filter cannot cover token-account metadata
+before slot 111491819; fallback is limited to discovered/current accounts.
+Range completion is provider-reported enumeration, not proof of all
+lifetime inventory. Qualification remains prospective and exploratory.
+No order execution or copy-trading functionality was added.
+
+Acceptance:
+    npm.cmd run mi:recovery:test
+    npm.cmd run mi:wallet:test
+    npm.cmd run mi:test
+    npm.cmd start
+    npm.cmd run mi:wallet:export
+
+Eight new history regression tests bring the history suite to 14 tests.
+Sixteen targeted checks passed in an isolated JS runtime (production
+math and HTTP response handling, with decoded events/HTTP mocked;
+one check verifies DOM IDs). A separate actual Node 22.16 SQLite smoke
+harness passed focus priority, range exclusion, durable job claims,
+atomic rollback/commit, revisions, canonical uniqueness, ownership
+candidate isolation and quick_check using the committed schema/query
+forms. The entire private repository could not be cloned into this
+execution environment (GitHub DNS unavailable); PR CI on an intermediate
+commit reported failure and log retrieval returned BlobNotFound.
+Full real decoder/database/worker and nonempty export integration tests,
+Windows ZIP wrapper, and live throughput/coverage still require local
+acceptance. No claim of measured speedup or scientific trading edge.
