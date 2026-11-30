@@ -11,6 +11,7 @@ import {TokenIntelligence} from './token-intelligence.mjs';
 import {NativeMarket} from './native-market.mjs';
 import {NativeStore} from './native-store.mjs';
 import {WalletStore} from './wallet-store.mjs';
+import {WalletResearch} from './wallet-research.mjs';
 import {NativeIdentityRecovery} from './native-identity.mjs';
 import {decodeLogEvents} from './native-decoder.mjs';
 import {configureQuoteOracles,QUOTE_ORACLES} from './native-oracle.mjs';
@@ -72,6 +73,8 @@ tokenRegistry.onMetadataResolved=t=>nativeStore.putIdentity(t);
 const oracleAccounts=configureQuoteOracles(env.MI_NATIVE_QUOTE_ORACLES||'[]');
 const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
 const walletStore=new WalletStore({file:env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_WALLET_DB||'.data/mi4/wallets.sqlite')});
+const walletResearch=new WalletResearch({store:walletStore});
+walletStore.onReceipt=r=>walletResearch.onReceipt(r);
 const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
   minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
@@ -86,7 +89,7 @@ const collector=new HeliusCollector({
   const decoded=decodeLogEvents(logs);
   native.ingest(decoded,ctx);return decoded.events.length>0&&!decoded.truncated;
  },
- onFullTransaction:(tx,ctx)=>native.ingestTransaction(tx,ctx),
+ onFullTransaction:(tx,ctx)=>{native.ingestTransaction(tx,ctx);walletResearch.acceptTransaction(tx,ctx)},
  config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??512,
   createSampleEvery:env.MI_CREATE_SAMPLE_EVERY??16,
@@ -97,7 +100,7 @@ const collector=new HeliusCollector({
  }
 });
 const recovery=new NativeIdentityRecovery({market:native,collector,journal,store:nativeStore,maxPending:int(env.MI_NATIVE_RECOVERY_TARGETS,500,20000,4000)});
-native.recovery=recovery;collector.nativeRecovery=recovery;
+native.recovery=recovery;collector.nativeRecovery=recovery;collector.walletResearch=walletResearch;
 for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
 let marketTimer=null,liveTimer=null;
@@ -174,6 +177,15 @@ async function archiveIndex(){
 const server=createServer(async(req,res)=>{
  try{
   const u=new URL(req.url||'/', 'http://localhost');
+  if(req.method==='POST'&&['/api/mi/wallet-watch','/api/mi/wallet-reconcile'].includes(u.pathname)){
+   const origin=req.headers.origin;
+   if(origin&&origin!==('http://127.0.0.1:'+server.address().port))return json(res,403,{error:'CROSS_ORIGIN_BLOCKED'});
+   if(!String(req.headers['content-type']||'').startsWith('application/json'))return json(res,415,{error:'JSON_REQUIRED'});
+   let body='';for await(const piece of req){body+=piece.toString();if(body.length>1024)return json(res,413,{error:'REQUEST_TOO_LARGE'})}
+   let d;try{d=JSON.parse(body)}catch{return json(res,400,{error:'INVALID_JSON'})}
+   const result=u.pathname==='/api/mi/wallet-watch'?walletResearch.watch(d?.wallet,d?.watching):walletResearch.request(d?.wallet,d?.signature);
+   return json(res,result&&!result.error?200:400,result||{error:'INVALID_OR_UNOBSERVED_REQUEST'});
+  }
   if(req.method==='POST'&&u.pathname==='/api/mi/watch'){
    // Loopback-only. Reject browser cross-origin posts; no trading action exists.
    const origin=req.headers.origin;
@@ -221,6 +233,11 @@ const server=createServer(async(req,res)=>{
      u.searchParams.get('sort'):'recent',
     limit:int(u.searchParams.get('limit')??NaN,1,150,100)
    }));
+  }
+  if(u.pathname==='/api/mi/wallet-research')return json(res,200,walletResearch.snapshot());
+  if(u.pathname==='/api/mi/wallet-reconciliation'){
+   const result=walletResearch.reconciliation(u.searchParams.get('address')||'');
+   return json(res,result?200:400,result||{error:'INVALID_WALLET'});
   }
   if(u.pathname==='/api/mi/wallets')
    return json(res,200,walletStore.list({sort:u.searchParams.get('sort'),limit:int(u.searchParams.get('limit')??NaN,1,100,50),offset:int(u.searchParams.get('offset')??NaN,0,100000,0)}));
@@ -276,7 +293,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.4C-FP native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.4C-DISC native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
@@ -285,7 +302,7 @@ server.listen(port,'127.0.0.1',()=>{
  liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
-   void tokenRegistry.fetchMetadata();nativeStore.prune();
+   void tokenRegistry.fetchMetadata();nativeStore.prune();walletResearch.scan();
   },500);
   marketTimer.unref?.();
  }
@@ -301,7 +318,7 @@ async function shutdown(){
  journal.append({type:'mi3_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
  await collector.stop();
- walletStore.close();nativeStore.close();
+ walletResearch.close();walletStore.close();nativeStore.close();
  server.close(()=>process.exit(0));
  setTimeout(()=>process.exit(1),4000).unref?.();
 }
