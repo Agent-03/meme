@@ -158,7 +158,8 @@ export class HistoryRecovery{
   if(!this.adaptive)return;
   const t=this.tuneFor(range.id),now=this.now();
   if(ok){
-   if(response.results?.[0]?.result?.data?.length===requested&&elapsed<10000&&ingestMs<1500){
+   if(ingestMs>200){t.limit=Math.max(10,Math.min(t.limit,Math.floor(requested*100/ingestMs)));t.good=0;this.metrics.ingestBackpressure=(this.metrics.ingestBackpressure||0)+1}
+   else if(response.results?.[0]?.result?.data?.length===requested&&elapsed<10000&&ingestMs<100){
     if(++t.good>=2){t.limit=Math.min(this.maxPageSize,Math.max(t.limit+25,t.limit*2));t.good=0}
    }else t.good=0;
    if(++this.goodPages>=4){this.effectiveConcurrency=Math.min(this.concurrency,this.effectiveConcurrency+1);this.goodPages=0}
