@@ -12,9 +12,9 @@ const positive=x=>num(x)>0;
 const WINDOW=300000,MAX_ROWS=10000;
 const PRICE_SOURCE='NATIVE_CONFIRMED_PROGRAM_EVENTS';
 export class NativeMarket{
- constructor({registry,journal,now=()=>Date.now(),settings={},transport='logs',store=null}){
+ constructor({registry,journal,now=()=>Date.now(),settings={},transport='logs',store=null,walletStore=null}){
   this.registry=registry;this.journal=journal;this.now=now;this.settings={...ACTIVE_DEFAULTS,...settings};
-  this.store=store;this.transport=transport;this.oracles=new Map();this.oracleHistory=new Map();this.states=new Map();this.pools=new Map();this.seen=new Map();
+  this.store=store;this.walletStore=walletStore;this.transport=transport;this.oracles=new Map();this.oracleHistory=new Map();this.states=new Map();this.pools=new Map();this.seen=new Map();
   this.startedAt=now();this.windowSince=this.startedAt;this.connected=false;
   this.verifiedQuoteMints=new Set();this.pendingRecovery=new Map();this.recoveredPools=new Map();this.quoteCounts=new Map();this.recovery=null;
   this.counters={launches:0,trades:0,unsupportedQuote:0,unknownMint:0,unknownPool:0,
@@ -28,6 +28,7 @@ export class NativeMarket{
  setConnected(connected){
   if(this.connected===connected)return;
   this.connected=connected;
+  this.walletStore?.setConnected(connected);
   if(!connected){this.counters.gaps++;this.states.clear();this.pendingRecovery.clear();this.store?.rotate();this.windowSince=this.now();
    this.journal.append({type:'mi3_coverage_gap',at:this.now(),source:PRICE_SOURCE,coverageComplete:false});
   }else {this.states.clear();this.windowSince=this.now()}
@@ -249,6 +250,20 @@ export class NativeMarket{
   const usd=oracle?Number(quoteRaw)/10**QUOTE_ORACLES[quoteSymbol].decimals*oracle.price:null;
   if(usd===null)this.counters.unpricedTrades++;
   const row={at:chainAt,receivedAt:at,side,user,quoteRaw,baseRaw,usd,oraclePublishedAt:oracle?.publishedAt??null,quoteSymbol,priceQuote};
+  // Same native acceptance boundary as the market engine. Recovery replay
+  // retains the original event key/time; SQLite prevents duplicate accounting.
+  if(this.walletStore?.connected&&ctx.key&&at>=this.windowSince){
+   const feeEvidence={};
+   for(const name of ['fee','creator_fee','lp_fee','protocol_fee','coin_creator_fee','cashback','buyback_fee','holder_rewards','quote_transfer_fee','block0_fee','user_quote_amount_in','user_quote_amount_out','quote_amount_in_with_lp_fee','quote_amount_out_without_lp_fee']){
+    if(typeof f[name]==='string'&&/^[0-9]{1,20}$/.test(f[name]))feeEvidence[name]=f[name];
+   }
+   this.walletStore.observe({eventKey:ctx.key,signature:ctx.signature,slot:ctx.slot,chainAt,receivedAt:at,
+    segment:this.walletStore.segment,program:event.program,pair,mint,wallet:user,side,baseRaw,quoteRaw,
+    quoteMint:t.nativeIdentity.quoteMint,quoteSymbol,baseDecimals:6,quoteDecimals:QUOTE_ORACLES[quoteSymbol].decimals,
+    grossUsd:usd,oraclePublishedAt:oracle?.publishedAt??null,oracleReceivedAt:oracle?.receivedAt??null,
+    oraclePrice:oracle?.price??null,schemaBlob:event.schemaBlob??null,layout:event.layout??null,feeEvidence,
+    costStatus:'GROSS_ONLY_UNRECONCILED'});
+  }
   s.rows.push(row);
   // Trim in the rolling window calculation, not once for every incoming trade.
   if(s.rows.length>MAX_ROWS){s.rows=s.rows.filter(r=>r.at>=at-WINDOW);if(s.rows.length>MAX_ROWS){s.rows.splice(0,s.rows.length-MAX_ROWS);s.overflowAt=at;this.counters.overflow++}}
@@ -303,6 +318,16 @@ export class NativeMarket{
   const buyerSnapshot={source:'NATIVE_OBSERVED_WALLETS',pair:s.pair,at:c.newest||null,buyers5m:c.distinctBuyers,sellers5m:c.distinctSellers,
    coverageComplete:false};
   return {market,buyerSnapshot,movement:s.movement};
+ }
+ walletMarks(){
+  const result=Object.create(null),now=this.now();
+  if(!this.connected||!this.walletStore?.connected)return result;
+  for(const [mint,state] of this.states){
+   const p=state.price;if(!p||now-p.at>this.settings.maxMarketAgeMs)continue;
+   const oracle=this.oracles.get(p.quoteSymbol);
+   if(oracleFresh(oracle,now))result[mint]={segment:this.walletStore.segment,priceUsd:p.priceQuote*oracle.price,at:p.at};
+  }
+  return result;
  }
  view({activeOnly=false,limit=150,query='',sort='recent'}={}){
   const now=this.now(),reasons={},qualified=[],all=[];
