@@ -76,7 +76,7 @@ const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
 const walletFile=env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_WALLET_DB||'.data/mi4/wallets.sqlite');
 const walletStore=new WalletStore({file:walletFile});
 const walletResearch=new WalletResearch({store:walletStore,workerFile:walletFile===':memory:'?null:walletFile,workers:env.MI_RESEARCH_WORKERS===undefined?undefined:int(env.MI_RESEARCH_WORKERS,1,8,4)});
-const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25)});
+const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25),workerFile:walletFile===':memory:'?null:walletFile});
 walletStore.onReceipt=r=>walletResearch.onReceipt(r);
 const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
@@ -325,7 +325,7 @@ async function shutdown(){
  for(const t of tokenRegistry.tokens.values())nativeStore.putIdentity(t);
  journal.append({type:'mi3_session_stopped',at:Date.now(),
   source:'LOCAL_COLLECTOR',coverageComplete:false});
- walletHistory.close();await collector.stop();
+ await walletHistory.close();await collector.stop();
  await walletResearch.close();walletStore.close();nativeStore.close();
  server.close(()=>process.exit(0));
  setTimeout(()=>process.exit(1),4000).unref?.();
