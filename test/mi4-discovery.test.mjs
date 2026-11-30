@@ -1,0 +1,58 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {accountObservedTrades} from '../mi/wallet-accounting.mjs';
+import {fingerprint} from '../mi/wallet-fingerprint.mjs';
+import {researchSummary,clusterProfiles,signTail} from '../mi/wallet-discovery.mjs';
+import {reconcileTransaction} from '../mi/wallet-reconcile.mjs';
+import {WalletResearch} from '../mi/wallet-research.mjs';
+import {WalletStore} from '../mi/wallet-store.mjs';
+const NOW=1800000000000, wallet='5'.repeat(44), other='6'.repeat(44), mint='7'.repeat(44), pair='8'.repeat(44), signature='3'.repeat(88);
+const t=(i,side='buy',extra={})=>({wallet,mint,pair,signature:'3'.repeat(84)+String(i).padStart(4,'1'),slot:100+i,chainAt:NOW+i*1000,receivedAt:NOW+i*1000+10,eventKey:'e'+i,program:'pumpfun',segment:'s',side,baseRaw:'1000000',quoteRaw:'1000000000',quoteSymbol:'SOL',quoteDecimals:9,grossUsd:side==='buy'?10:12,...extra});
+const analyze=(rows,w=wallet)=>{const a=accountObservedTrades(rows);return researchSummary(w,rows,fingerprint(rows,a),a)};
+test('1 and 399 SOL events in one signature aggregate as one observed gross whale transaction, not independent purchases',()=>{
+ const rows=[t(1,'buy',{signature,grossUsd:71.207799}),t(2,'buy',{signature,slot:101,quoteRaw:'399000000000',grossUsd:28411.911813})];
+ const r=analyze(rows);assert.equal(r.whale.events,2);assert.ok(Math.abs(r.whale.usd-28483.119612)<1e-8);
+ assert.equal(r.behavior.frequency.distinctTransactions,1);assert.equal(r.systematic,false);assert.equal(r.fast,false);
+ assert.equal(r.qualification.status,'INSUFFICIENT_OR_FAILED_GATES');
+});
+test('fixed sizing requires distinct transactions, clusters do not claim ownership',()=>{
+ const rows=Array.from({length:12},(_,i)=>t(i+1,'buy',{signature:'3'.repeat(87)+'123456789ABC'[i]}));
+ const a=analyze(rows),b=analyze(rows,other);
+ assert.equal(a.systematic,true);assert.equal(a.fast,true);
+ const c=clusterProfiles([a,b]);assert.equal(c.length,1);assert.equal(c[0].minimumSimilarity,1);assert.equal(c[0].ownershipInferred,false);
+ const same=analyze(rows.map(r=>({...r,signature})));assert.equal(same.systematic,false);assert.equal(same.fast,false);
+});
+test('gross research gates and exploratory sign tail do not claim an established edge',()=>{
+ const rows=[];
+ for(let i=0;i<30;i++){const m='m'+i;rows.push(t(i*2+1,'buy',{mint:m}),t(i*2+2,'sell',{mint:m}))}
+ const a=analyze(rows),q=a.qualification;
+ assert.equal(q.pricedMatchedSells,30);assert.equal(q.status,'DESCRIPTIVE_RESEARCH_ELIGIBLE');
+ assert.equal(q.holdoutNewMints,15);assert.equal(q.holdoutMintWins,15);assert.ok(Math.abs(q.exploratorySignP-1/32768)<1e-10);
+ assert.equal(q.netProfitVerified,false);assert.equal(q.statisticalEdgeVerified,false);
+ assert.ok(Math.abs(signTail(3,1)-5/16)<1e-12);
+});
+const tx={slot:101,transaction:{signatures:[signature],message:{accountKeys:[{pubkey:wallet},{pubkey:pair}]}},meta:{err:null,fee:5000,preBalances:[2000000000,2039280],postBalances:[999995000,2039280],preTokenBalances:[{accountIndex:1,mint,owner:wallet,uiTokenAmount:{amount:'2',decimals:6}}],postTokenBalances:[{accountIndex:1,mint,owner:wallet,uiTokenAmount:{amount:'1000002',decimals:6}}]}};
+test('confirmed native balance changes preserve raw values and never infer per-swap spend',()=>{
+ const r=reconcileTransaction(tx,{wallet,signature,slot:101});
+ assert.equal(r.walletNativeLamportDelta,'-1000005000');assert.equal(r.nativeDeltaExcludingNetworkFee,'-1000000000');assert.equal(r.networkFeeLamports,'5000');
+ assert.equal(r.tokenDeltas[0].delta,'1000000');assert.equal(r.tradeSpendVerified,false);assert.equal(r.netProfitVerified,false);
+ assert.equal(reconcileTransaction(tx,{wallet,signature:'4'.repeat(88),slot:101}),null);
+ assert.equal(reconcileTransaction(tx,{wallet,signature,slot:102}),null);
+ const missing=reconcileTransaction({...tx,meta:{...tx.meta,preTokenBalances:[]}},{wallet,signature,slot:101});
+ assert.equal(missing.tokenDeltas.length,0);assert.equal(missing.tokenEvidencePartial,true);
+});
+test('SQLite discovery, watch preferences and queued reconciliation',async()=>{
+ let now=NOW;const store=new WalletStore({file:':memory:',now:()=>now});const r=new WalletResearch({store,now:()=>now});
+ try{
+  store.setConnected(true);store.onReceipt=x=>r.onReceipt(x);
+  assert.equal(r.watch(wallet,true).watching,true);
+  assert.equal(store.observe(t(1,'buy',{signature,segment:store.segment,grossUsd:1200})),true);
+  r.scan();let s=r.snapshot();assert.equal(s.scannedWallets,1);assert.equal(s.whales.length,1);assert.equal(s.watch.length,1);
+  assert.equal(s.reconciliation.jobs[0].status,'PENDING');
+  const collector={canNativeRpc:()=>true,stopped:false,nativeTransaction:async()=>tx};
+  assert.equal(await r.tickRpc(collector),true);
+  s=r.snapshot();assert.equal(s.reconciliation.jobs[0].status,'CONFIRMED');assert.equal(r.reconciliation(wallet).records.length,1);
+  assert.equal(r.request(wallet,signature).alreadyReconciled,true);
+  assert.equal(r.watch(wallet,false).watching,false);assert.equal(r.snapshot().watch.length,0);
+ }finally{r.close();store.close()}
+});
