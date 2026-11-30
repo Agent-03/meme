@@ -53,7 +53,7 @@ function clusters(version){
   if(!match){match={members:[],minimumSimilarity:1};groups.set(p.wallet,match)}
   match.members.push(p);groupOf.set(p.wallet,match);
  }
- return {clusters:[...groups.values()].filter(g=>g.members.length>1).map(g=>({members:g.members.map(p=>p.wallet),minimumSimilarity:g.minimumSimilarity,threshold:.85,ownershipInferred:false,coordinationVerified:false})),eligibleProfiles:profiles.length,comparisons,limited,method:'ALL_CURRENT_ELIGIBLE_SORTED_NEIGHBORHOODS_COMPLETE_LINK_APPROXIMATE',maxNeighbors:32,maxClusterSize:32};
+ return {clusters:[...groups.values()].filter(g=>g.members.length>1).map(g=>({members:g.members.map(p=>p.wallet),memberObservations:g.members.map(p=>p.observations),minimumSimilarity:g.minimumSimilarity,threshold:.85,ownershipInferred:false,coordinationVerified:false})),eligibleProfiles:profiles.length,comparisons,limited,method:'ALL_CURRENT_ELIGIBLE_SORTED_NEIGHBORHOODS_COMPLETE_LINK_APPROXIMATE',maxNeighbors:32,maxClusterSize:32};
 }
 parentPort.on('message',m=>{
  try{
