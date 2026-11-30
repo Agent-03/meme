@@ -111,7 +111,10 @@ export class HistoryRecovery{
   // Keep the original indexed full-page receipt if a later plain RPC copy
   // lacks its canonical transaction index.
   const prev=this.h.st.raw.get(signature);
-  if(!prev||index!==null)this.h.st.putRaw.run(signature,slot,JSON.stringify(tx),this.now());
+  // Use exactly the retained raw payload when deriving evidence. Preserve a
+  // finalized full-page index if a later plain transaction response lacks it.
+  if(index===null&&prev?.slot===slot){const stored=JSON.parse(prev.record);if(integer(stored.transactionIndex)&&validTx(stored,signature,slot))tx=stored}
+  this.h.st.putRaw.run(signature,slot,JSON.stringify(tx),this.now());
   if(index!==null)this.order(signature,slot,index,'HELIUS_FINALIZED_FULL_PAGE');
   else{
    const b=this.st.blockGet.get(slot);
