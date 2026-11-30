@@ -36,6 +36,7 @@ export class WalletResearch{
    addWatch:q('INSERT OR IGNORE INTO wallet_watch VALUES(?,?)'),
    removeWatch:q('DELETE FROM wallet_watch WHERE wallet=?'),
    watchCount:q('SELECT COUNT(*) AS n FROM wallet_watch'),
+   getRecon:q('SELECT record FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
    reconExists:q('SELECT 1 AS present FROM wallet_reconciliations WHERE signature=? AND wallet=?'),
    receipts:q("SELECT record FROM wallet_receipts WHERE json_extract(record,'$.signature')=? LIMIT 1001"),
    enqueue:q("INSERT INTO wallet_reconcile_jobs(signature,slot,requested,next_at,status,priority) VALUES(?,?,?,?,'PENDING',?) ON CONFLICT(signature) DO UPDATE SET priority=MAX(priority,excluded.priority)"),
@@ -55,8 +56,11 @@ export class WalletResearch{
  onReceipt(r){
   if(this.closed)return;
   try{
+   const known=this.st.getRecon.get(r.signature,r.wallet);
+   if(known){const record=JSON.parse(known.record);const rows=this.st.receipts.all(r.signature).map(x=>JSON.parse(x.record)).filter(x=>x.wallet===r.wallet&&x.slot===record.slot);
+    record.observedFlowComparison=compareObservedFlows(record,rows);this.st.saveRecon.run(r.signature,r.wallet,JSON.stringify(record),this.now());return}
    const priority=this.st.watched.get(r.wallet)?3:r.side==='buy'&&r.grossUsd>=1000?2:0;
-   if(priority&&!this.st.reconExists.get(r.signature,r.wallet)){
+   if(priority){
     this.enqueue(r.signature,r.slot,priority);
     this.db.prepare("UPDATE wallet_reconcile_jobs SET status='PENDING',attempts=0,next_at=? WHERE signature=? AND status='CONFIRMED'").run(this.now(),r.signature);
    }
@@ -67,7 +71,10 @@ export class WalletResearch{
   this.lastScan=this.now();
   try{
    const started=performance.now();let processed=0;
-   for(const p of new Map([...this.st.dirtyRecent.all(VERSION),...this.st.dirty.all(VERSION)].map(p=>[p.wallet,p])).values()){
+   const recent=this.st.dirtyRecent.all(VERSION),backlog=this.st.dirty.all(VERSION);
+   this.scanFlip=!this.scanFlip;
+   const batches=this.scanFlip?[recent,backlog]:[backlog,recent];
+   for(const p of new Map(batches.flat().map(p=>[p.wallet,p])).values()){
     if(processed&&performance.now()-started>25)break;processed++;
     if(p.n>MAX){this.st.save.run(p.wallet,p.n,VERSION,0,null,0,0,0,null,JSON.stringify({wallet:p.wallet,observations:p.n,status:'HISTORY_QUERY_LIMIT'}));continue}
     const rows=this.store.st.rows.all(p.wallet,MAX+1).map(r=>JSON.parse(r.record));
