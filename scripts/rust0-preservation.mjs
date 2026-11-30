@@ -19,7 +19,13 @@ async function inventory(root,dir=root){
 const validateLayout=rows=>{const paths=new Set(rows.map(r=>r.path));for(const p of REQUIRED)if(!paths.has(p))throw Error('REQUIRED_DATA_MISSING: '+p);if(!rows.some(r=>r.path.startsWith('mi1/journal/')&&/\.ndjson(?:\.gz)?$/.test(r.path)))throw Error('RETAINED_JOURNAL_MISSING')};
 export async function createSnapshot(source,dest){
  source=await realpath(source);if(!(await stat(source)).isDirectory())throw Error('DATA_NOT_DIRECTORY');
- dest=resolve(dest);await mkdir(dirname(dest),{recursive:true});dest=join(await realpath(dirname(dest)),dest.split(sep).at(-1));
+ dest=resolve(dest);if(inside(source,dest)||inside(dest,source))throw Error('BACKUP_AND_SOURCE_MUST_BE_SEPARATE');
+ // Resolve the nearest existing ancestor before creating any directory. A
+ // symlinked destination parent must not allow writes inside the source.
+ let ancestor=dirname(dest);while(true){try{await lstat(ancestor);break}catch(e){if(e.code!=='ENOENT')throw e;const up=dirname(ancestor);if(up===ancestor)throw e;ancestor=up}}
+ dest=resolve(await realpath(ancestor),relative(ancestor,dest));
+ if(inside(source,dest)||inside(dest,source))throw Error('BACKUP_AND_SOURCE_MUST_BE_SEPARATE');
+ await mkdir(dirname(dest),{recursive:true});
  if(inside(source,dest)||inside(dest,source))throw Error('BACKUP_AND_SOURCE_MUST_BE_SEPARATE');
  const before=await inventory(source);validateLayout(before);
  await mkdir(dest); // refuse existing destinations
@@ -42,6 +48,7 @@ export async function createSnapshot(source,dest){
 export async function verifySnapshot(dest){
  dest=await realpath(dest);const data=join(dest,'data'),manifest=JSON.parse(await readFile(join(dest,'manifest.json'),'utf8'));
  if(manifest.schema!=='RUST0-BACKUP-1'||manifest.referenceCommit!==REFERENCE_COMMIT||!manifest.copyVerified||!Array.isArray(manifest.files))throw Error('INVALID_BACKUP_MANIFEST');
+ if(!(await lstat(data)).isDirectory())throw Error('INVALID_BACKUP_DATA_DIRECTORY');
  const current=await inventory(data);validateLayout(current);
  if(current.length!==manifest.files.length)throw Error('BACKUP_FILE_SET_MISMATCH');
  for(let i=0;i<current.length;i++){

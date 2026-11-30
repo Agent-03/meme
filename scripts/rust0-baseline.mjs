@@ -3,7 +3,7 @@ import {DatabaseSync} from 'node:sqlite';
 import {createHash} from 'node:crypto';
 import {copyFile,mkdtemp,rm,mkdir,writeFile,readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {join,resolve,dirname} from 'node:path';
+import {join,resolve,dirname,relative,isAbsolute,sep} from 'node:path';
 import {tmpdir,availableParallelism,totalmem,platform,arch,release,cpus} from 'node:os';
 import {performance} from 'node:perf_hooks';
 import {fileURLToPath} from 'node:url';
@@ -53,7 +53,9 @@ async function openScratch(snapshot,scratch,relativePath){
  const db=new DatabaseSync(to,{readOnly:true});db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000; BEGIN');return db;
 }
 export async function baseline(snapshot,{limit=10000,output}={}){
- snapshot=resolve(snapshot);const manifest=await verifySnapshot(snapshot);
+ snapshot=resolve(snapshot);
+ if(output){output=resolve(output);const inside=(parent,child)=>{const p=relative(parent,child);return p===''||(!isAbsolute(p)&&p!=='..'&&!p.startsWith('..'+sep))};if(inside(snapshot,output)||inside(resolve('.data'),output))throw Error('REPORT_MUST_BE_OUTSIDE_DATA_AND_BACKUP')}
+ const manifest=await verifySnapshot(snapshot);
  const scratch=await mkdtemp(join(tmpdir(),'meme-rust0-'));let native,wallet;
  try{
   native=await openScratch(snapshot,scratch,'mi3/native.sqlite');wallet=await openScratch(snapshot,scratch,'mi4/wallets.sqlite');
