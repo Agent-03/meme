@@ -91,7 +91,10 @@ const walletResearch=new WalletResearch({store:walletStore,workerFile:walletFile
 perf.mark('wallet research initialized');
 const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25),workerFile:walletFile===':memory:'?null:walletFile,recoveryOptions:walletFile===':memory:'?null:{focusWallet:env.MI_HISTORY_FOCUS_WALLET,concurrency:int(env.MI_HISTORY_CONCURRENCY,1,32,8),batchSize:int(env.MI_HISTORY_BATCH_SIZE,1,100,10),pageSize:int(env.MI_HISTORY_PAGE_SIZE,1,1000,100),maxPageSize:int(env.MI_HISTORY_MAX_PAGE_SIZE,10,1000,1000),adaptive:env.MI_HISTORY_ADAPTIVE!=='0',focusPartitions:int(env.MI_HISTORY_FOCUS_PARTITIONS,1,32,8),backlogLimit:int(env.MI_HISTORY_BACKLOG_LIMIT,1000,1000000,5000),fullPages:env.MI_HISTORY_FULL_PAGES!=='0'}});
 perf.mark('wallet history initialized');
-walletStore.onReceipt=r=>walletResearch.onReceipt(r);
+const measure=(label,fn)=>perf.time(label,fn);
+walletHistory.performanceTimer=measure;
+if(walletResearch.pool)walletResearch.pool.performanceTimer=measure;
+walletStore.onReceipt=r=>measure('live wallet receipt reconciliation',()=>walletResearch.onReceipt(r));
 const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
   minVolume5mUsd:int(env.MI_ACTIVE_MIN_VOL_USD,1,1000000000,250),
@@ -102,11 +105,11 @@ const collector=new HeliusCollector({
  programStreamEnabled:true,fullStream,oracleAccounts,
  onConnection:connected=>native.setConnected(connected),
  onOracle:(account,symbol)=>native.acceptOracle(account,symbol),
- onProgramLogs:(logs,ctx)=>{
+ onProgramLogs:(logs,ctx)=>measure('live program log ingestion',()=>{
   const decoded=decodeLogEvents(logs);
   native.ingest(decoded,ctx);return decoded.events.length>0&&!decoded.truncated;
- },
- onFullTransaction:(tx,ctx)=>{native.ingestTransaction(tx,ctx);walletResearch.acceptTransaction(tx,ctx)},
+ }),
+ onFullTransaction:(tx,ctx)=>measure('live full transaction ingestion',()=>{native.ingestTransaction(tx,ctx);walletResearch.acceptTransaction(tx,ctx)}),
  config:{
   sampleEvery:env.MI_TX_SAMPLE_EVERY??512,
   createSampleEvery:env.MI_CREATE_SAMPLE_EVERY??16,
@@ -116,13 +119,14 @@ const collector=new HeliusCollector({
   wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
  }
 });
+collector.performanceTimer=measure;
 const recovery=new NativeIdentityRecovery({market:native,collector,journal,store:nativeStore,maxPending:int(env.MI_NATIVE_RECOVERY_TARGETS,500,20000,4000)});
 native.recovery=recovery;collector.nativeRecovery=recovery;collector.walletResearch=walletResearch;collector.walletHistory=walletHistory;
 for(const [mint,q] of Object.entries(QUOTE_ORACLES))if(q.requiresMintVerification)recovery.enqueue('quote',mint);
 const startTime=Date.now();
 perf.mark('native collector initialized');
 const researchCache=new SnapshotCache({ttlMs:15000}),historyCache=new SnapshotCache({ttlMs:5000});
-let marketTimer=null,liveTimer=null,perfTimer=null;
+let marketTimer=null,researchTimer=null,historyTimer=null,liveTimer=null,perfTimer=null;
 const liveClients=new Set();
 let liveSequence=0,lastLiveKey='',lastLiveHeartbeat=0;
 // One shared local sampler, independent of upstream API request budgets.
@@ -334,18 +338,20 @@ server.listen(port,'127.0.0.1',()=>{
  collector.start();
  const sample=()=>{perf.sample();void perf.sampleStorage({walletFile,nativeFile,journalFolder})};
  void sample();perfTimer=setInterval(sample,15000);perfTimer.unref?.();
- liveTimer=setInterval(publishLive,100);liveTimer.unref?.();
+ liveTimer=setInterval(()=>{if(liveClients.size)measure('live snapshot publication',publishLive)},100);liveTimer.unref?.();
  if(env.MI_OFFLINE!=='1'){
   marketTimer=setInterval(()=>{
-   void tokenRegistry.fetchMetadata();perf.time('native prune',()=>nativeStore.prune());perf.time('wallet research dispatch',()=>walletResearch.scan());perf.time('history maintenance',()=>walletHistory.auto());
+   void tokenRegistry.fetchMetadata();perf.time('native prune',()=>nativeStore.prune());
   },500);
-  marketTimer.unref?.();
+  researchTimer=setInterval(()=>measure('wallet research dispatch',()=>walletResearch.scan()),750);
+  historyTimer=setInterval(()=>measure('history maintenance',()=>walletHistory.auto()),500);
+  marketTimer.unref?.();researchTimer.unref?.();historyTimer.unref?.();
  }
 });
 let stopping=false;
 async function shutdown(){
  if(stopping)return;stopping=true;
- clearInterval(marketTimer);clearInterval(liveTimer);clearInterval(perfTimer);perf.close();
+ clearInterval(marketTimer);clearInterval(researchTimer);clearInterval(historyTimer);clearInterval(liveTimer);clearInterval(perfTimer);perf.close();
  for(const client of liveClients)client.end();liveClients.clear();
 
  tokenRegistry.close();
