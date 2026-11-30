@@ -291,3 +291,86 @@ The database/process-backed tests and full Node suite still require
 execution. GitHub CI reported failed jobs; log retrieval returned
 BlobNotFound and job step summaries were empty, so the cause is not
 verified. No measured live speedup or certified profitability is claimed.
+
+## MI.4C-DISC.3 — Historical wallet intelligence and audit repairs
+
+DISC.3A–I implementation is committed, with live acceptance pending.
+
+- Atomic worker index save/dirty removal; startup cleans already-current
+  dirty entries. Hot wallets retain monotonic stale snapshots but stale
+  records never qualify or enter current rankings. A hot wallet can use
+  a smaller batch. Existing wallet receipts and research remain intact.
+- Finalized getSignaturesForAddress pages (1,000 entries) persist their
+  head/backfill/refresh cursors and original signature metadata atomically.
+  The refresh head cannot advance if its prior anchor is missing. Anchor
+  gaps, pending/partial/unavailable jobs and retries are explicit.
+- Auto-track up to 25 high-activity/volume wallet addresses by default,
+  independently of manual watchlist/history selection. MI_HISTORY_AUTO_TARGETS
+  configures automatic target count (0–1000). Pausing a target prevents
+  further page scheduling and jobs exclusive to that paused target.
+- Finalized transaction details are stored separately from live receipts.
+  Slot-matched raw reconciliation evidence can be reused when a finalized
+  signature page confirms its identity. Historical events do not modify
+  live token prices or retroactively become live trade signals.
+- Exact BigInt lamport and raw token accounting. Use native decoded event,
+  matching participant/token balances, signer, and direct-swap instruction
+  evidence. Include wallet and touched owned-token account lamport changes
+  so internal rent and wrapped SOL movements are not counted twice.
+  Preserve event fee fields and actual network fee, without summing
+  possibly overlapping fee fields. Explicit external wallet transfers are
+  reported separately; no assumption that they are Jito tips. Strict FIFO
+  excludes these; a second conditional cash-flow estimate includes them.
+  Failed transaction fees are separately reported. No invented historical USD.
+- Account-level continuity and known opening inventory checks prevent
+  unmatched sales or unknown earlier basis from becoming zero-cost profit.
+  Missing transactions, unclassified disposals and same-slot ambiguity
+  break the known FIFO chain. Results are conditional SOL cash-flow P&L
+  for evidence-supported swaps, not verified lifetime net profit.
+- Separate read-only history analysis worker, durable revision-tagged
+  summaries, exact-size/cadence/reentry/holding-time fingerprints.
+  History analysis limit is 20,000 address signatures per wallet; larger
+  histories are reported as excluded rather than silently truncated.
+- A prospective research checkpoint requires positive chronological halves,
+  at least 30 matched sales on at least 10 mints, limited unresolved
+  disposals, and completed available address-list evidence. Seven-day
+  fixed follow-up and first 20 new-mint outcomes; prespecified nominal
+  alpha allocation .05/(ordinal*(ordinal+1)). No p-value before deadline
+  or while address history evidence is missing. These nominal tests
+  do not establish independent observations, full coverage or true net edge.
+- Wallets > History tracking / History & Costs shows recovery progress,
+  strict and transfer-inclusive P&L, raw fee/discontinuity diagnostics,
+  strategy fingerprints and prospective results. Manual history tracking
+  is local preference only, no trading.
+- Export command remains npm.cmd run mi:wallet:export. ZIP includes the
+  NDJSON database snapshot plus a verification JSON report. Replay verifies
+  checksum, counts, current gross research records, original receipt keys,
+  historical evidence from raw transactions, current history ledgers and
+  fingerprints. Stale records are reported, not counted as current.
+  The verifier uses a temporary disk-backed SQLite receipt index and
+  deletes it on exit. No API keys or environment files exported.
+
+Current scope is **wallet-address history**, not a guarantee of all
+owned token-account transfers or all-venue lifetime history. Historical
+balances do not prove full inventory. RPC availability, archive retention,
+coverage gaps and ambiguous instructions remain explicit blockers.
+Existing local RPC settings/defaults are not automatically raised.
+The configurable ceiling is now 600 requests/minute and 10,000,000/day;
+actual throughput remains serialized and provider-limited. Only use
+higher configured settings consistent with the desired provider usage.
+
+Acceptance:
+    npm.cmd run mi:history:test
+    npm.cmd run mi:performance:test
+    npm.cmd run mi:wallet:test
+    npm.cmd run mi:test
+    npm.cmd start
+    npm.cmd run mi:wallet:export
+
+Six new history tests were added. Eight isolated arithmetic/evidence
+checks passed with mocked decoded events and exact production reconciliation
+and accounting functions. Sixteen transformed JavaScript source files
+passed parsing. A real Node 22.16 SQLite isolated harness passed schema,
+revision, page checkpoint, anchor, dirty analysis and pause checks.
+The complete Node regression suite, actual native decoder fixtures,
+history worker, live provider recovery and Windows export wrapper remain
+to be executed locally; no full-suite certification is claimed.
