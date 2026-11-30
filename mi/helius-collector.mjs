@@ -469,7 +469,7 @@ export class HeliusCollector{
    }else{wire=await response.text();bytes=Buffer.byteLength(wire);if(bytes>cap)return result('RESPONSE_TOO_LARGE',[],'BODY_LIMIT')}
    bodyMs=performance.now()-bodyStart;
    const parseStart=performance.now();let data;
-   try{data=JSON.parse(wire)}catch{return result('INVALID_JSON',[],'JSON_PARSE')}
+   try{data=this.performanceTimer?this.performanceTimer('history RPC JSON parse',()=>JSON.parse(wire)):JSON.parse(wire)}catch{return result('INVALID_JSON',[],'JSON_PARSE')}
    parseMs=performance.now()-parseStart;
    if(batch.length>1&&!Array.isArray(data))return result('BATCH_UNSUPPORTED',[],'NON_ARRAY_BATCH');
    const reply=Array.isArray(data)?data:[data],byId=new Map(),duplicates=new Set();
