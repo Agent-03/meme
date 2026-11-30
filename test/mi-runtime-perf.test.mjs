@@ -11,6 +11,8 @@ import {compressJournalDay} from '../mi/journal-archive.mjs';
 import {WalletStore} from '../mi/wallet-store.mjs';
 import {WalletResearch} from '../mi/wallet-research.mjs';
 import {WalletHistory} from '../mi/wallet-history.mjs';
+import {HistoryScheduler} from '../mi/wallet-history-scheduler.mjs';
+import {SCHEDULER_SQL} from '../mi/wallet-history-scheduler-queries.mjs';
 import {base58Encode} from '../mi/native-decoder.mjs';
 const wallet='5'.repeat(44), now=1800000000000;
 const signature=i=>{const b=Buffer.alloc(64,7);b.writeUInt32LE(i);return base58Encode(b)};
@@ -81,4 +83,28 @@ test('PERF page tuning backs off database stalls without reducing configured RPC
  try{const r=h.fastRecovery,range={id:1};r.tunePage(range,{status:'OK',results:[{result:{data:Array(100).fill({})}}]},1000,500,true,100);
   assert.equal(r.tuneFor(1).limit,20);assert.equal(r.metrics.ingestBackpressure,1);assert.equal(r.maxPageSize,1000);assert.equal(r.fullSupported,true);
  }finally{await h.close();await research.close();store.close()}
+});
+
+test('PERF.9 scheduler selects on a read-only worker; stale candidate is rejected by current eligibility',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'mi-perf-scheduler-'));let store,research,h,scheduler;
+ try{
+  const file=join(dir,'wallet.sqlite');store=new WalletStore({file,now:()=>now});research=new WalletResearch({store,now:()=>now});
+  h=new WalletHistory({store,research,now:()=>now,autoLimit:0,recoveryOptions:{focusWallet:wallet}});h.track(wallet);
+  const sig=signature(1);h.st.insertSig.run(wallet,sig,1,null,null,now);h.st.insertJob.run(sig,1,1000,now);
+  scheduler=new HistoryScheduler(file);
+  const deadline=Date.now()+8000;
+  assert.equal(scheduler.poll('jobs',[now,now,10]),null);
+  let rows=null;while(rows===null&&Date.now()<deadline){await wait(20);rows=scheduler.poll('jobs',[now,now,10])}
+  assert.ok(rows);assert.equal(rows.length,1);assert.equal(rows[0].signature,sig);
+  assert.equal(h.fastRecovery.st.eligibleJob.get(sig,now,now,1).signature,sig);
+  h.st.finish.run('RECOVERED',1,now,sig);
+  assert.equal(h.fastRecovery.st.eligibleJob.get(sig,now,now,1),undefined);
+  assert.equal(scheduler.snapshot().queries.jobs.errors,0);
+  // A pending job covered by an active range must not compete with the range.
+  h.st.finish.run('PENDING',0,now,sig);
+  h.fastRecovery.st.rangeAdd.run(wallet,1,2,'OBSERVED');
+  assert.equal(h.fastRecovery.st.eligibleJob.get(sig,now,now,1),undefined);
+  assert.equal(h.fastRecovery.st.eligibleFallback.get(sig,now,1).signature,sig);
+  assert.ok(SCHEDULER_SQL.jobs.includes('NOT EXISTS'));
+ }finally{await scheduler?.close();await h?.close();await research?.close();store?.close();await rm(dir,{recursive:true,force:true})}
 });
