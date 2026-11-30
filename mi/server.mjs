@@ -76,7 +76,7 @@ const fullStream=env.MI_NATIVE_FULL_STREAM==='1';
 const walletFile=env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_WALLET_DB||'.data/mi4/wallets.sqlite');
 const walletStore=new WalletStore({file:walletFile});
 const walletResearch=new WalletResearch({store:walletStore,workerFile:walletFile===':memory:'?null:walletFile,workers:env.MI_RESEARCH_WORKERS===undefined?undefined:int(env.MI_RESEARCH_WORKERS,1,8,4)});
-const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25),workerFile:walletFile===':memory:'?null:walletFile});
+const walletHistory=new WalletHistory({store:walletStore,research:walletResearch,autoLimit:int(env.MI_HISTORY_AUTO_TARGETS,0,1000,25),workerFile:walletFile===':memory:'?null:walletFile,recoveryOptions:walletFile===':memory:'?null:{focusWallet:env.MI_HISTORY_FOCUS_WALLET,concurrency:int(env.MI_HISTORY_CONCURRENCY,1,32,8),batchSize:int(env.MI_HISTORY_BATCH_SIZE,1,100,10),pageSize:int(env.MI_HISTORY_PAGE_SIZE,1,1000,100),backlogLimit:int(env.MI_HISTORY_BACKLOG_LIMIT,1000,1000000,5000),fullPages:env.MI_HISTORY_FULL_PAGES!=='0'}});
 walletStore.onReceipt=r=>walletResearch.onReceipt(r);
 const native=new NativeMarket({registry:tokenRegistry,journal,store:nativeStore,walletStore,transport:fullStream?'FULL_TRANSACTION':'STANDARD_LOGS_WITH_BOUNDED_RPC',
  settings:{minMarketCapUsd:int(env.MI_ACTIVE_MIN_CAP_USD,1,1000000000,1000),
@@ -301,7 +301,7 @@ const server=createServer(async(req,res)=>{
  }
 });
 server.listen(port,'127.0.0.1',()=>{
- console.log('Meme Radar MI.4C-DISC.3 native token console: http://127.0.0.1:'+server.address().port);
+ console.log('Meme Radar MI.4C-DISC.3R native token console: http://127.0.0.1:'+server.address().port);
  console.log('Native Solana transport: '+(fullStream?'full transactions (plan entitlement required)':'standard logs + bounded RPC')+'; no third-party market APIs or orders.');
  console.log(env.HELIUS_API_KEY&&env.MI_OFFLINE!=='1'?
   'Helius credentials loaded locally (never displayed).':
