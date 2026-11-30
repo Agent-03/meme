@@ -1,4 +1,5 @@
 // DISC.3R: native full-history pages + standard RPC batch fallback.
+import {OwnedAccountRecovery} from './wallet-history-owned-recovery.mjs';
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const integer=x=>Number.isSafeInteger(x)&&x>=0;
@@ -25,6 +26,7 @@ export class HistoryRecovery{
    "CREATE INDEX IF NOT EXISTS wallet_history_order_slot ON wallet_history_order(slot,transaction_index);"+
    "UPDATE wallet_history_jobs SET status='PENDING' WHERE status='INFLIGHT'; UPDATE wallet_history_block_jobs SET status='PENDING' WHERE status='INFLIGHT';"
   );
+  this.ownedRecovery=new OwnedAccountRecovery(this);
   const q=s=>this.db.prepare(s);
   this.st={
    focus:q("UPDATE wallet_history_targets SET priority=1000,reason='FOCUS_RESEARCH_WALLET' WHERE wallet=? AND enabled=1 AND priority<1000"),
@@ -44,7 +46,7 @@ export class HistoryRecovery{
    bump:q('UPDATE wallet_history_revision SET revision=revision+1 WHERE wallet IN (SELECT wallet FROM wallet_history_signatures WHERE signature=?)'),
    owned:q('INSERT INTO wallet_history_owned_accounts VALUES(?,?,?,?,?) ON CONFLICT(wallet,account,mint) DO UPDATE SET first_slot=MIN(first_slot,excluded.first_slot),last_slot=MAX(last_slot,excluded.last_slot)'),
    jobs:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) AND NOT EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_ranges r ON r.wallet=s.wallet AND r.done=0 AND r.next_at<=? AND j.slot BETWEEN r.lo AND r.hi WHERE s.signature=j.signature) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
-   jobsFallback:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
+   jobsFallback:q("SELECT j.* FROM wallet_history_jobs j WHERE j.status='PENDING' AND j.next_at<=? AND (EXISTS(SELECT 1 FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE s.signature=j.signature AND t.enabled=1) OR EXISTS(SELECT 1 FROM wallet_history_account_candidates c JOIN wallet_history_targets t ON t.wallet=c.wallet WHERE c.signature=j.signature AND t.enabled=1 AND c.status IN ('PENDING_OWNER_PROOF','UNRESOLVED_OWNER'))) ORDER BY j.priority DESC,j.slot,j.signature LIMIT ?"),
    state:q('SELECT status,attempts FROM wallet_history_jobs WHERE signature=?'),
    claim:q("UPDATE wallet_history_jobs SET status='INFLIGHT' WHERE signature=? AND status='PENDING'"),
    missing:q("SELECT COUNT(*) AS n FROM wallet_history_signatures s JOIN wallet_history_targets t ON t.wallet=s.wallet LEFT JOIN wallet_history_evidence e ON e.wallet=s.wallet AND e.signature=s.signature AND e.version=? WHERE s.signature=? AND t.enabled=1 AND e.signature IS NULL"),
@@ -114,7 +116,7 @@ export class HistoryRecovery{
    const b=this.st.blockGet.get(slot);
    if(b){const block=JSON.parse(b.record),i=block.signatures.indexOf(signature);if(i>=0)this.order(signature,slot,i,'FINALIZED_BLOCK_SIGNATURES')}
   }
-  let partial=false;
+  let partial=this.ownedRecovery.prove(tx,signature,slot);
   for(const p of this.h.st.participants.all(signature)){
    if(p.slot!==slot||!this.h.addEvidence(tx,p.wallet,signature,slot)){partial=true;continue}
    for(const side of [tx.meta.preTokenBalances,tx.meta.postTokenBalances])for(const b of side||[]){
@@ -209,6 +211,7 @@ export class HistoryRecovery{
     }
    },()=>{for(const b of blocks)this.db.prepare("UPDATE wallet_history_block_jobs SET status='PENDING',next_at=? WHERE slot=? AND status='INFLIGHT'").run(this.now()+30000,b.slot)});
   }
+  if((!this.fullPages||!this.fullSupported)&&turn%8===0&&this.st.pending.get().n<this.backlogLimit&&this.ownedRecovery.dispatch(collector,kinds))return true;
   const jobs=this.fullPages&&this.fullSupported?this.st.jobs.all(now,now,batch):this.st.jobsFallback.all(now,batch);
   const fetch=[];
   for(const task of jobs){
@@ -237,6 +240,7 @@ export class HistoryRecovery{
   // Standard signature-only discovery is a fallback, never grow the queue
   // faster than it can be drained. Existing cursor is preserved.
   if(this.st.pending.get().n<this.backlogLimit&&!kinds.includes('legacy')&&(!this.fullPages||!this.fullSupported||!this.st.rangeReady.all(now).length)){
+   if((!this.fullPages||!this.fullSupported)&&this.ownedRecovery.dispatch(collector,kinds))return true;
    const t=this.h.st.pageRefresh.get(now)||this.h.st.pageBack.get(now);
    if(t){const id=++this.seq;this.active.set(id,{kind:'legacy',started:now});const p=this.h.tick(collector,{discoverOnly:true}).catch(()=>{this.metrics.errors++}).finally(()=>this.active.delete(id));this.active.get(id).promise=p;return true}
   }
@@ -245,7 +249,7 @@ export class HistoryRecovery{
  snapshot(){
   const now=this.now();
   if(!this.statusCache||now-this.lastStatus>=1000){
-   this.lastStatus=now;this.statusCache={...this.st.totals.get(),pending:this.st.pending.get().n,rangesDetail:this.st.rangeList.all(),focus:this.focus?{wallet:this.focus,...this.st.focusCounts.get(this.focus,this.focus,this.h.version,this.focus)}:null};
+   this.lastStatus=now;this.statusCache={...this.st.totals.get(),pending:this.st.pending.get().n,rangesDetail:this.st.rangeList.all(),ownedFallback:this.ownedRecovery.snapshot(),focus:this.focus?{wallet:this.focus,...this.st.focusCounts.get(this.focus,this.focus,this.h.version,this.focus)}:null};
   }
   const elapsed=Math.max(1,now-this.started);
   return {version:RECOVERY_VERSION,...this.statusCache,concurrency:this.concurrency,inflight:this.active.size,batchSize:this.batchSize,fullPageSize:this.pageSize,fullSupported:this.fullPages&&this.fullSupported,batchSupported:this.batchSupported,finalizedSlot:this.finalizedSlot,backlogLimit:this.backlogLimit,discoveryPaused:this.statusCache.pending>=this.backlogLimit,elapsedMs:elapsed,transactionsPerSecond:1000*(this.metrics.fullTransactions+this.metrics.batchTransactions)/elapsed,...this.metrics};
