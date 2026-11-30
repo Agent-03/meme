@@ -35,19 +35,20 @@ fn regular(path:&Path)->Result<()>{
     Ok(())
 }
 fn sync_dir(path:&Path)->Result<()>{File::open(path)?.sync_all()?;Ok(())}
-fn atomic_create(root:&Path,name:&str,bytes:&[u8])->Result<()>{
+fn atomic_publish(root:&Path,name:&str,bytes:&[u8],replace:bool)->Result<()>{
     let final_path=root.join(name);
-    require(!final_path.exists(),"archive object already exists")?;
+    if replace{regular(&final_path)?;}else{require(!final_path.exists(),"archive object already exists")?;}
     let nonce=SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
     let pending=root.join(format!(".pending-{}-{nonce}",std::process::id()));
     let mut f=OpenOptions::new().write(true).create_new(true).open(&pending)?;
     f.write_all(bytes)?;f.sync_all()?;drop(f);
     // Only the archive lock owner may publish. Pending files are not commits.
-    require(!final_path.exists(),"archive object already exists")?;
+    if replace{regular(&final_path)?;}else{require(!final_path.exists(),"archive object already exists")?;}
     fs::rename(&pending,&final_path)?;
     sync_dir(root)?;
     Ok(())
 }
+fn atomic_create(root:&Path,name:&str,bytes:&[u8])->Result<()>{atomic_publish(root,name,bytes,false)}
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
 struct Manifest{
@@ -151,7 +152,14 @@ fn read_segment(path:&Path,previous:u64,prev_hash:[u8;32])->Result<Segment>{
         raw_bytes,plain_bytes:n as u64,stored_bytes:(FILE_HEADER+compressed_n) as u64,plain_sha256:hex::encode(plain_hash)},
         records,digest:plain_hash})
 }
-struct Archive{root:PathBuf,manifest:Manifest,_lock:File}
+#[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Head{last_id:u64,plain_sha256:String,records:u64,segments:u64}
+impl Head{
+    fn initial(after:u64)->Self{Self{last_id:after,plain_sha256:hex::encode(ZERO),records:0,segments:0}}
+    fn from_scan(scan:&Scan)->Self{Self{last_id:scan.last_id,plain_sha256:hex::encode(scan.last_hash),records:scan.records,segments:scan.segments}}
+}
+struct Archive{root:PathBuf,manifest:Manifest,head:Head,_lock:File}
 impl Archive{
     fn open(root:&Path,initial:Option<&Manifest>)->Result<Self>{
         if !root.exists(){
@@ -183,14 +191,27 @@ impl Archive{
         require((manifest.initial_after==0)==manifest.initial_hash.is_none(),"invalid manifest boundary")?;
         if let Some(h)=&manifest.initial_hash{parse_hash(h)?;}
         if let Some(initial)=initial{require(&manifest==initial,"source or initial boundary changed")?;}
-        Ok(Self{root,manifest,_lock:lock})
+        let head_path=root.join("head.json");
+        if !head_path.exists(){
+            require(initial.is_some(),"archive committed head missing")?;
+            for entry in fs::read_dir(&root)?{
+                require(!entry?.file_name().to_string_lossy().starts_with("segment-"),"head missing with published segments")?;
+            }
+            atomic_create(&root,"head.json",&serde_json::to_vec_pretty(&Head::initial(manifest.initial_after))?)?;
+        }
+        regular(&head_path)?;
+        require(fs::metadata(&head_path)?.len()<=64*1024,"head bound")?;
+        let head:Head=serde_json::from_slice(&fs::read(head_path)?)?;
+        parse_hash(&head.plain_sha256)?;
+        require(head.last_id>=manifest.initial_after,"head before initial boundary")?;
+        Ok(Self{root,manifest,head,_lock:lock})
     }
     fn segments(&self)->Result<(Vec<PathBuf>,usize)>{
         let mut paths=Vec::new();let mut pending=0;
         for entry in fs::read_dir(&self.root)?{
             let entry=entry?;let name=entry.file_name();let name=name.to_str().ok_or_else(||invalid("non UTF8 archive filename"))?;
             match name{
-                "manifest.json"|".archive.lock"=>{},
+                "manifest.json"|"head.json"|".archive.lock"=>{},
                 _ if name.starts_with(".pending-")=>{regular(&entry.path())?;pending+=1;},
                 _ if name.starts_with("segment-")&&name.ends_with(".zst")=>{regular(&entry.path())?;paths.push(entry.path());},
                 _=>return Err(invalid("unknown archive object")),
@@ -198,23 +219,32 @@ impl Archive{
         }
         paths.sort();Ok((paths,pending))
     }
-    fn scan(&self,mut visit:impl FnMut(&Segment)->Result<()>)->Result<Scan>{
+    fn scan(&self,allow_uncommitted_tail:bool,mut visit:impl FnMut(&Segment)->Result<()>)->Result<Scan>{
         let (paths,pending)=self.segments()?;
         let mut scan=Scan{last_id:self.manifest.initial_after,pending_files:pending,..Scan::default()};
+        let mut found_head=self.head==Head::initial(self.manifest.initial_after);
         for path in paths{
             let segment=read_segment(&path,scan.last_id,scan.last_hash)?;
             visit(&segment)?;
             scan.last_id=segment.info.last_id;scan.last_hash=segment.digest;
             scan.records+=segment.info.records as u64;scan.raw_bytes+=segment.info.raw_bytes;
             scan.stored_bytes+=segment.info.stored_bytes;scan.segments+=1;
+            if Head::from_scan(&scan)==self.head{found_head=true;}
         }
+        require(found_head,"committed archive head missing or changed")?;
+        scan.uncommitted_segments=scan.segments.saturating_sub(self.head.segments);
+        require(allow_uncommitted_tail||scan.uncommitted_segments==0,"uncommitted published tail; resume export against original source")?;
         Ok(scan)
+    }
+    fn advance_head(&mut self,head:Head)->Result<()>{
+        atomic_publish(&self.root,"head.json",&serde_json::to_vec_pretty(&head)?,true)?;
+        self.head=head;Ok(())
     }
 }
 #[derive(Default,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Scan{
-    last_id:u64,#[serde(skip)]last_hash:[u8;32],records:u64,raw_bytes:u64,stored_bytes:u64,segments:u64,pending_files:usize,
+    last_id:u64,#[serde(skip)]last_hash:[u8;32],records:u64,raw_bytes:u64,stored_bytes:u64,segments:u64,pending_files:usize,uncommitted_segments:u64,
 }
 #[derive(Default,Serialize)]
 #[serde(rename_all="camelCase")]
@@ -238,7 +268,7 @@ fn source_compare(source:&Source,segment:&Segment,replay:&mut Replay)->Result<()
         if p.kind!=kind||p.signature!=signature||p.slot!=slot||p.status!=status||p.report!=report||p.events.len() as u64!=events||p.rejected as u64!=rejected{
             replay.decoder_mismatches+=1;
         }
-        if events>0||!p.events.is_empty(){
+        {
             let mut es=source.db.prepare_cached("SELECT ordinal,program,name,schema_blob,payload_hex,event_json FROM events WHERE receipt_id=?1 ORDER BY ordinal")?;
             let mut er=es.query([id])?;
             for (ordinal,e) in p.events.iter().enumerate(){
@@ -266,10 +296,11 @@ pub fn export(source_dir:&Path,root:&Path,after:u64,limit:u64)->Result<()>{
     let started=Instant::now();let source=Source::open(source_dir)?;
     // Do not allow the archive to masquerade as the live evidence directory.
     require(root.canonicalize().ok().as_deref()!=source.path.parent(),"archive must be separate from source directory")?;
-    let manifest=source.boundary(after)?;let archive=Archive::open(root,Some(&manifest))?;
+    let manifest=source.boundary(after)?;let mut archive=Archive::open(root,Some(&manifest))?;
     let mut parity=Replay::default();
-    let prior=archive.scan(|s|source_compare(&source,s,&mut parity))?;
+    let prior=archive.scan(true,|s|source_compare(&source,s,&mut parity))?;
     require(parity.source_mismatches==0&&parity.decoder_mismatches==0&&parity.event_row_mismatches==0&&parity.records==prior.records,"existing archive parity failed")?;
+    if prior.uncommitted_segments>0{archive.advance_head(Head::from_scan(&prior))?;}
     let mut cursor=prior.last_id;let mut prev_hash=prior.last_hash;
     let mut remaining=limit;let mut written=0_u64;let mut raw_bytes=0_u64;let mut stored_bytes=0_u64;
     let mut gzip_bytes=0_u64;let mut zstd_ms=0.0;let mut gzip_ms=0.0;let mut segments=0_u64;
@@ -294,7 +325,12 @@ pub fn export(source_dir:&Path,root:&Path,after:u64,limit:u64)->Result<()>{
         atomic_create(&archive.root,&name,&data)?;
         let checked=read_segment(&archive.root.join(&name),cursor,prev_hash)?;
         require(checked.records.len()==records.len()&&checked.records.iter().zip(&records).all(|(a,b)|a.id==b.id&&a.sha==b.sha&&a.raw==b.raw),"published segment readback failed")?;
-        // Acknowledge only after file fsync, directory fsync and readback.
+        // Publish a durable committed watermark only after segment readback.
+        // A crash between segment and head publication leaves an orphan tail
+        // which can only be adopted after source and decoder parity.
+        let new_head=Head{last_id:checked.info.last_id,plain_sha256:hex::encode(checked.digest),
+            records:prior.records+written+records.len() as u64,segments:prior.segments+segments+1};
+        archive.advance_head(new_head)?;
         cursor=checked.info.last_id;prev_hash=checked.digest;
         written+=records.len() as u64;remaining-=records.len() as u64;
         raw_bytes+=checked.info.raw_bytes;stored_bytes+=checked.info.stored_bytes;segments+=1;
@@ -307,11 +343,11 @@ pub fn export(source_dir:&Path,root:&Path,after:u64,limit:u64)->Result<()>{
         "gzipComparableBytes":gzip_bytes,"zstdCompressionMs":zstd_ms,"gzipCompressionMs":gzip_ms,
         "zstdReductionPct":if raw_bytes>0{Some(100.0*(1.0-stored_bytes as f64/raw_bytes as f64))}else{None},
         "elapsedSeconds":elapsed,"newRecordsPerSecond":written as f64/elapsed.max(0.000001),
-        "ignoredPendingFiles":prior.pending_files,"sourceModified":false,"liveCutover":false}))
+        "ignoredPendingFiles":prior.pending_files,"adoptedSourceVerifiedSegments":prior.uncommitted_segments,"sourceModified":false,"liveCutover":false}))
 }
 pub fn verify(root:&Path)->Result<()>{
     let archive=Archive::open(root,None)?;
-    let scan=archive.scan(|_|Ok(()))?;
+    let scan=archive.scan(false,|_|Ok(()))?;
     report(serde_json::json!({"phase":"RUST.5S.2","scope":"ARCHIVE_INTERNAL_INTEGRITY","manifest":archive.manifest,
         "scan":scan,"passed":scan.records>0,"sourceParityVerified":false}))?;
     require(scan.records>0,"archive has no committed records")
@@ -319,7 +355,7 @@ pub fn verify(root:&Path)->Result<()>{
 pub fn verify_source(source_dir:&Path,root:&Path)->Result<()>{
     let source=Source::open(source_dir)?;let archive=Archive::open(root,None)?;source_binding(&source,&archive)?;
     let start=Instant::now();let mut replay=Replay::default();
-    let scan=archive.scan(|s|source_compare(&source,s,&mut replay))?;
+    let scan=archive.scan(false,|s|source_compare(&source,s,&mut replay))?;
     let passed=scan.records>0&&replay.records==scan.records&&replay.source_mismatches==0&&replay.decoder_mismatches==0&&replay.event_row_mismatches==0;
     report(serde_json::json!({"phase":"RUST.5S.2","scope":"ARCHIVE_SOURCE_AND_DECODER_PARITY",
         "scan":scan,"replay":replay,"elapsedSeconds":start.elapsed().as_secs_f64(),"passed":passed,
@@ -330,13 +366,13 @@ pub fn verify_source(source_dir:&Path,root:&Path)->Result<()>{
 /// raw-payload database. Output contains segment ranges and checksums only.
 pub fn index(root:&Path)->Result<()>{
     let archive=Archive::open(root,None)?;
-    let mut out=Vec::new();let scan=archive.scan(|s|{out.push(s.info.clone());Ok(())})?;
+    let mut out=Vec::new();let scan=archive.scan(false,|s|{out.push(s.info.clone());Ok(())})?;
     report(serde_json::json!({"manifest":archive.manifest,"scan":scan,"segments":out}))
 }
 /// Exact bytes, no newline normalization; validate the complete chain before output.
 pub fn get(root:&Path,id:u64,mut out:impl Write)->Result<()>{
     let archive=Archive::open(root,None)?;let mut raw=None;
-    archive.scan(|s|{if let Some(r)=s.records.iter().find(|r|r.id==id){raw=Some(r.raw.clone());}Ok(())})?;
+    archive.scan(false,|s|{if let Some(r)=s.records.iter().find(|r|r.id==id){raw=Some(r.raw.clone());}Ok(())})?;
     out.write_all(&raw.ok_or_else(||invalid("receipt not archived"))?)?;out.flush()?;Ok(())
 }
 
@@ -348,30 +384,43 @@ mod tests{
         initial_after:0,initial_hash:None,first_source_id:1,first_source_hash:hex::encode(hash(b"fixture"))}}
     #[test]
     fn exact_binary_roundtrip_and_chain(){
-        let dir=tempfile::tempdir().unwrap();let a=Archive::open(dir.path(),Some(&manifest())).unwrap();
+        let dir=tempfile::tempdir().unwrap();let mut a=Archive::open(dir.path(),Some(&manifest())).unwrap();
         let first=encode_body(0,ZERO,&[rec(1,b"line\n\0\xff"),rec(3,b"{}")]).unwrap();
         atomic_create(&a.root,&filename(1,3),&encode_file(&first).unwrap()).unwrap();
         let second=encode_body(3,hash(&first),&[rec(4,b"malformed")]).unwrap();
         atomic_create(&a.root,&filename(4,4),&encode_file(&second).unwrap()).unwrap();
-        let scan=a.scan(|_|Ok(())).unwrap();assert_eq!((scan.records,scan.last_id,scan.segments),(3,4,2));
+        let orphan=a.scan(true,|_|Ok(())).unwrap();assert_eq!(orphan.uncommitted_segments,2);
+        assert!(a.scan(false,|_|Ok(())).is_err());
+        a.advance_head(Head::from_scan(&orphan)).unwrap();
+        let scan=a.scan(false,|_|Ok(())).unwrap();assert_eq!((scan.records,scan.last_id,scan.segments),(3,4,2));
         drop(a);let mut raw=Vec::new();get(dir.path(),1,&mut raw).unwrap();assert_eq!(raw,b"line\n\0\xff");
     }
     #[test]
     fn pending_file_never_committed_and_corruption_detected(){
-        let dir=tempfile::tempdir().unwrap();let a=Archive::open(dir.path(),Some(&manifest())).unwrap();
+        let dir=tempfile::tempdir().unwrap();let mut a=Archive::open(dir.path(),Some(&manifest())).unwrap();
         fs::write(a.root.join(".pending-test"),b"partial").unwrap();
         let body=encode_body(0,ZERO,&[rec(1,b"{}")]).unwrap();let mut data=encode_file(&body).unwrap();
         atomic_create(&a.root,&filename(1,1),&data).unwrap();
-        let scan=a.scan(|_|Ok(())).unwrap();assert_eq!((scan.records,scan.pending_files),(1,1));
+        let candidate=a.scan(true,|_|Ok(())).unwrap();a.advance_head(Head::from_scan(&candidate)).unwrap();
+        let scan=a.scan(false,|_|Ok(())).unwrap();assert_eq!((scan.records,scan.pending_files),(1,1));
         let last=data.len()-1;data[last]^=1;fs::write(a.root.join(filename(1,1)),data).unwrap();
-        assert!(a.scan(|_|Ok(())).is_err());
+        assert!(a.scan(false,|_|Ok(())).is_err());
+    }
+    #[test]
+    fn missing_committed_tail_refused(){
+        let dir=tempfile::tempdir().unwrap();let mut a=Archive::open(dir.path(),Some(&manifest())).unwrap();
+        let body=encode_body(0,ZERO,&[rec(1,b"{}")]).unwrap();
+        atomic_create(&a.root,&filename(1,1),&encode_file(&body).unwrap()).unwrap();
+        let scan=a.scan(true,|_|Ok(())).unwrap();a.advance_head(Head::from_scan(&scan)).unwrap();
+        fs::remove_file(a.root.join(filename(1,1))).unwrap();
+        assert!(a.scan(true,|_|Ok(())).is_err());
     }
     #[test]
     fn missing_predecessor_and_bad_hash_refused(){
         let dir=tempfile::tempdir().unwrap();let a=Archive::open(dir.path(),Some(&manifest())).unwrap();
         let body=encode_body(1,[4;32],&[rec(2,b"{}")]).unwrap();
         atomic_create(&a.root,&filename(2,2),&encode_file(&body).unwrap()).unwrap();
-        assert!(a.scan(|_|Ok(())).is_err());
+        assert!(a.scan(false,|_|Ok(())).is_err());
         let mut r=rec(1,b"{}");r.sha=ZERO;assert!(encode_body(0,ZERO,&[r]).is_err());
     }
     #[test]
