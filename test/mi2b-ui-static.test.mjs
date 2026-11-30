@@ -35,7 +35,7 @@ test('compact cards and source-verified labels do not fabricate images or USD va
 });
 test('native watch route is a local preference, and no external market providers run',()=>{
  assert.match(server,/MI_NATIVE_FULL_STREAM==='1'/);
- assert.match(server,/onFullTransaction:\(tx,ctx\)=>native\.ingestTransaction\(tx,ctx\)/);
+ assert.match(server,/onFullTransaction:\(tx,ctx\)=>\{\s*native\.ingestTransaction\(tx,ctx\);\s*walletResearch\.acceptTransaction\(tx,ctx\)\s*\}/);
  assert.doesNotMatch(server,/LaunchFeed|fetchMarket\(|fetchBuyerActivity\(/);
  assert.match(server,/dexEnabled:false,buyerEnabled:false/);
  assert.match(server,/tradeSubscriptionRequested:/);
