@@ -10,6 +10,7 @@ export class OwnedAccountRecovery{
   this.r=recovery;this.h=recovery.h;this.db=recovery.db;this.now=recovery.now;
   this.db.exec(
    "CREATE TABLE IF NOT EXISTS wallet_history_owned_snapshots(wallet TEXT NOT NULL,program TEXT NOT NULL,slot INTEGER,record TEXT,next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(wallet,program));"+
+   "CREATE TABLE IF NOT EXISTS wallet_history_owned_snapshot_receipts(wallet TEXT NOT NULL,program TEXT NOT NULL,slot INTEGER NOT NULL,record TEXT NOT NULL,at INTEGER NOT NULL,PRIMARY KEY(wallet,program,slot));"+
    "CREATE TABLE IF NOT EXISTS wallet_history_account_scan(wallet TEXT NOT NULL,account TEXT NOT NULL,mint TEXT NOT NULL,head TEXT,back_cursor TEXT,back_done INTEGER NOT NULL DEFAULT 0,refresh_cursor TEXT,refresh_head TEXT,refresh_anchor TEXT,next_at INTEGER NOT NULL DEFAULT 0,gaps INTEGER NOT NULL DEFAULT 0,pages INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(wallet,account,mint));"+
    "CREATE TABLE IF NOT EXISTS wallet_history_account_candidates(wallet TEXT NOT NULL,account TEXT NOT NULL,mint TEXT NOT NULL,signature TEXT NOT NULL,slot INTEGER NOT NULL,block_time INTEGER,err TEXT,status TEXT NOT NULL,PRIMARY KEY(wallet,account,mint,signature));"+
    "CREATE INDEX IF NOT EXISTS wallet_history_account_candidate_signature ON wallet_history_account_candidates(signature,status);"+
@@ -19,6 +20,7 @@ export class OwnedAccountRecovery{
   this.st={
    snapshotAdd:q('INSERT OR IGNORE INTO wallet_history_owned_snapshots(wallet,program) VALUES(?,?)'),
    snapshotReady:q("SELECT s.*,t.priority FROM wallet_history_owned_snapshots s JOIN wallet_history_targets t ON t.wallet=s.wallet WHERE t.enabled=1 AND s.next_at<=? ORDER BY t.priority DESC,s.next_at LIMIT 32"),
+   snapshotReceipt:q('INSERT OR IGNORE INTO wallet_history_owned_snapshot_receipts VALUES(?,?,?,?,?)'),
    snapshotPut:q('UPDATE wallet_history_owned_snapshots SET slot=?,record=?,next_at=? WHERE wallet=? AND program=?'),
    snapshotRetry:q('UPDATE wallet_history_owned_snapshots SET next_at=? WHERE wallet=? AND program=?'),
    scanSeed:q('INSERT OR IGNORE INTO wallet_history_account_scan(wallet,account,mint) SELECT wallet,account,mint FROM wallet_history_owned_accounts'),
@@ -50,7 +52,9 @@ export class OwnedAccountRecovery{
   }
   this.h.atomic(()=>{
    for(const x of rows)this.r.st.owned.run(task.wallet,x.pubkey,x.account.data.parsed.info.mint,slot,slot);
-   this.st.snapshotPut.run(slot,JSON.stringify(result),this.now()+300000,task.wallet,task.program);
+   const record=JSON.stringify(result);
+   this.st.snapshotReceipt.run(task.wallet,task.program,slot,record,this.now());
+   this.st.snapshotPut.run(slot,record,this.now()+300000,task.wallet,task.program);
    this.st.scanSeed.run();
   });this.metrics.ownerSnapshots++;
  }
