@@ -16,32 +16,64 @@ let offset=0,selected=null,listBusy=false,requestId=0,compareId=0;
 const entries=new Map();
 function stat(label,value){const d=node('div',undefined,'stat');d.append(node('small',label),node('strong',value));return d}
 function row(a,b,c){const e=node('div',undefined,'row');e.append(node('span',a),node('span',b),node('span',c));return e}
+let watching=new Set(),research=null;
+async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
+function watchLabel(){const b=$('watchWallet');b.disabled=!selected;b.textContent=watching.has(selected)?'Unwatch':'Watch'}
+function researchRows(mode,r){
+ if(mode==='watch')return r.watch.map(w=>({wallet:w.wallet,subtitle:w.lastSeen?'Last seen '+date(w.lastSeen):'Awaiting observations',value:'WATCHED'}));
+ if(mode==='clusters')return r.clusters.flatMap((g,i)=>g.members.map(wallet=>({wallet,subtitle:'Cluster '+(i+1)+' · '+g.members.length+' members',value:pct(g.minimumSimilarity)+' min similarity'})));
+ return (r[mode]||[]).map(w=>({wallet:w.wallet,subtitle:fmt(w.observations)+' receipts · '+fmt(w.mints)+' tokens',
+  value:mode==='whales'?usd(w.whale?.usd)+' gross':mode==='systematic'?quoteAmount(w.fixedSize):mode==='fast'?fmt(w.rate)+' tx/min':usd(w.qualification?.grossPnlUsd)+' gross'}));
+}
 async function refresh(){
  if(listBusy)return;listBusy=true;
- const initialOffset=offset,sort=$('sort').value;
+ const initialOffset=offset,sort=$('sort').value,standard=['recent','volume'].includes(sort);
  try{
-  const [status,data]=await Promise.all([get('/api/mi/status'),get('/api/mi/wallets?sort='+sort+'&limit=50&offset='+initialOffset)]);
+  const [status,r,data]=await Promise.all([get('/api/mi/status'),get('/api/mi/wallet-research'),standard?get('/api/mi/wallets?sort='+sort+'&limit=50&offset='+initialOffset):Promise.resolve(null)]);
   if(initialOffset!==offset||sort!==$('sort').value)return;
+  research=r;watching=new Set(r.watch.map(w=>w.wallet));watchLabel();
   const w=status.walletIntelligence||{};
-  $('walletCount').textContent=fmt(w.wallets);$('receiptCount').textContent=fmt(w.receipts);$('segmentCount').textContent=fmt(w.segments);
+  $('walletCount').textContent=fmt(w.wallets);$('receiptCount').textContent=fmt(w.receipts);
+  $('indexedCount').textContent=fmt(r.scannedWallets);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
+  $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);
   $('capture').textContent=w.connected?'CONNECTED':'OFFLINE';
+  const items=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
+  $('listNote').textContent=standard?'Observed native participants':sort==='leaderboard'?'Gross research candidates, not verified winners':sort==='clusters'?'Bounded descriptive clusters, not ownership links':sort==='whales'?'Gross transaction buy events ≥ $1,000; reconcile to inspect balances':sort==='watch'?'Monitored through existing native observations':'Descriptive research patterns';
   const keep=new Set();
-  for(const item of data.wallets){
+  for(const [index,item] of items.entries()){
    keep.add(item.wallet);let b=entries.get(item.wallet);
    if(!b){b=node('button',undefined,'wallet');b.type='button';b.addEventListener('click',()=>inspect(item.wallet));entries.set(item.wallet,b)}
-   const label=short(item.wallet)+' · '+fmt(item.buys)+' B / '+fmt(item.sells)+' S';
-   const value=usd(item.observedGrossVolumeUsd);
-   const text=label+' | '+value;
-   if(b.dataset.value!==text){b.dataset.value=text;b.replaceChildren(node('span',label),node('span',value))}
+   const label=short(item.wallet),value=item.value,text=label+'|'+item.subtitle+'|'+value+'|'+watching.has(item.wallet);
+   if(b.dataset.value!==text){b.dataset.value=text;const left=node('span',undefined,'wallet-text');left.append(node('strong',label+(watching.has(item.wallet)?' ★':'')),node('small',item.subtitle));b.replaceChildren(left,node('span',value,'wallet-value'))}
    b.classList.toggle('active',selected===item.wallet);b.title=item.wallet;
-   $('walletList').append(b);
+   const target=$('walletList').children[index];if(target!==b)$('walletList').insertBefore(b,target||null);
   }
   for(const [key,b] of entries)if(!keep.has(key)){b.remove();entries.delete(key)}
-  $('prev').disabled=offset===0;$('next').disabled=data.wallets.length<50;$('page').textContent=String(offset/50+1);
+  $('prev').disabled=!standard||offset===0;$('next').disabled=!standard||items.length<50;$('page').textContent=standard?String(offset/50+1):fmt(items.length)+' results';
  }catch{$('capture').textContent='API UNAVAILABLE'}finally{listBusy=false}
 }
+let reconId=0;
+async function refreshRecon(){
+ const address=selected,id=++reconId;if(!address)return;
+ $('refreshRecon').disabled=true;
+ try{
+  const d=await get('/api/mi/wallet-reconciliation?address='+encodeURIComponent(address));
+  if(id!==reconId||address!==selected)return;
+  $('reconStatus').textContent=d.records.length+' confirmed transaction records · transaction-wide account changes only.';
+  $('recon').replaceChildren(...d.records.map(r=>{
+   const card=node('div',undefined,'recon-card');
+   card.append(node('strong',short(r.signature)+' · slot '+r.slot),node('p','Native lamport change: '+(r.walletNativeLamportDelta??'Unknown')),
+    node('p','Network fee (wallet payer): '+(r.networkFeeLamports??'Not attributed')+' lamports'),
+    node('p','Token deltas: '+(r.tokenDeltas.map(x=>short(x.mint)+' '+x.delta+' raw (decimals '+x.decimals+')').join(' | ')||'None attributed')),
+    node('p',r.tokenEvidencePartial?'Partial token balance evidence':'Token account balance evidence present','notice'),node('p',r.note,'notice'));
+   return card;
+  }));
+  if(!d.records.length)$('recon').append(node('p','No confirmed account changes yet. Request verification from a receipt or wait for automatic enrichment.','notice'));
+ }catch{if(id===reconId)$('reconStatus').textContent='Reconciliation unavailable.'}
+ finally{if(id===reconId&&address===selected)$('refreshRecon').disabled=false}
+}
 async function inspect(address){
- selected=address;$('refreshProfile').disabled=false;$('address').value=address;const id=++requestId;
+ selected=address;watchLabel();$('refreshProfile').disabled=false;$('refreshRecon').disabled=false;reconId++;$('recon').replaceChildren();$('qualification').replaceChildren();$('address').value=address;const id=++requestId;
  $('selected').textContent=address;$('detailStatus').textContent='Reading observed receipts…';
  $('stats').replaceChildren();$('positions').replaceChildren();$('receipts').replaceChildren();
  $('behavior').replaceChildren();$('patterns').replaceChildren();$('similar').replaceChildren();
@@ -55,6 +87,8 @@ async function inspect(address){
    ['Priced matched sales',fmt(d.pricedMatchedSells)],['Unmatched sales',fmt(d.unmatchedSells)],['Unpriced matches',fmt(d.unpricedMatches)],
    ['Ambiguous groups',fmt(d.ambiguousGroups)],['Open gross mark',usd(d.observedUnrealizedGrossUsd)],['Net P&L','UNVERIFIED']
   ].map(([l,v])=>stat(l,v)));
+  const q=d.research?.qualification;
+  if(q)$('qualification').replaceChildren(...[['Status',q.status],['Matched sales',fmt(q.pricedMatchedSells)],['Matched tokens',fmt(q.matchedMints)],['Sale match share',pct(q.matchShare)],['Earlier gross P&L',usd(q.earlyGrossUsd)],['Later gross P&L',usd(q.lateGrossUsd)],...Object.entries(q.gates).map(([k,v])=>[k,v?'Pass':'Not met'])].map(([l,v])=>stat(l,v)));
   const b=d.behavior;
   if(b){
    const fixed=b.fixedSizing.byQuote[0],f=b.frequency,h=b.holding,e=b.entryTiming,c=b.capital;
@@ -75,9 +109,28 @@ async function inspect(address){
    $('compare').disabled=b.observations<10||b.observations>2000;
   }
   $('positions').replaceChildren(...(d.positions||[]).map(p=>row(short(p.mint),p.status,usd(p.matchedGrossPnlUsd))));
-  $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt))));
+  $('receipts').replaceChildren(...(d.recentReceipts||[]).map(r=>{
+   const line=row(short(r.mint)+' · '+r.side.toUpperCase(),usd(r.grossUsd),date(r.chainAt));
+   const btn=node('button','Verify transaction');btn.type='button';
+   btn.addEventListener('click',async()=>{btn.disabled=true;try{await post('/api/mi/wallet-reconcile',{wallet:address,signature:r.signature});btn.textContent='Requested'}catch{btn.textContent='Retry';btn.disabled=false}});
+   line.lastChild.append(document.createElement('br'),btn);return line;
+  }));
+  if(!document.querySelector('[data-panel="reconciliation"]').hidden)void refreshRecon();
  }catch{if(id===requestId)$('detailStatus').textContent='Wallet not observed or local API unavailable.'}
 }
+for(const btn of document.querySelectorAll('[data-tab]'))btn.addEventListener('click',()=>{
+ for(const b of document.querySelectorAll('[data-tab]'))b.classList.toggle('active',b===btn);
+ for(const p of document.querySelectorAll('[data-panel]'))p.hidden=p.dataset.panel!==btn.dataset.tab;
+ if(btn.dataset.tab==='reconciliation')void refreshRecon();
+});
+$('watchWallet').addEventListener('click',async()=>{
+ const address=selected;if(!address)return;const enable=!watching.has(address);
+ $('watchWallet').disabled=true;
+ try{await post('/api/mi/wallet-watch',{wallet:address,watching:enable});if(enable)watching.add(address);else watching.delete(address)}
+ catch{$('detailStatus').textContent='Watch preference failed.'}
+ finally{watchLabel();void refresh()}
+});
+$('refreshRecon').addEventListener('click',()=>void refreshRecon());
 $('refreshProfile').addEventListener('click',()=>{if(selected)void inspect(selected)});
 $('lookup').addEventListener('submit',e=>{e.preventDefault();inspect($('address').value.trim())});
 $('sort').addEventListener('change',()=>{offset=0;void refresh()});
@@ -98,4 +151,4 @@ $('compare').addEventListener('click',async()=>{
  }catch{if(id===compareId)$('similarStatus').textContent='Comparison unavailable.'}
  finally{if(id===compareId&&selected===address)$('compare').disabled=false}
 });
-void refresh();setInterval(()=>{void refresh()},3000);
+void refresh();setInterval(()=>{void refresh();if(selected&&document.visibilityState==='visible'&&!document.querySelector('[data-panel="reconciliation"]').hidden&& !$('refreshRecon').disabled)void refreshRecon()},5000);
