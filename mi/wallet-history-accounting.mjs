@@ -17,7 +17,8 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  if(m.err!==null)return {version:HISTORY_VERSION,wallet,signature,slot,status:'FAILED_TRANSACTION',feeLamports:keys[0]===wallet&&safe(m.fee)?String(m.fee):null,blockTime:tx.blockTime??null};
  const r=reconcileTransaction(tx,{wallet,signature,slot});if(!r)return null;
  const decoded=decodeTransactionEvents(tx);
- const events=decoded.events.filter(e=>e.fields.user===wallet&&(e.program==='pumpfun'&&e.name==='TradeEvent'||e.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(e.name)));
+ const allTrades=decoded.events.filter(e=>(e.program==='pumpfun'&&e.name==='TradeEvent'||e.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(e.name)));
+ const events=allTrades.filter(e=>e.fields.user===wallet);
  const changes=r.tokenDeltas.filter(x=>x.delta!=='0'&&x.mint!==SOL);
  // Include lamports in touched wallet-owned token accounts (including wrapped
  // SOL) so rent deposited/reclaimed internally is not double counted.
@@ -33,7 +34,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  }
  const out={version:HISTORY_VERSION,wallet,signature,slot,blockTime:tx.blockTime??null,status:'ACCOUNT_CHANGES_ONLY',balance:r,
   walletAndTouchedTokenAccountsLamportDelta:cash,eventCount:events.length,decoder:{rejected:decoded.rejected||0,truncated:!!decoded.truncated,failedInvocation:!!decoded.failedInvocation},trade:null};
- if(events.length!==1||changes.length!==1||cash===null||r.tokenEvidencePartial||decoded.rejected||decoded.truncated||decoded.failedInvocation)return out;
+ if(allTrades.length!==1||events.length!==1||changes.length!==1||cash===null||r.tokenEvidencePartial||decoded.rejected||decoded.truncated||decoded.failedInvocation)return out;
  const e=events[0],f=e.fields,change=changes[0],side=e.program==='pumpfun'?(f.is_buy?'buy':'sell'):e.name==='BuyEvent'?'buy':'sell';
  const base=e.program==='pumpfun'?f.token_amount:side==='buy'?f.base_amount_out:f.base_amount_in;
  const quote=e.program==='pumpfun'?f.quote_amount:side==='buy'?f.quote_amount_in:f.quote_amount_out;
@@ -45,7 +46,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  // Only direct single-swap outer transactions, optional compute budget and
  // associated token creation. Reject arbitrary routing/transfer instructions.
  const ix=msg.instructions;
- if(!Array.isArray(ix)||ix.filter(i=>[PUMP,AMM].includes(i.programId)).length!==1||ix.some(i=>![PUMP,AMM,COMPUTE,ATA].includes(i.programId)))return out;
+ if(!Array.isArray(ix)||!msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)||ix.filter(i=>[PUMP,AMM].includes(i.programId)).length!==1||ix.some(i=>![PUMP,AMM,COMPUTE,ATA].includes(i.programId)))return out;
  if(side==='buy'&&BigInt(cash)>=0n||side==='sell'&&BigInt(cash)<=0n)return out;
  const fee=r.feePayer?r.networkFeeLamports:'0';if(!raw(fee))return out;
  const feeFields={};
@@ -55,7 +56,8 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  out.status='SINGLE_SWAP_CASH_FLOW_CANDIDATE';
  out.trade={mint:change.mint,side,baseRaw:base,quoteRaw:quote,cashLamports:(BigInt(cash)<0n?-BigInt(cash):BigInt(cash)).toString(),
   feeLamports:fee,feeFields,observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
-  quoteDifferenceLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)).toString(),usd:null};
+  quoteDifferenceLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)).toString(),
+  quoteDifferenceExcludingNetworkFeeLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)+(side==='buy'?-BigInt(fee):BigInt(fee))).toString(),usd:null};
  return out;
 }
 // Conditional SOL FIFO for observed cash-flow candidates. Unknown acquisitions,
@@ -86,11 +88,11 @@ export function reconstructHistory(records){
    if(!consistent||!tr&&t.delta!=='0'){reset(s);if(tr?.side==='sell')unknown++;continue}
    if(!tr)continue;eligible++;
    const q=BigInt(tr.baseRaw),cash=BigInt(tr.cashLamports);
-   if(tr.side==='buy'){s.lots.push({q,cash});s.qty+=q;continue}
+   if(tr.side==='buy'){s.lots.push({q,cash,blockTime:r.blockTime});s.qty+=q;continue}
    if(q>s.qty){unknown++;reset(s);continue}
-   let left=q,cost=0n;
-   while(left>0n){const l=s.lots[0],take=left<l.q?left:l.q,part=l.cash*take/l.q;cost+=part;l.cash-=part;l.q-=take;left-=take;s.qty-=take;if(l.q===0n)s.lots.shift()}
-   const pnl=cash-cost;net+=pnl;matched++;outcomes.push({mint:t.mint,signature:r.signature,slot:r.slot,pnlLamports:pnl.toString()});
+   let left=q,cost=0n,age=0n,knownAge=Number.isSafeInteger(r.blockTime);
+   while(left>0n){const l=s.lots[0],take=left<l.q?left:l.q,part=l.cash*take/l.q;cost+=part;if(Number.isSafeInteger(l.blockTime)&&knownAge&&r.blockTime>=l.blockTime)age+=take*BigInt(r.blockTime-l.blockTime);else knownAge=false;l.cash-=part;l.q-=take;left-=take;s.qty-=take;if(l.q===0n)s.lots.shift()}
+   const pnl=cash-cost;net+=pnl;matched++;outcomes.push({mint:t.mint,signature:r.signature,slot:r.slot,pnlLamports:pnl.toString(),costLamports:cost.toString(),proceedsLamports:cash.toString(),holdingSeconds:knownAge?Number(age/q):null});
   }
  }
  return {version:HISTORY_VERSION,transactions:rows.length,cashFlowCandidates:eligible,matchedSales:matched,unknownSales:unknown,
@@ -98,4 +100,33 @@ export function reconstructHistory(records){
   discontinuities:breaks,ambiguousTransactions:ambiguous,partialTransactions:missing,netProfitVerified:false,inventoryVerified:false,
   positions:[...states.values()].map(s=>({mint:s.mint,knownObservedRaw:s.qty.toString(),lastTouchedAccounts:[...s.accounts].map(([address,raw])=>({address,raw})),discontinuities:s.discontinuities})),outcomes,
   note:'Conditional SOL cash-flow FIFO of isolated direct swaps; missing address/owned-account history and unknown basis remain. Fees already included in cash flows, not deducted twice. Failed fees separately reported. Not lifetime net profit.'};
+}
+
+const quant=(v,p)=>{if(!v.length)return null;const a=[...v].sort((x,y)=>x-y),i=(a.length-1)*p,l=Math.floor(i);return a[l]+(a[Math.ceil(i)]-a[l])*(i-l)};
+export function historyFingerprint(records,ledger){
+ const trades=records.filter(r=>r.trade).sort((a,b)=>a.slot-b.slot||a.signature.localeCompare(b.signature));
+ const sizes=new Map(),mints=new Map(),intervals=[],repeatBuys=new Map(),sessions=new Map();
+ let prior=null,buys=0,sells=0,reentries=0,netBuy=0n,netSell=0n;
+ for(const r of trades){
+  const t=r.trade;let x=mints.get(t.mint);if(!x){x={buys:0,sells:0,lastSide:null,lastSlot:null};mints.set(t.mint,x)}
+  if(t.side==='buy'){
+   buys++;netBuy+=BigInt(t.cashLamports);sizes.set(t.quoteRaw,(sizes.get(t.quoteRaw)||0)+1);
+   if(x.lastSide==='sell'&&x.lastSlot<r.slot)reentries++;
+   x.buys++;repeatBuys.set(t.mint,x.buys);
+  }else{sells++;netSell+=BigInt(t.cashLamports);x.sells++}
+  x.lastSide=t.side;x.lastSlot=r.slot;
+  if(Number.isSafeInteger(r.blockTime)){
+   if(prior!==null&&r.blockTime>=prior)intervals.push(r.blockTime-prior);
+   prior=r.blockTime;const h=new Date(r.blockTime*1000).getUTCHours();sessions.set(h,(sessions.get(h)||0)+1);
+  }
+ }
+ const mode=[...sizes].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0]))[0];
+ const holding=ledger.outcomes.map(x=>x.holdingSeconds).filter(Number.isFinite);
+ return {version:'MI4C-STRATEGY-FP-1',source:'FINALIZED_ADDRESS_HISTORY_CASH_FLOW_CANDIDATES',buys,sells,distinctMints:mints.size,
+  reentryTransitions:reentries,repeatedBuyMints:[...repeatBuys.values()].filter(x=>x>=2).length,modalQuoteLamports:mode?.[0]??null,
+  modalBuyShare:buys?(mode?.[1]??0)/buys:null,medianIntervalSeconds:quant(intervals,.5),medianMatchedHoldingSeconds:quant(holding,.5),
+  matchedHoldingSamples:holding.length,matchedUnder60Seconds:holding.filter(x=>x<60).length,matchedUnder300Seconds:holding.filter(x=>x<300).length,
+  grossCashBuyLamports:netBuy.toString(),grossCashSellLamports:netSell.toString(),utcHours:[...sessions].sort((a,b)=>a[0]-b[0]).map(([hour,count])=>({hour,count})),
+  conditionalPnlLamports:ledger.matchedCashFlowPnlLamports,netProfitVerified:false,coverageComplete:false,
+  note:'Descriptive recovered direct-swap activity; no inferred strategy intent, automatic execution, verified profit or common ownership.'};
 }
