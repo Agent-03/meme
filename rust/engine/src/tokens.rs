@@ -6,7 +6,7 @@ use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest,Sha256};
-use std::{collections::HashMap,path::Path,sync::{Arc,Mutex},time::{Duration,SystemTime,UNIX_EPOCH,Instant}};
+use std::{collections::HashMap,path::Path,sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}},time::{Duration,SystemTime,UNIX_EPOCH,Instant}};
 use tokio::sync::watch;
 const INDEX:&str="meme-token-v1.sqlite";
 const APP:i64=0x4d525535;
@@ -41,6 +41,19 @@ CREATE INDEX pending_recent ON event(state,dependency,chain_at);
 CREATE INDEX recovery_priority ON recovery(kind,priority DESC,next_at);
 PRAGMA user_version=2;
 "#;
+const MIGRATION_3:&str=r#"
+CREATE TABLE event_state_count(state TEXT PRIMARY KEY,n INTEGER NOT NULL CHECK(n>=0));
+INSERT INTO event_state_count SELECT state,count(*) FROM event GROUP BY state;
+CREATE TRIGGER event_state_insert AFTER INSERT ON event BEGIN
+ INSERT INTO event_state_count VALUES(new.state,1) ON CONFLICT(state) DO UPDATE SET n=n+1;
+END;
+CREATE TRIGGER event_state_update AFTER UPDATE OF state ON event WHEN old.state!=new.state BEGIN
+ UPDATE event_state_count SET n=n-1 WHERE state=old.state;
+ INSERT INTO event_state_count VALUES(new.state,1) ON CONFLICT(state) DO UPDATE SET n=n+1;
+END;
+CREATE INDEX pool_mint ON pool(mint,slot);
+PRAGMA user_version=3;
+"#;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 pub fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64}
 #[derive(Clone,Debug,Serialize)]
@@ -57,7 +70,7 @@ pub struct Token {
     pub launch_at:Option<i64>,pub last_seen_at:i64,pub identity_source:Option<String>,pub quote_symbol:String,
     pub launch_supply_raw:Option<String>,pub mint_supply_raw:Option<String>,
     pub price_usd:Option<f64>,pub fdv_usd:Option<f64>,pub market_cap_usd:Option<f64>,
-    pub current_supply_value_usd:Option<f64>,pub supply_read_at_ms:Option<i64>,pub liquidity_source:Option<&'static str>,pub liquidity_read_at_ms:Option<i64>,pub rejection_reasons:Vec<&'static str>,
+    pub fdv_source:Option<&'static str>,pub current_supply_value_usd:Option<f64>,pub supply_read_at_ms:Option<i64>,pub liquidity_source:Option<&'static str>,pub liquidity_read_at_ms:Option<i64>,pub rejection_reasons:Vec<&'static str>,
     pub liquidity_usd:Option<f64>,pub quote_reserve_usd:Option<f64>,pub price_kind:String,
     pub price_stale:bool,pub windows:HashMap<&'static str,Window>,pub active:bool,pub change_5m_pct:Option<f64>,
     pub coverage_complete:bool,pub rug_safety_verified:bool,
@@ -121,7 +134,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
     if exists{
-        if id!=APP||!(1..=2).contains(&v){return Err(sql_err("foreign token index"));}
+        if id!=APP||!(1..=3).contains(&v){return Err(sql_err("foreign token index"));}
     }else{
         let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO checkpoint VALUES(1,0,NULL,?1)",[source_path.to_string_lossy().as_ref()])?;tx.commit()?;
@@ -136,6 +149,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
         if actual.is_none()||actual!=hash{return Err(sql_err("evidence checkpoint mismatch"));}
     }
     if v==1||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_2)?;tx.commit()?;}
+    if v<3||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_3)?;tx.commit()?;}
     Ok((source,db))
 }
 #[derive(Debug)]
@@ -157,7 +171,7 @@ fn drain(tx:&Transaction<'_>,dep:&str)->Result<()>{
 }
 type Identity=(Option<String>,Option<String>,Option<String>,i64,Option<i64>,Option<String>);
 fn identity(tx:&Transaction<'_>,mint:&str)->Result<Option<Identity>>{
-    Ok(tx.query_row("SELECT curve,quote,supply,identity_slot,complete_slot,pool FROM token WHERE mint=?1",[mint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?)
+    Ok(tx.query_row("SELECT curve,quote,COALESCE(supply,mint_supply),identity_slot,complete_slot,pool FROM token WHERE mint=?1",[mint],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional()?)
 }
 fn queue_image(tx:&Transaction<'_>,mint:&str,uri:Option<&str>)->Result<()>{
     if let Some(uri)=uri.filter(|u|!ident::metadata_urls(u).is_empty()){
@@ -250,6 +264,7 @@ fn apply_trade(tx:&Transaction<'_>,r:&Row)->Result<()>{
         params![r.key,mint,pair,side,wallet,r.chain,r.received,r.slot,base.to_string(),amount.to_string(),symbol,mark,real,usd,o.map(|(_,t)|t),price_kind,r.receipt,r.ordinal])?;
     tx.execute("UPDATE token SET last_seen=max(last_seen,?2) WHERE mint=?1",params![mint,r.chain])?;
     tx.execute("UPDATE recovery SET priority=max(priority,?2) WHERE key=?1 AND kind IN ('mint','metadata')",params![mint,r.chain])?;
+    tx.execute("UPDATE recovery SET priority=max(priority,?2) WHERE key=?1 AND kind IN ('pool','vaults')",params![pair,r.chain])?;
     save_state(tx,&r.key,"TRADE",None)
 }
 fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
@@ -279,14 +294,20 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             if kind=="pool"&&accounts.len()==1{
                 if let Some((mint,q))=ident::decode_pool(key,&accounts[0]){
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
-                    if let Some(p)=ident::pool_account(key,&accounts[0]){recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),at)?;}
+                    if let Some(p)=ident::pool_account(key,&accounts[0]){let priority:i64=tx.query_row("SELECT max(COALESCE((SELECT last_seen FROM token WHERE mint=?1),0),COALESCE((SELECT max(chain_at) FROM event WHERE dependency=?2 AND state='PENDING'),0))",params![mint,format!("pool:{key}")],|r|r.get(0))?;
+                        recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),priority.max(at-120_000))?;}
                 }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;}
             }else if kind=="mint"{
                 let known=identity(tx,key)?.and_then(|i|i.1);
                 let pool_quote:Option<String>=tx.query_row("SELECT quote FROM pool WHERE mint=?1 ORDER BY slot DESC LIMIT 1",[key],|r|r.get(0)).optional()?;
                 let trade_quote:Option<String>=tx.query_row("SELECT json_extract(body,'$.fields.quote_mint') FROM event WHERE dependency=?1 AND program='pumpfun' AND name='TradeEvent' AND state='PENDING' ORDER BY chain_at DESC LIMIT 1",[format!("mint:{key}")],|r|r.get(0)).optional()?.flatten();
-                let witness=known.or(pool_quote).or(trade_quote);
-                if let Some(i)=ident::decode_identity(key,accounts,witness.as_deref()){
+                let witness=known.or(pool_quote.clone()).or(trade_quote);
+                let found=ident::decode_identity(key,accounts,witness.as_deref()).or_else(||{
+                    if accounts.get(1).is_some_and(Value::is_null){ident::decode_migrated_identity(key,accounts,pool_quote.as_deref()?)}else{None}
+                });
+                if let Some(i)=found{
+                    let previous_slot:Option<i64>=tx.query_row("SELECT supply_read_slot FROM token WHERE mint=?1",[key],|r|r.get(0)).optional()?.flatten();
+                    if previous_slot.is_some_and(|old|old>slot){bump(tx,"olderAccountSnapshot",1)?;return Ok(());}
                     if identity(tx,key)?.is_some_and(|old|old.0.as_deref().is_some_and(|v|v!=i.curve)||old.1.as_deref().is_some_and(|v|!ident::same_quote(v,&i.quote))){
                         bump(tx,"identityConflict",1)?;return Ok(());
                     }
@@ -299,7 +320,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         image=CASE WHEN excluded.uri IS NOT NULL AND token.uri IS NOT excluded.uri THEN NULL ELSE token.image END,
                         uri=COALESCE(excluded.uri,token.uri),identity_slot=CASE WHEN token.launch_at IS NULL THEN excluded.identity_slot ELSE token.identity_slot END,
                         complete_slot=COALESCE(token.complete_slot,excluded.complete_slot),identity_source=COALESCE(token.identity_source,excluded.identity_source)",
-                        params![i.mint,i.curve,i.creator,i.quote,i.supply.to_string(),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
+                        params![i.mint,i.curve,i.creator,i.quote,i.supply.map(|v|v.to_string()),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
                     tx.execute("UPDATE token SET supply_read_at=?2,supply_read_slot=?3 WHERE mint=?1 AND (supply_read_slot IS NULL OR supply_read_slot<=?3)",params![key,at,slot])?;
                     retry(tx,"mint",key,at)?;queue_image(tx,key,i.uri.as_deref())?;
                     if let Some(p)=pool{let exists:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM pool WHERE address=?1)",[&p],|r|r.get(0))?;if !exists{recover(tx,"pool",&p,None,at)?;}}
@@ -392,7 +413,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
     let mut counters=HashMap::new();
     {let mut s=db.prepare("SELECT name,n FROM counters")?;for row in s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?{let (k,v)=row?;counters.insert(k,v);}}
     let jobs={
-        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind IN ('mint','pool') ORDER BY (priority>=?1-300000) DESC,priority DESC,next_at,key LIMIT 160) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' ORDER BY priority DESC,next_at,key LIMIT 24) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
+        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind IN ('mint','pool') AND (kind='pool' OR priority>=?1-300000 OR NOT EXISTS(SELECT 1 FROM token t WHERE t.mint=recovery.key AND t.supply_read_at IS NOT NULL)) ORDER BY priority DESC,next_at,key LIMIT 160) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
         let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
@@ -407,7 +428,11 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let stale=at-chain>30_000||completed.is_some_and(|s|slot<=s&&kind=="CURVE_RESERVE_MARK");
         let price=db.query_row("SELECT price FROM oracle WHERE symbol=?1 AND published BETWEEN ?2-120000 AND ?2 AND received<=?2 ORDER BY published DESC,received DESC LIMIT 1",params![q,at],|r|r.get::<_,f64>(0)).optional()?;
         let usd=if stale{None}else{price.map(|p|p*mark)};
-        let fdv=usd.zip(supply.as_ref().and_then(|n|n.parse::<u64>().ok())).map(|(p,n)|p*n as f64/1e6);
+        let supply_at:Option<i64>=db.query_row("SELECT supply_read_at FROM token WHERE mint=?1",[&mint],|r|r.get(0))?;
+        let launch_units=supply.as_ref().and_then(|n|n.parse::<u64>().ok());
+        let current_units=mint_supply.as_ref().and_then(|n|n.parse::<u64>().ok()).filter(|_|supply_at.is_some_and(|t|at-t<=300_000));
+        let fdv=usd.zip(launch_units.or(current_units)).map(|(p,n)|p*n as f64/1e6);
+        let fdv_source=fdv.map(|_|if launch_units.is_some(){"LAUNCH_OR_CURVE_SUPPLY"}else{"CURRENT_MINT_TOTAL_SUPPLY"});
         let reserve_usd=if stale{None}else{price.zip(reserve).map(|(p,r)|p*r)};
         let mut windows=HashMap::new();
         for (label,ms) in [("1m",60_000),("5m",300_000),("15m",900_000),("1h",3_600_000)]{windows.insert(label,window(db,&mint,at-ms,at)?);}
@@ -416,16 +441,15 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         let five=&windows["5m"];
         let mut reasons=Vec::new();
         if stale{reasons.push("STALE_PRICE");}else if usd.is_none(){reasons.push("NO_FRESH_ORACLE");}
-        if image.is_none(){reasons.push("NO_IMAGE");}
-        if fdv.is_none_or(|v|v<1000.0){reasons.push("FDV_BELOW_MIN_OR_UNKNOWN");}
+        if image.is_none(){reasons.push(if uri.as_ref().is_none_or(|u|ident::metadata_urls(u).is_empty()){"NO_SUPPORTED_METADATA_URI"}else{"IMAGE_PENDING"});}
+        if fdv.is_none(){reasons.push("FDV_UNKNOWN");}else if fdv.is_some_and(|v|v<1000.0){reasons.push("FDV_BELOW_MIN");}
         if five.volume_usd.is_none(){reasons.push("UNPRICED_VOLUME");}else if five.volume_usd.is_some_and(|v|v<250.0){reasons.push("LOW_VOLUME");}
         if five.buys<3{reasons.push("LOW_BUYS");}
         if five.unique_buyers<3{reasons.push("LOW_UNIQUE_BUYERS");}
         if change.is_none_or(|v|v.abs()<0.2){reasons.push("NO_MOVEMENT");}
         for reason in &reasons{*rejection_counts.entry((*reason).to_owned()).or_default()+=1;}
         let active=reasons.is_empty();
-        let supply_at:Option<i64>=db.query_row("SELECT supply_read_at FROM token WHERE mint=?1",[&mint],|r|r.get(0))?;
-        let current_supply_value=usd.zip(mint_supply.as_ref().and_then(|v|v.parse::<u64>().ok())).filter(|_|supply_at.is_some_and(|t|at-t<=300_000)).map(|(p,n)|p*n as f64/1e6);
+        let current_supply_value=usd.zip(current_units).map(|(p,n)|p*n as f64/1e6);
         let vault:Option<(String,String,i64)>=db.query_row("SELECT base_raw,quote_raw,received FROM vault_snapshot WHERE pool=?1",[&pair],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let liquidity=vault.as_ref().and_then(|(b,qraw,t)|{
             if at-*t>30_000||kind!="AMM_EXECUTION_PRICE"{return None;}
@@ -436,40 +460,61 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         });
         let liquidity_at=vault.as_ref().map(|(_,_,t)|*t);
         tokens.push(Token{mint,name,symbol,creator,metadata_uri:uri,image_url:image,lifecycle:if kind=="AMM_EXECUTION_PRICE"{"MIGRATED_POOL"}else if completed.is_some(){"CURVE_COMPLETE"}else{"BONDING_CURVE"}.to_owned(),pair,launch_at:launch,last_seen_at:last,identity_source:source_kind,quote_symbol:q,launch_supply_raw:supply,mint_supply_raw:mint_supply,
-            price_usd:usd,fdv_usd:fdv,market_cap_usd:None,liquidity_usd:liquidity,liquidity_source:liquidity.map(|_|"VERIFIED_POOL_VAULTS_RESERVE_MARK"),liquidity_read_at_ms:liquidity_at,current_supply_value_usd:current_supply_value,supply_read_at_ms:supply_at,rejection_reasons:reasons,quote_reserve_usd:reserve_usd,price_kind:kind,price_stale:stale,windows,active,change_5m_pct:change,coverage_complete:false,rug_safety_verified:false});
+            price_usd:usd,fdv_usd:fdv,fdv_source,market_cap_usd:None,liquidity_usd:liquidity,liquidity_source:liquidity.map(|_|"VERIFIED_POOL_VAULTS_RESERVE_MARK"),liquidity_read_at_ms:liquidity_at,current_supply_value_usd:current_supply_value,supply_read_at_ms:supply_at,rejection_reasons:reasons,quote_reserve_usd:reserve_usd,price_kind:kind,price_stale:stale,windows,active,change_5m_pct:change,coverage_complete:false,rug_safety_verified:false});
     }
     let count=|sql:&str|->Result<u64>{Ok(db.query_row(sql,[],|r|r.get(0))?)};
     let grouped=|sql:&str|->Result<HashMap<String,u64>>{
         let mut q=db.prepare(sql)?;let rows=q.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;Ok(rows.into_iter().collect())
     };
     let status=Status{healthy:true,cursor,source_high_water:high,lag_receipts:high.saturating_sub(cursor),
-        indexed_tokens:count("SELECT count(*) FROM token")?,indexed_trades:count("SELECT count(*) FROM trade")?,
-        pending_events:count("SELECT count(*) FROM event WHERE state='PENDING'")?,recovery_jobs:count("SELECT count(*) FROM recovery")?,
-        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,count(*) FROM event GROUP BY state")?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
+        indexed_tokens:count("SELECT count(*) FROM token")?,indexed_trades:count("SELECT COALESCE((SELECT n FROM event_state_count WHERE state='TRADE'),0)")?,
+        pending_events:count("SELECT COALESCE((SELECT n FROM event_state_count WHERE state='PENDING'),0)")?,recovery_jobs:count("SELECT count(*) FROM recovery")?,
+        visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,n FROM event_state_count WHERE n>0")?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
     Ok(Snapshot{status,tokens,jobs})
 }
 pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<()>{
     let (source,mut db)=open(directory)?;
     let mut cursor=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
+    let finished=AtomicBool::new(false);
+    std::thread::scope(|scope|{
+        let reader=scope.spawn(||->Result<()>{
+            let source=Connection::open_with_flags(directory.join(DB_NAME),OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let db=Connection::open_with_flags(directory.join(INDEX),OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            source.busy_timeout(Duration::from_secs(5))?;db.busy_timeout(Duration::from_secs(5))?;
+            while !*stop.borrow()&&!finished.load(Ordering::Acquire){
+                let tx=db.unchecked_transaction()?;
+                let cursor=tx.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
+                let view=snapshot(&source,&tx,cursor)?;tx.commit()?;
+                monitor.publish(view);
+                for _ in 0..20{if *stop.borrow()||finished.load(Ordering::Acquire){break;}std::thread::sleep(Duration::from_millis(100));}
+            }
+            Ok(())
+        });
+        let result=(||->Result<()>{
     let mut last:Option<Instant>=None;
-    while !*stop.borrow(){
+    while !*stop.borrow()&&!reader.is_finished(){
         let next=advance(&source,&mut db,cursor)?;
         // Continue draining large dependency queues across ticks without rescanning all events.
         if last.is_none_or(|t|t.elapsed()>=Duration::from_secs(2)){
             let tx=db.transaction()?;
             let deps={
-                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND t.supply IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 8")?;
+                let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND COALESCE(t.supply,t.mint_supply) IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 8")?;
                 let rows=s.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
             };
             for dep in deps{drain(&tx,&dep)?;}
             tx.execute("INSERT OR IGNORE INTO recovery(kind,key,priority) SELECT 'pool',p.address,t.last_seen FROM pool p JOIN token t ON t.mint=p.mint WHERE t.last_seen>=?1 AND NOT EXISTS(SELECT 1 FROM recovery r WHERE r.kind='vaults' AND r.key=p.address) LIMIT 32",[now()-120_000])?;
             tx.commit()?;
-            monitor.publish(snapshot(&source,&db,next)?);last=Some(Instant::now());
+            last=Some(Instant::now());
         }
-        if next==cursor{std::thread::sleep(Duration::from_millis(100));}
+        if next==cursor{std::thread::sleep(Duration::from_millis(100));}else{std::thread::yield_now();}
         cursor=next;
     }
     Ok(())
+        })();
+        finished.store(true,Ordering::Release);
+        let read_result=reader.join().map_err(|_|sql_err("token snapshot thread panicked"))?;
+        result?;read_result
+    })
 }
 
 #[cfg(test)]
@@ -485,7 +530,7 @@ mod tests{
     #[test]fn repeated_receipt_occurrences_and_cursor_are_idempotent(){
         let source=Connection::open_in_memory().unwrap();
         source.execute_batch("CREATE TABLE receipts(id INTEGER PRIMARY KEY,sha256 TEXT,signature TEXT,slot TEXT,kind TEXT,raw BLOB,report_json TEXT,event_count INTEGER);").unwrap();
-        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();
         db.execute("INSERT INTO checkpoint VALUES(1,0,NULL,'fixture')",[]).unwrap();
         // These are deterministic projection fixtures, not simulated market research.
         let mint=bs58::encode([2_u8;32]).into_string();
@@ -513,9 +558,9 @@ mod tests{
     }
     #[test]fn migration_preserves_existing_checkpoint(){
         let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
-        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();db.execute_batch(MIGRATION_2).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();
         let cursor:i64=db.query_row("SELECT cursor FROM checkpoint",[],|r|r.get(0)).unwrap();assert_eq!(cursor,42);
-        let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,2);
+        let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,3);
     }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();

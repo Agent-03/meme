@@ -111,6 +111,10 @@ pub struct Snapshot {
     pub duplicate_receipts: u64,
     pub input_queue_depth: usize,
     pub input_queue_capacity: usize,
+    pub input_queue_high_water:usize,
+    pub input_queue_full_waits:u64,
+    pub input_queue_wait_ms:f64,
+    pub max_input_queue_wait_ms:f64,
     pub pipeline_failed: bool,
     pub rpc_per_minute: usize,
     pub rpc_sample_every: usize,
@@ -144,7 +148,7 @@ impl Monitor {
             reconnects:0, coverage_gaps:0, last_issue:None, last_message_at_ms:None, last_market_at_ms:None,
             last_market_commit_at_ms:None,last_slot:None,received_messages:0,received_bytes:0,market_receipts:0,
             failed_market_receipts:0,invalid_messages:0,committed_market_receipts:0,inserted_receipts:0,inserted_events:0,
-            rejected_events:0,duplicate_receipts:0,input_queue_depth:0,input_queue_capacity:INPUT_QUEUE,pipeline_failed:false,
+            rejected_events:0,duplicate_receipts:0,input_queue_depth:0,input_queue_capacity:INPUT_QUEUE,input_queue_high_water:0,input_queue_full_waits:0,input_queue_wait_ms:0.0,max_input_queue_wait_ms:0.0,pipeline_failed:false,
             rpc_per_minute:settings.map_or(0,|s|s.rpc_per_minute),rpc_sample_every:settings.map_or(0,|s|s.sample_every),
             rpc_queued:0,rpc_skipped_queue:0,rpc_skipped_sampling:0,rpc_skipped_duplicate:0,rpc_abandoned_on_stop:0,
             rpc_requests:0,rpc_success:0,rpc_errors:0,rpc_rate_limited:0,oracle_receipts:0,oracle_rejected:0,
@@ -251,8 +255,16 @@ pub enum IntakeError {
     Task,
 }
 async fn enqueue(tx: &mpsc::Sender<Item>, monitor: &Monitor, item: Item) -> Result<(), IntakeError> {
+    let full=tx.capacity()==0;
+    let started=Instant::now();
+    if full{monitor.update(|s|{s.input_queue_full_waits+=1;s.input_queue_high_water=tx.max_capacity();s.input_queue_depth=tx.max_capacity();});}
     tx.send(item).await.map_err(|_|IntakeError::Pipeline)?;
-    monitor.update(|s|s.input_queue_depth=tx.max_capacity()-tx.capacity());
+    let elapsed=started.elapsed().as_secs_f64()*1000.0;
+    monitor.update(|s|{
+        s.input_queue_depth=tx.max_capacity()-tx.capacity();
+        s.input_queue_high_water=s.input_queue_high_water.max(s.input_queue_depth);
+        if full{s.input_queue_wait_ms+=elapsed;s.max_input_queue_wait_ms=s.max_input_queue_wait_ms.max(elapsed);}
+    });
     Ok(())
 }
 async fn marker(tx: &mpsc::Sender<Item>, m: &Monitor, kind: &str, reason: &str) -> Result<(), IntakeError> {

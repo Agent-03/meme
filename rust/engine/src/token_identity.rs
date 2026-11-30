@@ -45,7 +45,7 @@ fn num(b:&[u8],i:usize)->Option<u64>{Some(u64::from_le_bytes(b.get(i..i+8)?.try_
 #[derive(Debug)]
 pub struct Identity {
     pub mint:String,pub curve:String,pub creator:Option<String>,pub quote:String,
-    pub supply:u64,pub mint_supply:u64,pub complete:bool,pub name:Option<String>,pub symbol:Option<String>,pub uri:Option<String>,
+    pub supply:Option<u64>,pub mint_supply:u64,pub complete:bool,pub name:Option<String>,pub symbol:Option<String>,pub uri:Option<String>,
 }
 fn strings(b:&[u8],mut at:usize)->Option<[String;3]>{
     let mut out=Vec::new();
@@ -87,7 +87,20 @@ pub fn decode_identity(mint:&str,accounts:&[Value],quote_witness:Option<&str>)->
     });
     let [name,symbol,uri]=meta.map(|v|v.map(|s|if s.is_empty(){None}else{Some(s)})).unwrap_or([None,None,None]);
     Some(Identity{mint:mint.to_owned(),curve:curve(mint)?,creator:pubkey(&b,49),quote:q,
-        supply,mint_supply:num(&m,36)?,complete:b[48]==1,name,symbol,uri})
+        supply:Some(supply),mint_supply:num(&m,36)?,complete:b[48]==1,name,symbol,uri})
+}
+// A closed curve can be recovered only when canonical pool evidence already binds
+// the mint and quote. Never invent a launch supply or creator.
+pub fn decode_migrated_identity(mint:&str,accounts:&[Value],q:&str)->Option<Identity>{
+    if accounts.len()!=3||!accounts[1].is_null()||key(q).is_none(){return None;}
+    let owner=accounts[0]["owner"].as_str()?;if owner!=SPL&&owner!=SPL22{return None;}
+    let m=account(&accounts[0],owner)?;if m.len()<82||m[44]!=6||m[45]!=1{return None;}
+    let meta=if owner==SPL22{token22_metadata(&m,mint)}else{None}.or_else(||{
+        let a=account(&accounts[2],META)?;if a.first()!=Some(&4)||pubkey(&a,33).as_deref()!=Some(mint){return None;}strings(&a,65)
+    });
+    let [name,symbol,uri]=meta.map(|v|v.map(|s|if s.is_empty(){None}else{Some(s)})).unwrap_or([None,None,None]);
+    Some(Identity{mint:mint.to_owned(),curve:curve(mint)?,creator:None,quote:q.to_owned(),supply:None,
+        mint_supply:num(&m,36)?,complete:true,name,symbol,uri})
 }
 pub struct PoolAccount { pub mint:String,pub quote:String,pub base_vault:String,pub quote_vault:String }
 pub fn pool_account(address:&str,a:&Value)->Option<PoolAccount>{

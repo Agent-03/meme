@@ -85,3 +85,7 @@ See [RUST.4](migration/RUST4.md) for explicit live enable, subscription modes, d
 ## RUST.5 — Native token intelligence
 
 See [RUST.5](migration/RUST5.md) for the derived token index, native account recovery, rolling metrics, metadata, and acceptance. UI integration remains RUST.6.
+
+## RUST.5R — Token intelligence refinement
+
+See [RUST.5R](migration/RUST5R.md). Existing frontend files remain unchanged. Runtime acceptance must be performed using actual AWS evidence.
