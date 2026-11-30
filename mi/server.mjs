@@ -246,6 +246,7 @@ const server=createServer(async(req,res)=>{
    const wallet=u.searchParams.get('address')||'';
    if(!/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(wallet))return json(res,400,{error:'INVALID_WALLET'});
    const profile=walletStore.profile(wallet,{marks:native.walletMarks()});
+   if(profile){const indexed=walletResearch.currentProfile(wallet);profile.forward=indexed?.forward??null;profile.researchIndexCurrent=!!indexed;}
    return json(res,profile?200:404,profile||{error:'WALLET_NOT_OBSERVED'});
   }
   if(u.pathname==='/api/mi/wallet-similar'){
