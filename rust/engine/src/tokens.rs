@@ -24,8 +24,11 @@ CREATE TABLE trade(key TEXT PRIMARY KEY REFERENCES event(key),mint TEXT NOT NULL
  chain_at INTEGER NOT NULL,received INTEGER NOT NULL,slot INTEGER NOT NULL,base_raw TEXT NOT NULL,quote_raw TEXT NOT NULL,quote_symbol TEXT NOT NULL,
  price_quote REAL NOT NULL,quote_reserve REAL,usd REAL,oracle_published INTEGER,price_kind TEXT NOT NULL,receipt_id INTEGER NOT NULL,ordinal INTEGER NOT NULL);
 CREATE INDEX trade_mint_time ON trade(mint,chain_at);
+CREATE INDEX token_recent ON token(last_seen DESC,mint);
+CREATE INDEX trade_latest ON trade(mint,slot DESC,chain_at DESC,receipt_id DESC,ordinal DESC);
 CREATE INDEX trade_time ON trade(chain_at,mint);
-CREATE TABLE recovery(kind TEXT NOT NULL,key TEXT NOT NULL,uri TEXT,next_at INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,key));
+CREATE TABLE recovery(kind TEXT NOT NULL,key TEXT NOT NULL,uri TEXT,next_at INTEGER NOT NULL DEFAULT 0,priority INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,key));
+CREATE INDEX recovery_due ON recovery(kind,next_at,priority DESC);
 CREATE TABLE counters(name TEXT PRIMARY KEY,n INTEGER NOT NULL);
 PRAGMA application_id=1297241397;
 PRAGMA user_version=1;
@@ -73,8 +76,8 @@ impl Monitor{
 fn bump(tx:&Transaction<'_>,name:&str,n:u64)->Result<()>{
     tx.execute("INSERT INTO counters VALUES(?1,?2) ON CONFLICT(name) DO UPDATE SET n=n+excluded.n",params![name,n])?;Ok(())
 }
-fn recover(tx:&Transaction<'_>,kind:&str,key:&str,uri:Option<&str>)->Result<()>{
-    tx.execute("INSERT INTO recovery(kind,key,uri) VALUES(?1,?2,?3) ON CONFLICT(kind,key) DO UPDATE SET uri=excluded.uri,next_at=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.next_at END",params![kind,key,uri])?;Ok(())
+fn recover(tx:&Transaction<'_>,kind:&str,key:&str,uri:Option<&str>,priority:i64)->Result<()>{
+    tx.execute("INSERT INTO recovery(kind,key,uri,priority) VALUES(?1,?2,?3,?4) ON CONFLICT(kind,key) DO UPDATE SET uri=excluded.uri,priority=max(recovery.priority,excluded.priority),next_at=CASE WHEN recovery.uri IS NOT excluded.uri THEN 0 ELSE recovery.next_at END",params![kind,key,uri,priority])?;Ok(())
 }
 fn retry(tx:&Transaction<'_>,kind:&str,key:&str,at:i64)->Result<()>{
     tx.execute("UPDATE recovery SET next_at=?3 WHERE kind=?1 AND key=?2",params![kind,key,at+300_000])?;Ok(())
@@ -130,7 +133,7 @@ fn save_state(tx:&Transaction<'_>,key:&str,state:&str,dependency:Option<&str>)->
     tx.execute("UPDATE event SET state=?2,dependency=?3 WHERE key=?1",params![key,state,dependency])?;Ok(())
 }
 fn defer(tx:&Transaction<'_>,r:&Row,kind:&str,key:&str)->Result<()>{
-    save_state(tx,&r.key,"PENDING",Some(&format!("{kind}:{key}")))?;recover(tx,kind,key,None)
+    save_state(tx,&r.key,"PENDING",Some(&format!("{kind}:{key}")))?;recover(tx,kind,key,None,r.chain)
 }
 fn load_pending(tx:&Transaction<'_>,dep:&str)->Result<Vec<Row>>{
     let mut q=tx.prepare("SELECT key,receipt_id,signature,slot,ordinal,program,name,body,received,chain_at FROM event WHERE dependency=?1 AND state='PENDING' ORDER BY receipt_id,ordinal LIMIT 512")?;
@@ -146,15 +149,15 @@ fn identity(tx:&Transaction<'_>,mint:&str)->Result<Option<Identity>>{
 }
 fn queue_image(tx:&Transaction<'_>,mint:&str,uri:Option<&str>)->Result<()>{
     if let Some(uri)=uri.filter(|u|!ident::metadata_urls(u).is_empty()){
-        let has:bool=tx.query_row("SELECT image IS NOT NULL FROM token WHERE mint=?1",[mint],|r|r.get(0))?;
-        if !has{recover(tx,"metadata",mint,Some(uri))?;}
+        let (has,last):(bool,i64)=tx.query_row("SELECT image IS NOT NULL,last_seen FROM token WHERE mint=?1",[mint],|r|Ok((r.get(0)?,r.get(1)?)))?;
+        if !has{recover(tx,"metadata",mint,Some(uri),last)?;}
     }Ok(())
 }
 fn put_pool(tx:&Transaction<'_>,address:&str,mint:&str,q:&str,slot:i64)->Result<()>{
     if ident::canonical_pool(mint,q).as_deref()!=Some(address){bump(tx,"noncanonicalPool",1)?;return Ok(());}
     tx.execute("INSERT INTO pool VALUES(?1,?2,?3,?4) ON CONFLICT(address) DO NOTHING",params![address,mint,q,slot])?;
     remove_job(tx,"pool",address)?;
-    if identity(tx,mint)?.is_none_or(|i|i.2.is_none()){recover(tx,"mint",mint,None)?;}else{drain(tx,&format!("pool:{address}"))?;}
+    if identity(tx,mint)?.is_none_or(|i|i.2.is_none()){recover(tx,"mint",mint,None,0)?;}else{drain(tx,&format!("pool:{address}"))?;}
     Ok(())
 }
 fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
@@ -173,7 +176,7 @@ fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
                 uri=COALESCE(excluded.uri,token.uri),identity_slot=CASE WHEN token.launch_at IS NULL THEN excluded.identity_slot ELSE min(token.identity_slot,excluded.identity_slot) END,
                 launch_at=COALESCE(token.launch_at,excluded.launch_at),identity_source='NATIVE_CREATE_EVENT',last_seen=max(token.last_seen,excluded.last_seen)",
                 params![mint,curve,pk(f,"creator"),q,supply.to_string(),field(f,"name"),field(f,"symbol"),uri,r.slot,r.chain])?;
-            recover(tx,"mint",mint,None)?;queue_image(tx,mint,uri.as_deref())?;drain(tx,&format!("mint:{mint}"))?;
+            recover(tx,"mint",mint,None,r.chain)?;queue_image(tx,mint,uri.as_deref())?;drain(tx,&format!("mint:{mint}"))?;
             save_state(tx,&r.key,"IDENTITY",None)
         }
         ("pumpfun","CompleteEvent"|"CompletePumpAmmMigrationEvent")=>{
@@ -185,7 +188,7 @@ fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
                 ON CONFLICT(mint) DO UPDATE SET complete_slot=min(COALESCE(token.complete_slot,excluded.complete_slot),excluded.complete_slot),
                 pool=COALESCE(excluded.pool,token.pool),last_seen=max(token.last_seen,excluded.last_seen)",params![mint,curve,q,r.slot,pool,r.chain])?;
             if let Some(p)=pool{put_pool(tx,p,mint,q,r.slot)?;}
-            recover(tx,"mint",mint,None)?;save_state(tx,&r.key,"LIFECYCLE",None)
+            recover(tx,"mint",mint,None,r.chain)?;save_state(tx,&r.key,"LIFECYCLE",None)
         }
         ("pumpswap","CreatePoolEvent")=>{
             let (Some(mint),Some(q),Some(pool))=(pk(f,"base_mint"),pk(f,"quote_mint"),pk(f,"pool"))else{return save_state(tx,&r.key,"INVALID",None);};
@@ -207,16 +210,18 @@ fn apply_trade(tx:&Transaction<'_>,r:&Row)->Result<()>{
         let (Some(mint),Some(q),Some(user),Some(side),Some(base),Some(amount),Some(vq),Some(vb))=(pk(f,"mint"),pk(f,"quote_mint"),pk(f,"user"),f["is_buy"].as_bool(),positive(f,"token_amount"),positive(f,"quote_amount"),positive(f,"virtual_quote_reserves"),positive(f,"virtual_token_reserves"))else{return save_state(tx,&r.key,"INVALID",None);};
         let _=user;
         let Some((_,dec))=ident::quote(q)else{return save_state(tx,&r.key,"UNSUPPORTED_QUOTE",None);};
-        let Some((Some(curve),Some(iq),Some(_),_,completed,_))=identity(tx,mint)?else{return defer(tx,r,"mint",mint);};
-        if !ident::same_quote(&iq,q)||completed.is_some_and(|s|r.slot>s){return save_state(tx,&r.key,"CONFLICT",None);}
+        let Some((Some(curve),Some(iq),Some(_),identity_slot,completed,_))=identity(tx,mint)?else{return defer(tx,r,"mint",mint);};
+        let launch:Option<i64>=tx.query_row("SELECT launch_at FROM token WHERE mint=?1",[mint],|row|row.get(0))?;
+        if !ident::same_quote(&iq,q)||completed.is_some_and(|s|r.slot>s)||launch.is_some_and(|_|r.slot<identity_slot){return save_state(tx,&r.key,"CONFLICT",None);}
         (mint.to_owned(),curve,q.to_owned(),if side{"buy"}else{"sell"},base,amount,"CURVE_RESERVE_MARK",vq as f64/10_f64.powi(dec as i32)/(vb as f64/1e6),amt(f,"real_quote_reserves").map(|n|n as f64/10_f64.powi(dec as i32)))
     }else{
         let Some(pair)=pk(f,"pool")else{return save_state(tx,&r.key,"INVALID",None);};
         let mapping:Option<(String,String)>=tx.query_row("SELECT mint,quote FROM pool WHERE address=?1",[pair],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
         let Some((mint,q))=mapping else{return defer(tx,r,"pool",pair);};
         let Some((_,dec))=ident::quote(&q)else{return save_state(tx,&r.key,"UNSUPPORTED_QUOTE",None);};
-        let Some((Some(_),Some(iq),Some(_),_,_,_))=identity(tx,&mint)?else{return defer(tx,r,"mint",&mint);};
-        if !ident::same_quote(&iq,&q){return save_state(tx,&r.key,"CONFLICT",None);}
+        let Some((Some(_),Some(iq),Some(_),identity_slot,_,_))=identity(tx,&mint)?else{return defer(tx,r,"mint",&mint);};
+        let launch:Option<i64>=tx.query_row("SELECT launch_at FROM token WHERE mint=?1",[&mint],|row|row.get(0))?;
+        if !ident::same_quote(&iq,&q)||launch.is_some_and(|_|r.slot<identity_slot){return save_state(tx,&r.key,"CONFLICT",None);}
         let buy=r.name=="BuyEvent";
         let (Some(base),Some(amount))=(positive(f,if buy{"base_amount_out"}else{"base_amount_in"}),positive(f,if buy{"quote_amount_in"}else{"quote_amount_out"}))else{return save_state(tx,&r.key,"INVALID",None);};
         (mint,pair.to_owned(),q,if buy{"buy"}else{"sell"},base,amount,"AMM_EXECUTION_PRICE",amount as f64/10_f64.powi(dec as i32)/(base as f64/1e6),None)
@@ -229,6 +234,7 @@ fn apply_trade(tx:&Transaction<'_>,r:&Row)->Result<()>{
     tx.execute("INSERT INTO trade VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18) ON CONFLICT(key) DO NOTHING",
         params![r.key,mint,pair,side,wallet,r.chain,r.received,r.slot,base.to_string(),amount.to_string(),symbol,mark,real,usd,o.map(|(_,t)|t),price_kind,r.receipt,r.ordinal])?;
     tx.execute("UPDATE token SET last_seen=max(last_seen,?2) WHERE mint=?1",params![mint,r.chain])?;
+    tx.execute("UPDATE recovery SET priority=max(priority,?2) WHERE key=?1 AND kind IN ('mint','metadata')",params![mint,r.chain])?;
     save_state(tx,&r.key,"TRADE",None)
 }
 fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
@@ -268,7 +274,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                         complete_slot=COALESCE(token.complete_slot,excluded.complete_slot),identity_source=COALESCE(token.identity_source,excluded.identity_source)",
                         params![i.mint,i.curve,i.creator,i.quote,i.supply.to_string(),i.mint_supply.to_string(),i.name,i.symbol,i.uri,slot,i.complete.then_some(slot)])?;
                     remove_job(tx,"mint",key)?;queue_image(tx,key,i.uri.as_deref())?;
-                    if let Some(p)=pool{recover(tx,"pool",&p,None)?;}
+                    if let Some(p)=pool{recover(tx,"pool",&p,None,at)?;}
                     drain(tx,&format!("mint:{key}"))?;
                     let mut stmt=tx.prepare("SELECT address FROM pool WHERE mint=?1 LIMIT 32")?;
                     let pools=stmt.query_map([key],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
@@ -347,7 +353,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
     let mut counters=HashMap::new();
     {let mut s=db.prepare("SELECT name,n FROM counters")?;for row in s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?{let (k,v)=row?;counters.insert(k,v);}}
     let jobs={
-        let mut s=db.prepare("SELECT kind,key,uri FROM recovery WHERE next_at<=?1 ORDER BY CASE kind WHEN 'pool' THEN 0 WHEN 'mint' THEN 1 ELSE 2 END,next_at LIMIT 96")?;
+        let mut s=db.prepare("SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind!='metadata' ORDER BY priority DESC,next_at,key LIMIT 72) UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 24)")?;
         let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
@@ -382,18 +388,18 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
 pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<()>{
     let (source,mut db)=open(directory)?;
     let mut cursor=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
-    let mut last=Instant::now()-Duration::from_secs(5);
+    let mut last:Option<Instant>=None;
     while !*stop.borrow(){
         let next=advance(&source,&mut db,cursor)?;
         // Continue draining large dependency queues across ticks without rescanning all events.
-        if last.elapsed()>=Duration::from_secs(2){
+        if last.is_none_or(|t|t.elapsed()>=Duration::from_secs(2)){
             let tx=db.transaction()?;
             let deps={
                 let mut s=tx.prepare("SELECT DISTINCT e.dependency FROM event e WHERE state='PENDING' AND ((dependency LIKE 'mint:%' AND EXISTS(SELECT 1 FROM token t WHERE t.mint=substr(e.dependency,6) AND t.supply IS NOT NULL)) OR (dependency LIKE 'pool:%' AND EXISTS(SELECT 1 FROM pool p JOIN token t ON t.mint=p.mint WHERE p.address=substr(e.dependency,6) AND t.supply IS NOT NULL))) LIMIT 16")?;
                 let rows=s.query_map([],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
             };
             for dep in deps{drain(&tx,&dep)?;}tx.commit()?;
-            monitor.publish(snapshot(&source,&db,next)?);last=Instant::now();
+            monitor.publish(snapshot(&source,&db,next)?);last=Some(Instant::now());
         }
         if next==cursor{std::thread::sleep(Duration::from_millis(100));}
         cursor=next;
@@ -410,6 +416,35 @@ mod tests{
         assert!(stamp(&json!({"timestamp":"101"}),100_000).is_none());
         assert_eq!(amt(&json!({"a":"18446744073709551615"}),"a"),Some(u64::MAX));
         assert!(amt(&json!({"a":3}),"a").is_none());
+    }
+    #[test]fn repeated_receipt_occurrences_and_cursor_are_idempotent(){
+        let source=Connection::open_in_memory().unwrap();
+        source.execute_batch("CREATE TABLE receipts(id INTEGER PRIMARY KEY,sha256 TEXT,signature TEXT,slot TEXT,kind TEXT,raw BLOB,report_json TEXT,event_count INTEGER);").unwrap();
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,0,NULL,'fixture')",[]).unwrap();
+        // These are deterministic projection fixtures, not simulated market research.
+        let mint=bs58::encode([2_u8;32]).into_string();
+        let wallet=bs58::encode([3_u8;32]).into_string();
+        let curve=ident::curve(&mint).unwrap();
+        let create=json!({"program":"pumpfun","name":"CreateEvent","payload":"01","fields":{
+            "mint":mint,"bonding_curve":curve,"quote_mint":ident::ZERO,"token_total_supply":"1000000000000000",
+            "creator":wallet,"timestamp":"100","name":"Fixture","symbol":"F"}});
+        let trade=json!({"program":"pumpfun","name":"TradeEvent","payload":"02","fields":{
+            "mint":mint,"quote_mint":ident::ZERO,"user":wallet,"is_buy":true,"token_amount":"1000000",
+            "quote_amount":"10000000","virtual_quote_reserves":"10000000000","virtual_token_reserves":"100000000000",
+            "real_quote_reserves":"5000000000","timestamp":"100"}});
+        for (id,sig,events,truncated) in [(1,"a",vec![create],false),(2,"b",vec![trade.clone(),trade.clone()],false),(3,"b",vec![trade.clone(),trade.clone()],false),(4,"c",vec![trade],true)]{
+            let report=json!({"events":events,"truncated":truncated,"mixedOrderUnverified":false,"failedInvocation":false});
+            let count=report["events"].as_array().unwrap().len() as i64;
+            source.execute("INSERT INTO receipts VALUES(?1,?2,?3,'1','program_log',?4,?5,?6)",
+                params![id,format!("hash{id}"),sig,serde_json::to_vec(&json!({"at":100000})).unwrap(),report.to_string(),count]).unwrap();
+        }
+        let cursor=advance(&source,&mut db,0).unwrap();assert_eq!(cursor,4);
+        assert_eq!(advance(&source,&mut db,cursor).unwrap(),4);
+        let w=window(&db,&mint,0,100001).unwrap();
+        assert_eq!((w.buys,w.unique_buyers,w.unpriced_trades),(2,1,2));
+        let duplicates:u64=db.query_row("SELECT n FROM counters WHERE name='duplicateEventOccurrences'",[],|r|r.get(0)).unwrap();assert_eq!(duplicates,2);
+        let checkpoint:i64=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0)).unwrap();assert_eq!(checkpoint,4);
     }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();

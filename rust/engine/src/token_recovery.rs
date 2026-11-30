@@ -40,7 +40,7 @@ async fn metadata(job:&Job)->Option<Value>{
     }
     None
 }
-async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->Vec<Value>{
+async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->(Vec<Value>,bool){
     let mut keys=Vec::new();let mut plans=Vec::new();
     for j in jobs{
         let addresses=if j.kind=="mint"{
@@ -50,16 +50,18 @@ async fn accounts(client:&reqwest::Client,settings:&Settings,jobs:&[Job])->Vec<V
         if keys.len()+addresses.len()>36{break;}
         let offset=keys.len();let count=addresses.len();keys.extend(addresses);plans.push((j,offset,count));
     }
-    if keys.is_empty(){return vec![];}
+    if keys.is_empty(){return (vec![],false);}
     let response=client.post("https://mainnet.helius-rpc.com/").query(&[("api-key",settings.key.as_str())])
         .json(&json!({"jsonrpc":"2.0","id":1,"method":"getMultipleAccounts","params":[keys,{"encoding":"base64","commitment":"confirmed"}]})).send().await;
-    let Some((_,v))=(match response{Ok(res)=>bounded(res,2*1024*1024).await,Err(_)=>None})else{return vec![];};
-    if v["id"]!=1||v.get("error").is_some(){return vec![];}
-    let (Some(slot),Some(values))=(v["result"]["context"]["slot"].as_u64(),v["result"]["value"].as_array())else{return vec![];};
-    if values.len()!=keys.len(){return vec![];}
-    plans.into_iter().map(|(j,offset,count)|json!({"type":"rust_token_account_recovery","source":"HELIUS_NATIVE_ACCOUNTS",
+    let response=match response{Ok(res)=>res,Err(_)=>return (vec![],false)};
+    if response.status().as_u16()==429{return (vec![],true);}
+    let Some((_,v))=bounded(response,2*1024*1024).await else{return (vec![],false);};
+    if v["id"]!=1||v.get("error").is_some(){return (vec![],false);}
+    let (Some(slot),Some(values))=(v["result"]["context"]["slot"].as_u64(),v["result"]["value"].as_array())else{return (vec![],false);};
+    if values.len()!=keys.len(){return (vec![],false);}
+    (plans.into_iter().map(|(j,offset,count)|json!({"type":"rust_token_account_recovery","source":"HELIUS_NATIVE_ACCOUNTS",
         "kind":j.kind,"key":j.key,"at":tokens::now(),"slot":slot,"addresses":&keys[offset..offset+count],
-        "result":{"context":{"slot":slot},"value":&values[offset..offset+count]},"coverageComplete":false})).collect()
+        "result":{"context":{"slot":slot},"value":&values[offset..offset+count]},"coverageComplete":false})).collect(),false)
 }
 async fn persist(store:&Handle,record:Value)->bool{
     let Ok(bytes)=serde_json::to_vec(&record)else{return false;};
@@ -71,13 +73,15 @@ fn error(job:&Job)->Value{json!({"type":"rust_token_recovery_error","source":"RU
 pub async fn run(settings:Settings,store:Handle,monitor:Monitor,mut stop:watch::Receiver<bool>){
     let Ok(client)=reqwest::Client::builder().timeout(Duration::from_secs(12)).redirect(reqwest::redirect::Policy::none()).build()else{return;};
     let mut recent=HashMap::<(String,String),i64>::new();
+    let mut rpc_next=0_i64;
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
         let jobs=monitor.jobs();
         let due:Vec<_>=jobs.into_iter().filter(|j|!recent.contains_key(&(j.kind.clone(),j.key.clone()))).collect();
         let selected:Vec<_>=due.iter().filter(|j|j.kind!="metadata").take(12).cloned().collect();
-        if settings.rpc_per_minute>0&&!selected.is_empty(){
-            let records=accounts(&client,&settings,&selected).await;
+        if settings.rpc_per_minute>0&&!selected.is_empty()&&at>=rpc_next{
+            let (records,limited)=accounts(&client,&settings,&selected).await;
+            rpc_next=tokens::now()+if limited{60_000}else{(60_000/settings.rpc_per_minute.max(1) as i64).max(1000)};
             for job in &selected{
                 recent.insert((job.kind.clone(),job.key.clone()),at+300_000);
                 let result=records.iter().find(|v|v["key"].as_str()==Some(job.key.as_str())&&v["kind"].as_str()==Some(job.kind.as_str())).cloned().unwrap_or_else(||error(job));
