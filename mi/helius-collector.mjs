@@ -437,8 +437,27 @@ export class HeliusCollector{
    createHint,readyAt:this.now()+600});
   return true;
  }
+ async nativeTransaction(signature){
+  if(!signatureOK(signature)||!this.canNativeRpc())return null;
+  if(this.budget&&!this.budget.recordRpc())return null;
+  this.lastRpcAt=this.now();this.rpcToday++;this.counters.rpcRequests++;this.rpcDraining=true;
+  try{
+   const r=await this.fetchFn('https://mainnet.helius-rpc.com/?api-key='+encodeURIComponent(this.apiKey),{method:'POST',headers:{'Content-Type':'application/json'},signal:AbortSignal.timeout(10000),body:JSON.stringify({jsonrpc:'2.0',id:1,method:'getTransaction',params:[signature,{encoding:'jsonParsed',commitment:'confirmed',maxSupportedTransactionVersion:1}]})});
+   if(r.status===429){this.lastRpcAt=this.now()+120000;this.lastIssue='HELIUS_RPC_RATE_LIMIT'}
+   if(!r.ok)return null;
+   const wire=await r.text();if(Buffer.byteLength(wire)>750000)return null;
+   const tx=JSON.parse(wire).result;if(!tx||tx.transaction?.signatures?.[0]!==signature)return null;
+   this.counters.transactionDetails++;
+   this.record({type:'wallet_reconciliation_transaction',source:'HELIUS_JSON_RPC',at:this.now(),signature,slot:tx.slot,rawTransaction:tx,coverageComplete:false});
+   return tx;
+  }catch{this.counters.rpcErrors++;return null}finally{this.rpcDraining=false}
+ }
  async tickRpc(){
   if(this.rpcDraining||this.stopped)return;
+  // Reconciliation shares the provider scheduler. Fairness, not a separate spending cap.
+  if(this.walletResearch&&this.canNativeRpc()&&(!this.nativeRecovery?.pending.size&&!this.rpcQueue.length||this.now()-this.walletResearch.lastRpc>=2*60000/Math.max(1,this.config.rpcPerMinute))){
+   if(await this.walletResearch.tickRpc(this))return;
+  }
   // Alternate native account recovery with transaction enrichment on the
   // same rate limiter. Recovery cannot consume an independent quota.
   if(this.nativeRecovery?.pending.size&&this.canNativeRpc()&&(!this.rpcQueue.length||!this.lastRpcWasRecovery)){
