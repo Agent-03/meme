@@ -473,3 +473,31 @@ commit reported failure and log retrieval returned BlobNotFound.
 Full real decoder/database/worker and nonempty export integration tests,
 Windows ZIP wrapper, and live throughput/coverage still require local
 acceptance. No claim of measured speedup or scientific trading edge.
+
+## DISC.3R-P — parallel adaptive downloader
+
+Preserve the original parent range and receipts, partition unfinished focus
+OBSERVED/RECENT ranges into up to eight independent slot ranges, and fetch the
+boundary slot again. The effective coverage view and audit validate the split.
+Historical HTTP can overlap the live RPC mutex while sharing global pacing and
+persistent allowance. Adaptive page sizes start at the configured value and
+increase toward 1000 after successful fast full pages; transport failures
+reduce size and concurrency. Start at four lanes (or lower configured ceiling),
+ramp on success, retain full-page support on transient errors. Read response
+bodies with a 64 MiB bound; report sanitized transport reasons and separate
+network, parse and ingestion timings. Rolling download rates can include
+repeated boundary receipts; current evidence counts remain unique.
+
+Optional settings:
+    MI_HISTORY_CONCURRENCY=8
+    MI_HISTORY_FOCUS_PARTITIONS=8
+    MI_HISTORY_PAGE_SIZE=100
+    MI_HISTORY_MAX_PAGE_SIZE=1000
+    MI_HISTORY_ADAPTIVE=1
+
+Four new regression tests (18 history tests total); the nonempty export
+regression now exercises a split parent. 17 isolated checks passed using
+committed production JS and mock HTTP; nine modified sources passed transformed
+parsing. Full Node/SQLite integration and live provider performance remain
+unverified. Preserve the existing database; no reset or increased RPC budget
+required. No changes to wallet qualification or strategy trading logic.
