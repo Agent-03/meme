@@ -152,7 +152,7 @@ pub struct Snapshot {
     pub bandwidth_policy: &'static str,
 }
 #[derive(Clone)]
-pub struct Monitor(Arc<Mutex<Snapshot>>);
+pub struct Monitor(Arc<Mutex<Snapshot>>,crate::hot_memory::Monitor);
 impl Monitor {
     pub fn new(settings: Option<&Settings>) -> Self {
         Self(Arc::new(Mutex::new(Snapshot {
@@ -170,8 +170,9 @@ impl Monitor {
             rpc_requests:0,rpc_success:0,rpc_errors:0,rpc_rate_limited:0,oracle_receipts:0,oracle_rejected:0,
             sol:None,usdc:None,sol_fresh:false,usdc_fresh:false,collection_ready:false,coverage_complete:false,
             bandwidth_policy:"UNLIMITED_LOCAL",
-        })))
+        })),crate::hot_memory::Monitor::new(settings.is_some()))
     }
+    pub fn hot_memory(&self)->crate::hot_memory::Monitor{self.1.clone()}
     fn update(&self, f: impl FnOnce(&mut Snapshot)) { f(&mut self.0.lock().unwrap_or_else(|p|p.into_inner())); }
     pub fn snapshot(&self) -> Snapshot {
         let mut s = self.0.lock().unwrap_or_else(|p|p.into_inner()).clone();
@@ -522,7 +523,14 @@ async fn commit_group(store:&Handle,m:&Monitor,group:Vec<(Prepared,bool,Option<O
     Ok(())
 }
 type DecodedGroup=Vec<(Prepared,bool,Option<Oracle>)>;
-async fn decode_stage(mut rx:mpsc::Receiver<Item>,tx:mpsc::Sender<DecodedGroup>,pool:Arc<rayon::ThreadPool>,m:Monitor)->Result<(),IntakeError>{
+struct PendingGroup{batch:u64,items:DecodedGroup}
+async fn publish_group(tx:&mpsc::Sender<PendingGroup>,m:&Monitor,items:DecodedGroup)->Result<(),IntakeError>{
+    let memory=m.hot_memory();
+    let batch=memory.observe(items.iter().map(|(p,_,oracle)|(p,oracle.as_ref().map(|o|crate::hot_memory::Price{symbol:o.symbol,published:o.published_at_ms as i64,received:o.received_at_ms as i64,usd:o.price_usd}))));
+    tx.send(PendingGroup{batch,items}).await.map_err(|_|IntakeError::Pipeline)?;
+    m.update(|s|s.prepared_queue_depth=tx.max_capacity()-tx.capacity());Ok(())
+}
+async fn decode_stage(mut rx:mpsc::Receiver<Item>,tx:mpsc::Sender<PendingGroup>,pool:Arc<rayon::ThreadPool>,m:Monitor)->Result<(),IntakeError>{
     use rayon::prelude::*;
     while let Some(first)=rx.recv().await{
         let pressure=rx.len();
@@ -548,19 +556,18 @@ async fn decode_stage(mut rx:mpsc::Receiver<Item>,tx:mpsc::Sender<DecodedGroup>,
         let mut out=Vec::new();let mut weight=0_usize;
         for item in decoded{
             if !out.is_empty() && (out.len()>=MAX_BATCH_RECORDS || weight+item.0.weight()>MAX_BATCH_BYTES){
-                tx.send(std::mem::take(&mut out)).await.map_err(|_|IntakeError::Pipeline)?;weight=0;
-                m.update(|s|s.prepared_queue_depth=tx.max_capacity()-tx.capacity());
+                publish_group(&tx,&m,std::mem::take(&mut out)).await?;weight=0;
             }
             weight+=item.0.weight();out.push(item);
         }
-        if !out.is_empty(){tx.send(out).await.map_err(|_|IntakeError::Pipeline)?;m.update(|s|s.prepared_queue_depth=tx.max_capacity()-tx.capacity());}
+        if !out.is_empty(){publish_group(&tx,&m,out).await?;}
     }
     Ok(())
 }
-async fn commit_stage(mut rx:mpsc::Receiver<DecodedGroup>,store:Handle,m:Monitor)->Result<(),IntakeError>{
+async fn commit_stage(mut rx:mpsc::Receiver<PendingGroup>,store:Handle,m:Monitor)->Result<(),IntakeError>{
     while let Some(group)=rx.recv().await{
         m.update(|s|s.prepared_queue_depth=rx.len());
-        commit_group(&store,&m,group).await?;
+        commit_group(&store,&m,group.items).await?;m.hot_memory().ack(group.batch);
     }
     Ok(())
 }
@@ -601,7 +608,7 @@ pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Mo
     m.update(|s|{s.connected=false;s.acknowledged_subscriptions=0;s.pipeline_failed=failed;
         s.connection_state=if failed{"FAILED"}else{"STOPPED"};
         if failed{s.last_issue=Some("COLLECTION_PIPELINE_FAILED");s.coverage_gaps+=1;}});
-    if failed{Err(IntakeError::Pipeline)}else{Ok(())}
+    if failed{m.hot_memory().fail("COLLECTION_PIPELINE_FAILED");Err(IntakeError::Pipeline)}else{Ok(())}
 }
 
 #[cfg(test)]

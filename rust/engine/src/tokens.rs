@@ -496,7 +496,7 @@ fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
         visible_tokens:tokens.len(),qualified_tokens:tokens.iter().filter(|t|t.active).count(),counters,snapshot_at_ms:at,last_error:None,coverage_complete:false,rejection_counts,recovery_by_kind:grouped("SELECT kind,count(*) FROM recovery GROUP BY kind")?,event_states:grouped("SELECT state,n FROM event_state_count WHERE n>0")?,recovery_retry_reasons:grouped("SELECT last_reason,count(*) FROM recovery WHERE last_reason IS NOT NULL GROUP BY last_reason")?,due_recovery_jobs:db.query_row("SELECT count(*) FROM recovery WHERE next_at<=?1",[at],|r|r.get(0))?,snapshot_ms:started.elapsed().as_secs_f64()*1000.0};
     Ok(Snapshot{status,tokens,jobs})
 }
-pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<()>{
+pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:watch::Receiver<bool>)->Result<()>{
     let (source,mut db)=open(directory)?;
     let mut cursor=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
     let finished=AtomicBool::new(false);
@@ -508,8 +508,9 @@ pub fn run(directory:&Path,monitor:Monitor,stop:watch::Receiver<bool>)->Result<(
             while !*stop.borrow()&&!finished.load(Ordering::Acquire){
                 let tx=db.unchecked_transaction()?;
                 let cursor=tx.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
-                let view=snapshot(&source,&tx,cursor)?;tx.commit()?;
-                monitor.publish(view);
+                let view=snapshot(&source,&tx,cursor)?;
+                if hot.status().enabled{if let Err(e)=crate::hot_memory::reconcile(&tx,&hot,cursor){hot.fail("HOT_RECONCILE_FAILED");tracing::warn!(error=%e,"hot memory reconciliation failed");}}
+                tx.commit()?;monitor.publish(view);
                 for _ in 0..20{if *stop.borrow()||finished.load(Ordering::Acquire){break;}std::thread::sleep(Duration::from_millis(100));}
             }
             Ok(())

@@ -2,6 +2,7 @@
 pub mod config;
 pub mod ingestion;
 pub mod tokens;
+pub mod hot_memory;
 mod token_identity;
 pub mod token_recovery;
 
@@ -60,7 +61,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         runtime: "rust",
-        phase: "RUST.5P",
+        phase: "RUST.5S.3",
         mode: if s.inner.ingestion.snapshot().enabled { "LIVE_COLLECTION" } else { "STORAGE_FOUNDATION" },
         alive: true,
         ready: false,
@@ -102,6 +103,16 @@ async fn token_list(State(s):State<EngineState>,axum::extract::Query(q):axum::ex
     let total=list.len();list.truncate(q.limit.unwrap_or(100).clamp(1,500));
     (StatusCode::OK,Json(serde_json::json!({"tokens":list,"total":total,"status":status,"coverageComplete":false})))
 }
+#[derive(serde::Deserialize)]
+struct HotQuery{mint:Option<String>,limit:Option<usize>,canonical:Option<String>}
+async fn hot_status(State(s):State<EngineState>)->Json<hot_memory::Status>{Json(s.inner.ingestion.hot_memory().status())}
+async fn hot_tokens(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<HotQuery>)->(StatusCode,Json<serde_json::Value>){
+    let m=s.inner.ingestion.hot_memory();
+    if !m.status().enabled{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_MEMORY_DISABLED"})));}
+    if q.mint.as_ref().is_some_and(|k|token_identity::key(k).is_none()){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_MINT"})));}
+    let result=tokio::task::spawn_blocking(move||m.view(q.limit.unwrap_or(100),q.mint.as_deref(),q.canonical.as_deref()==Some("1"))).await;
+    match result{Ok(view)=>(StatusCode::OK,Json(serde_json::json!(view))),Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_VIEW_FAILED"})))}
+}
 async fn token_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){
     match s.tokens(){Some(m)=>{let v=m.status();(if v.healthy{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(serde_json::json!(v)))},
         None=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_OPEN"})))}
@@ -132,6 +143,8 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/ingestion", get(ingestion_status))
         .route("/api/mi/tokens", get(token_list))
         .route("/api/mi/token-intelligence", get(token_status))
+        .route("/api/mi/hot-memory",get(hot_status))
+        .route("/api/mi/hot-tokens",get(hot_tokens))
         .fallback(not_implemented)
         .with_state(state)
 }
