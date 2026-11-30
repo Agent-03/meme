@@ -62,7 +62,7 @@ export class WalletResearch{
    recentJobs:q('SELECT signature,slot,status,attempts,requested FROM wallet_reconcile_jobs ORDER BY requested DESC LIMIT 30')
   };
   this.counters={scanned:0,errors:0,reconciled:0,rpcFailures:0};this.lastScan=0;this.lastRpc=0;
-  if(workerFile)this.pool=new ResearchWorkers({file:workerFile,db:this.db,version:VERSION,workers,now,save:r=>this.saveResearch(r)});
+  if(workerFile)this.pool=new ResearchWorkers({file:workerFile,db:this.db,version:VERSION,workers,now,save:(r,options)=>this.saveResearch(r,options)});
  }
  enqueue(signature,slot,priority=1){
   if(!sig(signature)||!Number.isSafeInteger(slot))return false;
@@ -87,9 +87,9 @@ export class WalletResearch{
    }
   }catch{this.counters.errors++}
  }
- saveResearch(r){
+ saveResearch(r,{current=true}={}){
   if(r.status==='HISTORY_QUERY_LIMIT'){this.st.save.run(r.wallet,r.observations,VERSION,0,null,0,0,0,null,JSON.stringify(r));return}
-  if(r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'&&Number.isSafeInteger(r.maxObservedSlot)){
+  if(current&&r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'&&Number.isSafeInteger(r.maxObservedSlot)){
    this.st.addCohort.run(r.wallet,this.now(),r.maxObservedSlot,r.observations);
    if(!r.forward){const c=this.st.cohort.get(r.wallet);r.forward={...c,status:'COLLECTING_FORWARD_OBSERVATIONS',futureReceipts:0,first20MintOutcomes:0,netProfitVerified:false,statisticalEdgeVerified:false}}
   }
@@ -210,5 +210,6 @@ export class WalletResearch{
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
  }
  currentProfile(wallet){const x=this.st.currentRecord.get(wallet);return x?JSON.parse(x.record):null}
+ latestProfile(wallet){const x=this.db.prepare('SELECT record,observations,version FROM wallet_research WHERE wallet=?').get(wallet);return x?{...JSON.parse(x.record),indexVersion:x.version,indexCurrent:!!this.st.currentRecord.get(wallet)}:null}
  close(){this.closed=true;return this.pool?.close()}
 }
