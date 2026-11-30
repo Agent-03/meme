@@ -52,7 +52,20 @@ const tokenRegistry=new TokenIntelligence({
 });
 const nativeStore=new NativeStore({file:env.MI_OFFLINE==='1'?':memory:':resolve(root,env.MI_NATIVE_DB||'.data/mi3/native.sqlite'),
  maxPending:int(env.MI_NATIVE_PENDING_ROWS,10000,1000000,250000)});
-for(const t of tokenRegistry.tokens.values())if(t.nativeIdentity&&t.verifiedOnchain)nativeStore.putIdentity(t);
+for(const t of tokenRegistry.tokens.values())if(t.nativeIdentity&&t.verifiedOnchain){
+ const saved=nativeStore.identity(t.mint);
+ if(!saved)nativeStore.putIdentity(t);
+ else if(saved.nativeIdentity&&saved.verifiedOnchain){
+  // SQLite may be newer than the last JSON checkpoint after a crash.
+  const lifeSlot=x=>Math.max(x.nativeLifecycle?.slot||0,x.nativeLifecycle?.accountReadSlot||0);
+  const identitySlot=x=>Math.max(x.nativeIdentity?.slot||0,x.nativeIdentity?.accountReadSlot||0);
+  const preferred=identitySlot(saved)>=identitySlot(t)?saved:t;
+  const lifecycle=lifeSlot(saved)>=lifeSlot(t)?saved.nativeLifecycle:t.nativeLifecycle;
+  const merged={...t,...preferred,nativeLifecycle:lifecycle,watching:!!t.watching,
+   lastSeenAt:Math.max(t.lastSeenAt||0,saved.lastSeenAt||0)};
+  tokenRegistry.tokens.set(t.mint,merged);nativeStore.putIdentity(merged);
+ }
+}
 tokenRegistry.onEvict=t=>nativeStore.putIdentity(t);
 tokenRegistry.onMetadataResolved=t=>nativeStore.putIdentity(t);
 const oracleAccounts=configureQuoteOracles(env.MI_NATIVE_QUOTE_ORACLES||'[]');
