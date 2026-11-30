@@ -19,7 +19,7 @@ export function analyzeHistory(db,wallet,now=Date.now()){
   const inclusive=reconstructHistory(records(),{presorted:true,includeExternalTransfers:true});
   let externalCount=0,externalLamports=0n;
   for(const r of records())if(r.status==='SWAP_WITH_EXTERNAL_TRANSFERS'){externalCount++;externalLamports+=BigInt(r.externalNativeTransferLamports)}
-  const ranges=db.prepare('SELECT lo,hi,done,kind FROM wallet_history_ranges WHERE wallet=? ORDER BY lo,hi').all(wallet);
+  const ranges=db.prepare('SELECT lo,hi,done,kind FROM wallet_history_effective_ranges WHERE wallet=? ORDER BY lo,hi').all(wallet);
   let coveredThrough=-1;for(const r of ranges){if(!r.done||r.lo>coveredThrough+1)break;coveredThrough=Math.max(coveredThrough,r.hi)}
   const ownedWindowReady=count.listed>0&&count.minSlot>=111491819&&count.recovered===count.listed&&coveredThrough>=count.maxSlot&&ranges.every(r=>r.done)&&ledger.partialTransactions===0&&ledger.ambiguousTransactions===0&&!count.unknownTimes;
   const latestObservedAt=Number.isSafeInteger(count.lastBlockTime)?count.lastBlockTime*1000:0;
