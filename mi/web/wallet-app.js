@@ -16,9 +16,9 @@ let offset=0,selected=null,listBusy=false,requestId=0,compareId=0;
 const entries=new Map();
 function stat(label,value){const d=node('div',undefined,'stat');d.append(node('small',label),node('strong',value));return d}
 function row(a,b,c){const e=node('div',undefined,'row');e.append(node('span',a),node('span',b),node('span',c));return e}
-let watching=new Set(),research=null;
+let watching=new Set(),research=null,watchBusy=false,watchRevision=0;
 async function post(url,data){const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});if(!r.ok)throw Error('HTTP '+r.status);return r.json()}
-function watchLabel(){const b=$('watchWallet');b.disabled=!selected;b.textContent=watching.has(selected)?'Unwatch':'Watch'}
+function watchLabel(){const b=$('watchWallet');b.disabled=!selected||watchBusy;b.textContent=watching.has(selected)?'Unwatch':'Watch'}
 function researchRows(mode,r){
  if(mode==='watch')return r.watch.map(w=>({wallet:w.wallet,subtitle:w.lastSeen?'Last seen '+date(w.lastSeen):'Awaiting observations',value:'WATCHED'}));
  if(mode==='clusters')return r.clusters.flatMap((g,i)=>g.members.map(wallet=>({wallet,subtitle:'Cluster '+(i+1)+' · '+g.members.length+' members',value:pct(g.minimumSimilarity)+' min similarity'})));
@@ -27,15 +27,15 @@ function researchRows(mode,r){
 }
 async function refresh(){
  if(listBusy)return;listBusy=true;
- const initialOffset=offset,sort=$('sort').value,standard=['recent','volume'].includes(sort);
+ const initialOffset=offset,initialWatchRevision=watchRevision,sort=$('sort').value,standard=['recent','volume'].includes(sort);
  try{
   const [status,r,data]=await Promise.all([get('/api/mi/status'),get('/api/mi/wallet-research'),standard?get('/api/mi/wallets?sort='+sort+'&limit=50&offset='+initialOffset):Promise.resolve(null)]);
   if(initialOffset!==offset||sort!==$('sort').value)return;
-  research=r;watching=new Set(r.watch.map(w=>w.wallet));watchLabel();
+  research=r;if(initialWatchRevision===watchRevision&&!watchBusy)watching=new Set(r.watch.map(w=>w.wallet));watchLabel();
   const w=status.walletIntelligence||{};
   $('walletCount').textContent=fmt(w.wallets);$('receiptCount').textContent=fmt(w.receipts);
-  $('indexedCount').textContent=fmt(r.scannedWallets);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
-  $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);
+  $('indexedCount').textContent=fmt(r.scannedWallets);$('indexedCount').title='Current profiles / total: '+fmt(r.scannedWallets)+' / '+fmt(r.totalWallets)+'; previously indexed: '+fmt(r.indexedEver)+'; history-limit exclusions: '+fmt(r.historyLimitExcluded);$('qualifiedCount').textContent=fmt(r.qualifiedWallets);
+  $('queueCount').textContent=fmt(r.reconciliation.jobs.find(x=>x.status==='PENDING')?.n||0);$('queueCount').title=r.reconciliation.jobs.map(x=>x.status+': '+x.n).join(' · ');
   $('capture').textContent=w.connected?'CONNECTED':'OFFLINE';
   const items=standard?data.wallets.map(x=>({wallet:x.wallet,subtitle:fmt(x.buys)+' B / '+fmt(x.sells)+' S',value:usd(x.observedGrossVolumeUsd)})):researchRows(sort,r);
   $('listNote').textContent=standard?'Observed native participants':sort==='leaderboard'?'Gross research candidates, not verified winners':sort==='clusters'?'Bounded descriptive clusters, not ownership links':sort==='whales'?'Gross transaction buy events ≥ $1,000; reconcile to inspect balances':sort==='watch'?'Monitored through existing native observations':'Descriptive research patterns';
@@ -96,7 +96,7 @@ async function inspect(address){
    $('behavior').replaceChildren(...[
     ['Most repeated buy',quoteAmount(fixed)],
     ['Exact size repetition',fixed?pct(fixed.modalShare)+' · '+fixed.modalCount+'/'+fixed.buyObservations:'—'],
-    ['Fixed-size pattern',fixed?.fixedSizeEvidence?'Observed': 'Not established'],
+    ['Fixed-size discovery',d.research?.systematic?'Observed across signatures': 'Not established'],
     ['Distinct transactions',fmt(f.distinctTransactions)],['Transactions / observed min',fmt(f.transactionsPerMinute)],['Median interval',f.intervalSeconds.median===null?'—':fmt(f.intervalSeconds.median)+' s'],
     ['Median matched holding',h.median===null?'—':fmt(h.median)+' s'],['Matched holding samples',fmt(h.samples)],['Matched sales < 60s',fmt(h.under60Seconds)],['Distinct tokens',fmt(b.diversification.distinctMints)],
     ['Largest token activity share',pct(b.diversification.largestMintTradeShare)],['Median known entry age',e.median===null?'Unknown':fmt(e.median)+' s'],['Known launch-age buys',e.samples+'/'+e.buyObservations],['Buys ≤ 30s from launch',e.samples?fmt(e.within30Seconds):'Unknown'],
@@ -125,11 +125,11 @@ for(const btn of document.querySelectorAll('[data-tab]'))btn.addEventListener('c
  if(btn.dataset.tab==='reconciliation')void refreshRecon();
 });
 $('watchWallet').addEventListener('click',async()=>{
- const address=selected;if(!address)return;const enable=!watching.has(address);
- $('watchWallet').disabled=true;
+ const address=selected;if(!address||watchBusy)return;const enable=!watching.has(address);
+ watchBusy=true;watchRevision++;watchLabel();
  try{await post('/api/mi/wallet-watch',{wallet:address,watching:enable});if(enable)watching.add(address);else watching.delete(address)}
- catch{$('detailStatus').textContent='Watch preference failed.'}
- finally{watchLabel();void refresh()}
+ catch{if(selected===address)$('detailStatus').textContent='Watch preference failed.'}
+ finally{watchBusy=false;watchRevision++;watchLabel();void refresh()}
 });
 $('refreshRecon').addEventListener('click',()=>void refreshRecon());
 $('refreshProfile').addEventListener('click',()=>{if(selected)void inspect(selected)});
