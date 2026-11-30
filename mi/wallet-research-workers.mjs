@@ -7,10 +7,15 @@ export class ResearchWorkers{
   db.exec("CREATE TABLE IF NOT EXISTS wallet_research_dirty(wallet TEXT PRIMARY KEY,queued INTEGER NOT NULL);"+
    "CREATE INDEX IF NOT EXISTS wallet_research_dirty_age ON wallet_research_dirty(queued,wallet);"+
    "CREATE TRIGGER IF NOT EXISTS wallet_research_dirty_insert AFTER INSERT ON wallet_receipts BEGIN INSERT OR IGNORE INTO wallet_research_dirty VALUES(NEW.wallet,NEW.received_at); END;");
-  db.prepare("INSERT OR IGNORE INTO wallet_research_dirty SELECT p.wallet,p.first_seen FROM wallet_profiles p LEFT JOIN wallet_research r ON p.wallet=r.wallet WHERE r.wallet IS NULL OR r.observations<>p.buys+p.sells OR r.version<>?").run(version);
-  db.exec('CREATE TABLE IF NOT EXISTS wallet_research_cluster_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL,record TEXT NOT NULL)');
+  db.exec('CREATE TABLE IF NOT EXISTS wallet_research_cluster_snapshot(id INTEGER PRIMARY KEY CHECK(id=1),at INTEGER NOT NULL,record TEXT NOT NULL); CREATE TABLE IF NOT EXISTS wallet_research_maintenance(key TEXT PRIMARY KEY,value TEXT NOT NULL)');
   this.saveCluster=db.prepare('INSERT OR REPLACE INTO wallet_research_cluster_snapshot VALUES(1,?,?)');
-  db.prepare("DELETE FROM wallet_research_dirty WHERE wallet IN (SELECT p.wallet FROM wallet_profiles p JOIN wallet_research r ON r.wallet=p.wallet WHERE r.version=? AND r.observations=p.buys+p.sells)").run(version);
+  this.seedRead=db.prepare('SELECT rowid AS cursor,wallet,first_seen FROM wallet_profiles WHERE rowid>? ORDER BY rowid LIMIT 256');
+  this.seedMeta=db.prepare('INSERT OR REPLACE INTO wallet_research_maintenance VALUES(?,?)');
+  this.seedKey='dirty-seed:'+version;const checkpoint=db.prepare('SELECT value FROM wallet_research_maintenance WHERE key=?').get(this.seedKey)?.value;
+  this.seedDone=checkpoint==='DONE';this.seedCursor=this.seedDone?0:Number(checkpoint||0);
+  this.seedCheck=db.prepare('SELECT 1 AS current FROM wallet_profiles p JOIN wallet_research r ON r.wallet=p.wallet WHERE p.wallet=? AND r.version=? AND r.observations=p.buys+p.sells');
+  this.seedAdd=db.prepare('INSERT OR IGNORE INTO wallet_research_dirty VALUES(?,?)');
+  this.seedRemove=db.prepare('DELETE FROM wallet_research_dirty WHERE wallet=?');
   this.indexed=db.prepare('SELECT observations FROM wallet_research WHERE wallet=? AND version=?');
   this.pending=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued,wallet LIMIT 512');
   this.recent=db.prepare('SELECT wallet FROM wallet_research_dirty ORDER BY queued DESC,wallet LIMIT 512');
@@ -60,8 +65,14 @@ export class ResearchWorkers{
    this.slots[i]=null;this.metrics.restarts++;const timer=setTimeout(()=>this.spawn(i),2000);timer.unref?.();
   });
  }
+ seedStep(){
+  if(this.seedDone||this.closed)return;
+  const rows=this.seedRead.all(this.seedCursor);let cursor=this.seedCursor;
+  this.db.exec('BEGIN IMMEDIATE');try{for(const row of rows){if(this.seedCheck.get(row.wallet,this.version))this.seedRemove.run(row.wallet);else this.seedAdd.run(row.wallet,row.first_seen);cursor=row.cursor}const done=rows.length<256;this.seedMeta.run(this.seedKey,done?'DONE':String(cursor));this.db.exec('COMMIT');this.seedCursor=cursor;this.seedDone=done}catch{this.db.exec('ROLLBACK');this.metrics.errors++}
+ }
  tick(){
   if(this.closed)return;
+  this.seedStep();
   const now=this.now();
   for(const [k,v] of this.retry)if(v<=now)this.retry.delete(k);
   const free=this.slots.filter(s=>s&&!s.task);
@@ -79,6 +90,6 @@ export class ResearchWorkers{
   }
  }
  dispatch(slot,task){slot.task={...task,id:++this.seq};slot.started=this.now();slot.w.postMessage(slot.task)}
- status(){return {mode:'WORKER_THREADS',workers:this.workerCount,activeWorkers:this.slots.filter(s=>s?.task).length,pending:this.count.get().n,inflight:this.inflight.size,clusterAt:this.clusterAt||null,elapsedMs:Math.max(0,this.now()-this.startedAt),completedPerSecond:this.now()>this.startedAt?this.metrics.completed*1000/(this.now()-this.startedAt):null,...this.metrics}}
+ status(){return {mode:'WORKER_THREADS',workers:this.workerCount,activeWorkers:this.slots.filter(s=>s?.task).length,pending:this.count.get().n,startupSeedComplete:this.seedDone,startupSeedCursor:this.seedCursor,inflight:this.inflight.size,clusterAt:this.clusterAt||null,elapsedMs:Math.max(0,this.now()-this.startedAt),completedPerSecond:this.now()>this.startedAt?this.metrics.completed*1000/(this.now()-this.startedAt):null,...this.metrics}}
  close(){if(this.closed)return this.closing;this.closed=true;this.inflight.clear();this.closing=Promise.allSettled(this.slots.filter(Boolean).map(s=>s.w.terminate()));return this.closing}
 }
