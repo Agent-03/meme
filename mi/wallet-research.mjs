@@ -1,3 +1,4 @@
+import {ResearchWorkers} from './wallet-research-workers.mjs';
 import {accountObservedTrades} from './wallet-accounting.mjs';
 import {fingerprint} from './wallet-fingerprint.mjs';
 import {researchSummary,clusterProfiles} from './wallet-discovery.mjs';
@@ -6,7 +7,7 @@ const key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
 const sig=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{64,90}$/.test(x);
 const VERSION='MI4C-DISC-2',MAX=50000;
 export class WalletResearch{
- constructor({store,now=()=>Date.now()}){
+ constructor({store,now=()=>Date.now(),workerFile=null,workers}){
   this.store=store;this.db=store.db;this.now=now;this.closed=false;this.busy=false;
   this.db.exec(
    "CREATE INDEX IF NOT EXISTS wallet_receipts_signature ON wallet_receipts(json_extract(record,'$.signature'));"+
@@ -52,6 +53,7 @@ export class WalletResearch{
    recentJobs:q('SELECT signature,slot,status,attempts,requested FROM wallet_reconcile_jobs ORDER BY requested DESC LIMIT 30')
   };
   this.counters={scanned:0,errors:0,reconciled:0,rpcFailures:0};this.lastScan=0;this.lastRpc=0;
+  if(workerFile)this.pool=new ResearchWorkers({file:workerFile,db:this.db,version:VERSION,workers,now,save:r=>this.saveResearch(r)});
  }
  enqueue(signature,slot,priority=1){
   if(!sig(signature)||!Number.isSafeInteger(slot))return false;
@@ -76,7 +78,14 @@ export class WalletResearch{
    }
   }catch{this.counters.errors++}
  }
+ saveResearch(r){
+  if(r.status==='HISTORY_QUERY_LIMIT'){this.st.save.run(r.wallet,r.observations,VERSION,0,null,0,0,0,null,JSON.stringify(r));return}
+  this.st.save.run(r.wallet,r.observations,VERSION,r.lastSeen,r.whale?.usd??null,Number(r.systematic),Number(r.fast),Number(r.qualification.status==='DESCRIPTIVE_RESEARCH_ELIGIBLE'),r.qualification.grossPnlUsd,JSON.stringify(r));
+  if(r.whale&&!this.st.reconExists.get(r.whale.signature,r.wallet))this.enqueue(r.whale.signature,r.whale.slot,2);
+  this.counters.scanned++;
+ }
  scan(){
+  if(this.pool){this.pool.tick();return}
   if(this.closed||this.now()-this.lastScan<1000)return;
   this.lastScan=this.now();
   try{
@@ -171,14 +180,20 @@ export class WalletResearch{
    fixedSize:behavior?.fixedSizing?.byQuote?.find(x=>x.quote===r.systematicQuote&&x.fixedSizeEvidence)??null,rate:behavior?.frequency?.transactionsPerMinute??null,
    mints:behavior?.diversification?.distinctMints??null}};
   const watch=this.st.watch.all().map(({record,...w})=>({...w,research:record?strip(JSON.parse(record)):null}));
-  const clusterRows=read(this.st.cluster).filter(x=>x.behavior);
+  const clusterRows=this.pool?[]:read(this.st.cluster).filter(x=>x.behavior);
   const clusterKey=JSON.stringify(clusterRows.map(x=>[x.wallet,x.observations]));
   if(this.clusterKey!==clusterKey){this.clusterKey=clusterKey;this.clusterCache=clusterProfiles(clusterRows)}
-  return {version:VERSION,coverageComplete:false,scannedWallets:this.st.count.get().n,totalWallets:this.store.st.count.get().n,
+  const currentCount=this.st.count.get().n,total=this.store.st.count.get().n;
+  const cluster=this.pool?.cluster;
+  // Drop groups whose member receipt counts changed since the worker snapshot.
+  const liveGroups=cluster?cluster.clusters.filter(g=>g.members.every((w,i)=>this.store.st.profile.get(w)?.buys+this.store.st.profile.get(w)?.sells===g.memberObservations[i])):this.clusterCache;
+  return {version:VERSION,performanceVersion:'MI4C-DISC-PERF-1',coverageComplete:false,scannedWallets:currentCount,totalWallets:total,
+   progress:{current:currentCount,total,pending:Math.max(0,total-currentCount),percent:total?100*currentCount/total:0},
+   performance:this.pool?.status()??{mode:'SYNCHRONOUS_TEST_MODE'},clustering:cluster?{eligibleProfiles:cluster.eligibleProfiles,comparisons:cluster.comparisons,limited:cluster.limited,method:cluster.method,groups:liveGroups.length,returned:Math.min(100,liveGroups.length),computedAt:this.pool.clusterAt}:null,
    indexedEver:this.st.indexedEver.get().n,historyLimitExcluded:this.st.excluded.get().n,qualifiedWallets:this.st.qualified.get().n,whales:read(this.st.whale).map(strip),systematic:read(this.st.systematic).map(strip),
-   fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:this.clusterCache,watch,
+   fast:read(this.st.fast).map(strip),leaderboard:read(this.st.leaderboard).map(strip),clusters:liveGroups.slice(0,100),watch,
    reconciliation:{jobs:this.st.counts.all(),recent:this.st.recentJobs.all()},counters:this.counters,
    note:'Incremental observed-wallet research. Whale threshold $1,000 gross per transaction; rapid activity ≥20 transactions/min over ≥10s and ≥10 rate transactions. Leaderboard is gross, gates are descriptive, and clusters are not ownership.'};
  }
- close(){this.closed=true}
+ close(){this.closed=true;this.pool?.close()}
 }
