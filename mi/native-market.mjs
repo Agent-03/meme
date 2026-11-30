@@ -183,17 +183,17 @@ export class NativeMarket{
    t.nativeIdentity={curve:f.bonding_curve,creator:f.creator,quoteMint:f.quote_mint,
     supplyRaw:f.token_total_supply,decimals:6,slot:ctx.slot};
    this.registry.tokens.set(f.mint,t);this.store?.putIdentity(t);this.registry.enforceSize();this.registry.persistSoon();
-   this.counters.launches++;return true;
+   this.counters.launches++;this.replayRecovery('mint',f.mint);return true;
   }
   if(event.program==='pumpfun'&&['CompleteEvent','CompletePumpAmmMigrationEvent'].includes(event.name)){
    const t=this.tokenFor(f.mint);
    if(!t?.nativeIdentity||t.nativeIdentity.curve!==f.bonding_curve||ctx.slot<t.nativeIdentity.slot||
-    quoteOf(t.nativeIdentity.quoteMint)!==quoteOf(f.quote_mint))return false;
+    !(t.nativeIdentity.quoteMint===f.quote_mint||quoteOf(t.nativeIdentity.quoteMint)==='SOL'&&quoteOf(f.quote_mint)==='SOL'))return false;
    if(t.nativeLifecycle?.slot>ctx.slot)return false;
    t.nativeLifecycle={complete:true,pool:event.name==='CompletePumpAmmMigrationEvent'?f.pool:t.nativeLifecycle?.pool||null,slot:ctx.slot};
    if(t.nativeLifecycle.pool){this.pools.set(t.nativeLifecycle.pool,t.mint);this.store?.putPool({pool:t.nativeLifecycle.pool,mint:t.mint,quoteMint:t.nativeIdentity.quoteMint,accountReadSlot:ctx.slot})}
    this.store?.putIdentity(t);
-   this.states.delete(t.mint);this.registry.persistSoon();return true;
+   this.states.delete(t.mint);this.registry.persistSoon();if(t.nativeLifecycle.pool)this.replayRecovery('pool',t.nativeLifecycle.pool);return true;
   }
   if(event.program==='pumpswap'&&event.name==='CreatePoolEvent'){
    const t=this.tokenFor(f.base_mint);
@@ -268,14 +268,19 @@ export class NativeMarket{
   if(!s?.price)return null;
   const second=Math.floor(now/1000);
   if(s.cached?.second!==second||s.cached.version!==s.version){
-   const rows=s.rows.filter(r=>r.at>=now-WINDOW&&r.at<=now);
+   const rows=[],buyers=new Set(),sellers=new Set();
+   let buys=0,sells=0,buyVolume=0,sellVolume=0,volume1m=0,missingBuy=false,missingSell=false,missing1m=false,newest=0,oldest=null;
+   for(const r of s.rows){
+    if(r.at<now-WINDOW||r.at>now)continue;
+    rows.push(r);if(r.at>newest)newest=r.at;if(!oldest||r.at<oldest.at)oldest=r;
+    if(r.side==='buy'){buys++;buyers.add(r.user);if(r.usd===null)missingBuy=true;else buyVolume+=r.usd}
+    else{sells++;sellers.add(r.user);if(r.usd===null)missingSell=true;else sellVolume+=r.usd}
+    if(r.at>=now-60000){if(r.usd===null)missing1m=true;else volume1m+=r.usd}
+   }
    s.rows=rows;
-   const buys=rows.filter(r=>r.side==='buy'),sells=rows.filter(r=>r.side==='sell');
-   const sum=rs=>rs.every(r=>r.usd!==null)?rs.reduce((n,r)=>n+r.usd,0):null;
-   s.cached={second,version:s.version,buys:buys.length,sells:sells.length,
-    distinctBuyers:new Set(buys.map(r=>r.user)).size,distinctSellers:new Set(sells.map(r=>r.user)).size,
-    volume:sum(rows),volume1m:sum(rows.filter(r=>r.at>=now-60000)),buyVolume:sum(buys),sellVolume:sum(sells),
-    newest:rows.reduce((n,r)=>Math.max(n,r.at),0),oldest:rows.reduce((a,r)=>!a||r.at<a.at?r:a,null)};
+   s.cached={second,version:s.version,buys,sells,distinctBuyers:buyers.size,distinctSellers:sellers.size,
+    volume:missingBuy||missingSell?null:buyVolume+sellVolume,volume1m:missing1m?null:volume1m,
+    buyVolume:missingBuy?null:buyVolume,sellVolume:missingSell?null:sellVolume,newest,oldest};
   }
   const c=s.cached;
   const candidate=this.oracles.get(s.price.quoteSymbol);
