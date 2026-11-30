@@ -15,6 +15,8 @@ const MAX_IDENTITIES:usize=20_000;
 const MAX_ORACLES:usize=4096;
 const RECONCILE_PAGE:usize=8192;
 const CHECK_PAGE:usize=2048;
+const LATENCY_BOUNDS:[i64;10]=[10,25,50,100,250,500,1000,2000,5000,10000];
+fn latency_bucket(ms:i64)->usize{LATENCY_BOUNDS.iter().position(|b|ms<=*b).unwrap_or(LATENCY_BOUNDS.len())}
 const WINDOWS:[(&str,i64);6]=[("1s",1000),("5s",5000),("15s",15000),("30s",30000),("1m",60000),("5m",300000)];
 
 #[derive(Clone,Debug)]
@@ -44,6 +46,7 @@ pub struct Status{
     pub provisional_trades:usize,pub raw_durable_unindexed_trades:usize,pub uncommitted_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
     pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
     pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
+    pub receipt_to_memory_latency_buckets:[u64;11],pub chain_to_memory_latency_buckets:[u64;11],
     pub last_error:Option<&'static str>,pub coverage_complete:bool,pub retained_window_ms:i64,pub max_canonical_trades:usize,pub max_candidates:usize,pub max_identities:usize,
 }
 #[derive(Default)]
@@ -113,7 +116,10 @@ impl Monitor{
                 if let Some(p)=m.pools.get_mut(&candidate.pair){p.last_seen=p.last_seen.max(chain);}
                 m.candidates.insert(key,candidate);m.status.observed_candidates+=1;
                 m.status.last_observed_at_ms=Some(at);
-                let age=at.saturating_sub(observation.received_at);m.status.last_receipt_to_memory_ms=Some(age);m.status.max_receipt_to_memory_ms=m.status.max_receipt_to_memory_ms.max(age);
+                let observed=tokens::now();let age=observed.saturating_sub(observation.received_at);
+                m.status.last_receipt_to_memory_ms=Some(age);m.status.max_receipt_to_memory_ms=m.status.max_receipt_to_memory_ms.max(age);
+                m.status.receipt_to_memory_latency_buckets[latency_bucket(age)]+=1;
+                m.status.chain_to_memory_latency_buckets[latency_bucket(observed.saturating_sub(chain))]+=1;
             }
         }
         m.status.max_observe_ms=m.status.max_observe_ms.max(started.elapsed().as_secs_f64()*1000.0);
@@ -514,6 +520,8 @@ mod tests{
         assert_eq!(w.volume_usd,None);assert_eq!(w.by_quote["SOL"].buy_raw,"6");
         assert_eq!(window(&rows,2001,1000,1).buys,1);
     }
+    #[test]
+    fn latency_bucket_bounds_are_inclusive(){assert_eq!(latency_bucket(100),3);assert_eq!(latency_bucket(101),4);assert_eq!(latency_bucket(10001),10);}
     #[test]
     fn volume_quality_distinguishes_dust_and_notional_concentration(){
         let rows=[fact("a",true,"w",1000,None,Some(0.5)),fact("b",true,"x",1500,None,Some(10.0)),fact("c",false,"w",2000,None,Some(20.0)),fact("d",true,"z",2000,None,None)];

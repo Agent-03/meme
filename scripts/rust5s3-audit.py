@@ -13,6 +13,27 @@ import urllib.request
 
 BASE="http://127.0.0.1:8788/api/mi/"
 WINDOWS={"1s":1000,"5s":5000,"15s":15000,"30s":30000,"1m":60000,"5m":300000}
+LATENCY_BOUNDS=[10,25,50,100,250,500,1000,2000,5000,10000,None]
+def interval_latency(first,last,field):
+    before=first[field];after=last[field]
+    if len(before)!=len(LATENCY_BOUNDS) or len(after)!=len(LATENCY_BOUNDS):
+        raise ValueError("wrong latency histogram")
+    counts=[b-a for a,b in zip(before,after)]
+    if any(n<0 for n in counts):
+        raise ValueError("latency counter reset")
+    total=sum(counts)
+    def upper(p):
+        if not total:
+            return None
+        target=math.ceil(total*p);seen=0
+        for bound,n in zip(LATENCY_BOUNDS,counts):
+            seen+=n
+            if seen>=target:
+                return bound
+        return None
+    return {"samples":total,"bucketUpperBoundsMs":LATENCY_BOUNDS,"counts":counts,
+            "p95UpperMs":upper(.95),"p99UpperMs":upper(.99),"overflowSamples":counts[-1]}
+
 
 def get(route):
     with urllib.request.urlopen(BASE+route,timeout=15) as response:
@@ -160,6 +181,14 @@ def main():
                  "endHotStatus":y,"targetedIdentityHitsDelta":y["targetedIdentityHits"]-x["targetedIdentityHits"],
                  "targetedPoolHitsDelta":y["targetedPoolHits"]-x["targetedPoolHits"],
                  "unresolvedByReason":y["unresolvedByReason"]}
+        receipt_latency=interval_latency(x,y,"receiptToMemoryLatencyBuckets")
+        chain_latency=interval_latency(x,y,"chainToMemoryLatencyBuckets")
+        metrics["receiptToMemoryInterval"]=receipt_latency
+        metrics["chainToMemoryInterval"]=chain_latency
+        metrics["reconnectsDelta"]=v["reconnects"]-u["reconnects"]
+        metrics["fullQueueWaitMsDelta"]=v["inputQueueWaitMs"]-u["inputQueueWaitMs"]
+        metrics["receiptLatencyGatePassed"]=receipt_latency["samples"]>0 and receipt_latency["p95UpperMs"] is not None and receipt_latency["p95UpperMs"]<=100 and receipt_latency["p99UpperMs"] is not None and receipt_latency["p99UpperMs"]<=250
+        metrics["subscriptionsStable"]=all(s["ingestion"]["connected"] and s["ingestion"]["acknowledgedSubscriptions"]==s["ingestion"]["expectedSubscriptions"] for s in valid)
         if not metrics["maxSampledUncommittedTrades"]:
             review.append("No uncommitted trade observed in sampled readings; precommit lead not independently demonstrated by this audit.")
         if metrics["coverageGapsDelta"] or metrics["fullInputQueueSampleFraction"]>=.05:
@@ -168,7 +197,7 @@ def main():
             review.append("Some live trade candidates lack sufficient token/pool identity evidence.")
     else:
         checks["canonicalWindowParity"]=False
-    operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["fullInputQueueSampleFraction"]<.05
+    operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"]
     report={"phase":"RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
