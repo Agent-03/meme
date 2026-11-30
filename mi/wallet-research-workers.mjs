@@ -2,7 +2,7 @@ import {Worker} from 'node:worker_threads';
 import {availableParallelism} from 'node:os';
 export class ResearchWorkers{
  constructor({file,db,version,save,workers=Math.max(1,Math.min(4,availableParallelism()-1)),now=Date.now}){
-  this.file=file;this.db=db;this.version=version;this.save=save;this.now=now;this.closed=false;this.seq=0;this.slots=[];this.inflight=new Set();this.retry=new Map();this.cluster=null;this.clusterAt=0;this.nextCluster=0;
+  this.file=file;this.db=db;this.version=version;this.save=save;this.now=now;this.closed=false;this.seq=0;this.slots=[];this.inflight=new Set();this.retry=new Map();this.cluster=null;this.clusterAt=0;this.nextCluster=0;this.startedAt=this.now();
   this.metrics={completed:0,stale:0,errors:0,incrementalReads:0,receiptsRead:0,restarts:0,batches:0,lastBatchMs:null};
   db.exec("CREATE TABLE IF NOT EXISTS wallet_research_dirty(wallet TEXT PRIMARY KEY,queued INTEGER NOT NULL);"+
    "CREATE INDEX IF NOT EXISTS wallet_research_dirty_age ON wallet_research_dirty(queued,wallet);"+
@@ -68,6 +68,6 @@ export class ResearchWorkers{
   }
  }
  dispatch(slot,task){slot.task={...task,id:++this.seq};slot.started=this.now();slot.w.postMessage(slot.task)}
- status(){return {mode:'WORKER_THREADS',workers:this.workerCount,activeWorkers:this.slots.filter(s=>s?.task).length,pending:this.count.get().n,inflight:this.inflight.size,clusterAt:this.clusterAt||null,...this.metrics}}
+ status(){return {mode:'WORKER_THREADS',workers:this.workerCount,activeWorkers:this.slots.filter(s=>s?.task).length,pending:this.count.get().n,inflight:this.inflight.size,clusterAt:this.clusterAt||null,elapsedMs:Math.max(0,this.now()-this.startedAt),completedPerSecond:this.now()>this.startedAt?this.metrics.completed*1000/(this.now()-this.startedAt):null,...this.metrics}}
  close(){if(this.closed)return this.closing;this.closed=true;this.inflight.clear();this.closing=Promise.allSettled(this.slots.filter(Boolean).map(s=>s.w.terminate()));return this.closing}
 }
