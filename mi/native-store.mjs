@@ -66,8 +66,8 @@ export class NativeStore {
  take(target,since){return this.st.pending.all(this.session,target,since).map(x=>JSON.parse(x.record))}
  clear(target){const n=Number(this.st.clearTarget.run(this.session,target).changes);this.pendingSize-=n}
  rotate(){this.session=randomUUID();this.statusCache=null}
- putQuote(mint,info){this.st.putQuote.run(mint,JSON.stringify(info),this.now())}
- quotes(){return this.st.quotes.all().map(r=>({mint:r.mint,...JSON.parse(r.record)}))}
+ putQuote(mint,info){this.st.putQuote.run(mint,JSON.stringify(info),this.now());this.quoteCache=null}
+ quotes(){if(!this.quoteCache)this.quoteCache=this.st.quotes.all().map(r=>({mint:r.mint,...JSON.parse(r.record)}));return this.quoteCache}
  prune(force=false){
   const now=this.now();if(!force&&now-this.lastPrune<60000)return;
   this.lastPrune=now;
