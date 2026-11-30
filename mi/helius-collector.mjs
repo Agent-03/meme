@@ -81,7 +81,6 @@ export class HeliusCollector{
    rpcDailyCap:clamp(config.rpcDailyCap,0,10000000,400),
    rpcQueueCap:clamp(config.rpcQueueCap,5,500,30),
    maxFrameBytes:clamp(config.maxFrameBytes,4096,4194304,1048576),
-   wssSessionMbCap:clamp(config.wssSessionMbCap,16,10000,512),
    recentLimit:clamp(config.recentLimit,20,300,100)
   };
   this.started=false;this.stopped=false;this.ws=null;this.connected=false;
@@ -89,7 +88,6 @@ export class HeliusCollector{
   this.lastEventAt=null;this.lastMessageAt=null;this.lastConnectAt=null;
   this.lastDisconnectAt=null;this.connectedSince=null;this.gapSince=null;
   this.lastIssue=null;this.reconnectAttempt=0;this.reconnectTimer=null;
-  this.bandwidthPaused=false;
   this.handshakeTimer=null;this.subscribeTimer=null;
   this.watchdogTimer=null;this.rpcTimer=null;this.rpcDraining=false;
   this.reqIndex=100;this.pendingSubscribe=new Map();
@@ -120,13 +118,6 @@ export class HeliusCollector{
  }
  start(){
   if(this.started)return;this.started=true;
-  if(this.programStreamEnabled&&this.budget&&!this.budget.canConnect()){
-   this.bandwidthPaused=true;this.connectionState='BANDWIDTH_BUDGET_PAUSED';
-   this.lastIssue='HELIUS_DAILY_BANDWIDTH_CAP_REACHED';
-   this.record({type:'coverage_budget_pause',at:this.now(),
-    source:'HELIUS',reason:this.lastIssue,coverageComplete:false});
-   return;
-  }
   if(!this.apiKey){
    this.connectionState='MISSING_HELIUS_API_KEY';
    this.record({type:'source_not_configured',at:this.now(),source:'HELIUS',
@@ -204,8 +195,7 @@ export class HeliusCollector{
    clearTimeout(this.subscribeTimer);
    this.lastDisconnectAt=this.now();
    this.connected=false;this.onConnection?.(false);
-   this.connectionState=this.bandwidthPaused?
-    'BANDWIDTH_BUDGET_PAUSED':'DISCONNECTED';
+   this.connectionState='DISCONNECTED';
    this.subscriptions.clear();this.pendingSubscribe.clear();
    if(this.gapSince===null){
     this.gapSince=this.now();this.counters.connectionGaps++;
@@ -213,7 +203,7 @@ export class HeliusCollector{
      programs:Object.keys(PROGRAMS),reason:'WEBSOCKET_DISCONNECTED',
      coverageComplete:false});
    }
-   if(!this.bandwidthPaused)this.scheduleReconnect();
+   this.scheduleReconnect();
   });
   this.record({type:'source_connection_attempt',at:startAt,
    source:'HELIUS',transport:this.fullStream?'RAW_FULL_TRANSACTION_SUBSCRIBE':'STANDARD_LOGS_SUBSCRIBE',commitment:'confirmed'},
@@ -224,22 +214,8 @@ export class HeliusCollector{
   this.lastMessageAt=received;
   const size=Buffer.byteLength(typeof raw==='string'?raw:String(raw));
   this.counters.sourceByteCount+=size;this.counters.sourceMessages++;
-  const dailyAllowed=!this.budget||this.budget.observeBytes(size);
-  const receivedCap=this.config.wssSessionMbCap*1048576;
-  if((this.counters.sourceByteCount>receivedCap||!dailyAllowed)&&!this.bandwidthPaused){
-   this.bandwidthPaused=true;
-   this.connectionState='BANDWIDTH_BUDGET_PAUSED';
-   this.lastIssue=dailyAllowed?'WSS_SESSION_BYTE_CAP_REACHED':
-    'HELIUS_DAILY_BANDWIDTH_CAP_REACHED';
-   this.record({type:'coverage_budget_pause',source:'HELIUS',at:received,
-    reason:this.lastIssue,bytes:this.counters.sourceByteCount,
-    capBytes:dailyAllowed?receivedCap:this.budget?.status().receivedBytesCap,
-    coverageComplete:false});
-   this.gapSince=received;this.counters.connectionGaps++;
-   try{this.ws?.close()}catch{}
-   return;
-  }
-  if(this.bandwidthPaused)return;
+  // Cumulative bytes and usage-ledger faults must never stop the stream.
+  this.budget?.observeBytes(size);
   if(size>this.config.maxFrameBytes){
    this.counters.sourceErrors++;this.lastIssue='OVERSIZED_WS_FRAME_NOT_STORED';
    this.record({type:'coverage_gap',at:received,source:'HELIUS',
@@ -618,7 +594,7 @@ export class HeliusCollector{
   }finally{this.rpcDraining=false}
  }
  scheduleReconnect(){
-  if(this.stopped||this.bandwidthPaused||this.reconnectTimer)return;
+  if(this.stopped||this.reconnectTimer)return;
   this.counters.wsReconnects++;
   this.reconnectAttempt=Math.min(10,this.reconnectAttempt+1);
   const delay=Math.min(60000,1000*2**Math.min(6,this.reconnectAttempt-1));
@@ -653,8 +629,8 @@ export class HeliusCollector{
     rpcDailyCap:this.config.rpcDailyCap,rpcCallsToday:this.rpcToday,
     rpcQueueDepth:this.rpcQueue.length,historyHttpInflight:this.historyInflight||0,
     dailyBudget:this.budget?.status()||null,
-    wssReceivedBytesCapPerProcess:this.config.wssSessionMbCap*1048576,
-    wssBudgetPaused:this.bandwidthPaused},
+    wssReceivedBytesCapPerProcess:null,
+    wssBandwidthPolicy:'UNLIMITED_LOCAL',wssBudgetPaused:false},
    journal:this.journal.status(),recent:this.recent.slice(0,70),
    activityMinutes:Array.from({length:15},(_,i)=>{
     const minute=(Math.floor(this.now()/60000)-14+i)*60000;

@@ -1,12 +1,12 @@
-// MI.1R — restart-resistant LOCAL daily observation budget.
+// Restart-resistant LOCAL usage telemetry and RPC/watch limits. WebSocket bytes are telemetry only.
 // This is NOT an invoice or billing balance from Helius.
 import {mkdirSync,existsSync,readFileSync,writeFileSync,renameSync} from 'node:fs';
 import {dirname} from 'node:path';
 const utcDay=x=>new Date(x).toISOString().slice(0,10);
 export class DailyUsageBudget{
  constructor({file='.data/mi2/daily-usage.json',now=()=>Date.now(),
-  dailyMb=256,rpcDailyCap=400,tradeDailyCap=120}={}){
-  this.file=file;this.now=now;this.dailyMb=Math.max(1,Math.min(20000,Number(dailyMb)||256));
+  rpcDailyCap=400,tradeDailyCap=120}={}){
+  this.file=file;this.now=now;
   this.rpcDailyCap=rpcDailyCap;
   this.tradeDailyCap=Math.max(0,Math.min(10000,Number(tradeDailyCap)||0));
   this.day=utcDay(now());
@@ -41,7 +41,7 @@ export class DailyUsageBudget{
  }
  canConnect(){
   this.rollover();
-  return this.problem===null&&this.bytes<this.dailyMb*1048576;
+  return true;
  }
  observeBytes(size){
   this.rollover();
@@ -50,7 +50,7 @@ export class DailyUsageBudget{
   // Synchronous atomic checkpoint ~every 256KiB or 2s.
   if(this.bytes%262144<size||this.now()-this.lastWriteAt>=2000)
    this.persist();
-  return this.problem===null&&this.bytes<this.dailyMb*1048576;
+  return this.problem===null;
  }
  canRpc(){
   this.rollover();return this.problem===null&&this.rpcAttempts<this.rpcDailyCap;
@@ -88,12 +88,13 @@ export class DailyUsageBudget{
   }
  }
  status(){
+  this.rollover();
   return {day:this.day,receivedBytes:this.bytes,
-   receivedBytesCap:Math.floor(this.dailyMb*1048576),
+   receivedBytesCap:null,bandwidthPolicy:'UNLIMITED_LOCAL',
    rpcAttempts:this.rpcAttempts,rpcDailyCap:this.rpcDailyCap,
    tradeMessages:this.tradeMessages,tradeDailyCap:this.tradeDailyCap,
-   paused:!this.canConnect(),problem:this.problem,
-   note:'Local input-byte and RPC-attempt budget. Not actual provider billing. Persists across app restarts for the same UTC day.'};
+   paused:false,problem:this.problem,
+   note:'WebSocket bytes are telemetry only; RPC/watch limits remain. Not actual provider billing. Persists across app restarts for the same UTC day.'};
  }
  close(){this.persist()}
 }

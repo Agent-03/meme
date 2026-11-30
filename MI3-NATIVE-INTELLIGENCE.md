@@ -16,7 +16,7 @@ Pyth accounts on Solana through the same Helius transport.
   program, payload hash and occurrence, not signature alone.
 - MI.3B: standard confirmed logs + existing bounded raw getTransaction
   fallback, optional raw transactionSubscribe, oracle accountSubscribe and
-  bounded bootstrap getMultipleAccounts. Reconnect and budget pauses do not
+  bounded bootstrap getMultipleAccounts. Reconnects do not
   imply complete coverage. No per-token third-party subscription.
 - MI.3C: native quote reserves / token reserves for curve marks; migrated
   pool trades use execution price (not a fabricated reserve mark). SOL and
@@ -55,8 +55,7 @@ WebSockets, but may miss inner-CPI-only events and truncated logs.
 If you have the required Helius plan and accept bandwidth/credit use,
 explicitly set MI_NATIVE_FULL_STREAM=1 for confirmed full raw transactions.
 No automatic paid upgrade or cap increase. Confirm the plan with Helius.
-The default 256 MiB/day and 512 MiB/session byte caps can pause discovery;
-check status instead of assuming there are no launches.
+WebSocket collection has no local cumulative byte cap; obsolete MI_WSS_DAILY_MB_CAP and MI_WSS_SESSION_MB_CAP settings are ignored. Provider limits, connection failures and frame-size safeguards still apply; check status rather than assuming there are no launches.
 
 ## Diagnostics
 

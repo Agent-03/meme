@@ -49,7 +49,6 @@ const journal=new MarketJournal({
 });
 const usage=new DailyUsageBudget({
  file:resolve(root,env.MI_USAGE_LEDGER||'.data/mi2/daily-usage.json'),
- dailyMb:int(env.MI_WSS_DAILY_MB_CAP,1,20000,256),
  rpcDailyCap:int(env.MI_RPC_DAILY_CAP,0,10000000,400),
  tradeDailyCap:int(env.MI_WATCH_TRADE_DAILY_CAP,0,10000,120)
 });
@@ -115,8 +114,7 @@ const collector=new HeliusCollector({
   createSampleEvery:env.MI_CREATE_SAMPLE_EVERY??16,
   rpcPerMinute:env.MI_RPC_PER_MINUTE??5,
   rpcDailyCap:env.MI_RPC_DAILY_CAP??400,
-  rpcQueueCap:env.MI_RPC_QUEUE_CAP??30,
-  wssSessionMbCap:env.MI_WSS_SESSION_MB_CAP??512
+  rpcQueueCap:env.MI_RPC_QUEUE_CAP??30
  }
 });
 collector.performanceTimer=measure;

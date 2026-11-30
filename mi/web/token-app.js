@@ -233,9 +233,7 @@ function acceptFrame(t,s){
  text($('summary'),number(t.activeTotal)+' QUALIFIED · '+number(t.total)+' RETAINED · '+
   number(t.pipeline?.withMarket)+' WITH MARKET · '+
   number(t.pipeline?.withBuyerEvidence)+' WITH OBSERVED BUYERS · '+number(t.imageCoverage?.withImageUrl)+' WITH ART');
- text($('snapshotTime'),s.quota?.dailyBudget?.paused?
-  'HELIUS DAILY BUDGET REACHED · LAUNCH FEED MAY CONTINUE':
-  (liveConnected?'100MS LOCAL STREAM':'LOCAL SNAPSHOT FALLBACK')+' · SOURCE AGES ON CARDS');
+ text($('snapshotTime'),(liveConnected?'100MS LOCAL STREAM':'LOCAL SNAPSHOT FALLBACK')+' · SOURCE AGES ON CARDS');
  render();
 }
 async function refresh(){

@@ -65,3 +65,7 @@ First validate performance and evidence integrity, deploy to AWS, and establish 
 ## Rust migration (development branch)
 
 See [RUST.0 preservation and benchmark procedure](migration/RUST0.md). The Node collector remains the active runtime. No production database migration is performed in RUST.0.
+
+## Continuous WebSocket collection
+
+Local daily and session WebSocket byte limits have been removed. Existing MI_WSS_DAILY_MB_CAP and MI_WSS_SESSION_MB_CAP values are ignored. Usage bytes remain observable; provider limits, RPC pacing, frame size safeguards, coverage-gap reporting and storage limits remain in force. No usage ledger reset is necessary.

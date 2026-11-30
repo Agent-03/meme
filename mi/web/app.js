@@ -120,8 +120,7 @@ function render(data){
  set('rpcSample','SAMPLE ~1 / '+number(q.sampledTransactionStride)+' SIGNATURES');
  set('rpcErrors',number(data.counters?.rpcErrors)+' RPC ERRORS');
  set('wssBudget','WSS RECEIVED: '+fmtBytes(data.counters?.sourceByteCount)+
-  ' / '+fmtBytes(q.wssReceivedBytesCapPerProcess)+
-  (q.wssBudgetPaused?' · CAP REACHED, COLLECTION PAUSED':' · SESSION CAP (RESETS ON RESTART)'));
+   ' · NO LOCAL BYTE CAP'+(q.dailyBudget?.problem?' · USAGE LEDGER ERROR':''));
  $('rpcFill').style.width=(q.rpcDailyCap>0?
   Math.min(100,100*(q.rpcCallsToday/q.rpcDailyCap)):0)+'%';
  renderChart(data);renderStream(data);

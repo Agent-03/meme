@@ -4,6 +4,7 @@ import {mkdtemp,readFile,appendFile,rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {MarketJournal,safeDay} from '../mi/journal.mjs';
+import {DailyUsageBudget} from '../mi/daily-budget.mjs';
 import {PROGRAMS,HeliusCollector,hashSignature,
  instructionHints,summarizeTransaction} from '../mi/helius-collector.mjs';
 
@@ -39,7 +40,7 @@ function setup(opts={}){
  const journal=fakeJournal(),ws=new FakeSocket();
  const c=new HeliusCollector({
   journal,apiKey:'TEST_KEY_PLEASE_DO_NOT_LOG_012345',
-  wsFactory:()=>ws,now:()=>1800000000000,config:opts,
+  wsFactory:()=>ws,now:()=>1800000000000,config:opts,budget:opts.budget,
   fetchFn:opts.fetchFn||fetch
  });
  c.start();ws.emit('open');
@@ -147,18 +148,56 @@ test('RPC enrichment is sample-bounded, preserves raw confirmed transaction and 
  assert.ok(c.counters.rpcSkippedBudget>=1);
  await c.stop();
 });
-test('WSS per-process cap explicitly pauses collection without reconnect storm',async()=>{
+test('legacy session cap ignored; collection and reconnect continue',async()=>{
  const {c,ws,journal}=setup({wssSessionMbCap:16});
- c.counters.sourceByteCount=16*1048576-2;
- ws.emit('message',log(SIG));
- assert.equal(c.status().connectionState,'BANDWIDTH_BUDGET_PAUSED');
- assert.equal(c.status().quota.wssBudgetPaused,true);
- assert.equal(c.status().counters.connectionGaps,1);
- assert.equal(c.status().connected,false);
- assert.equal(c.status().counters.observations,0);
- assert.equal(journal.events.filter(x=>x.type==='coverage_budget_pause').length,1);
- assert.equal(c.reconnectTimer,null);
- await c.stop();
+ try{
+  c.counters.sourceByteCount=16*1048576-2;
+  ws.emit('message',log(SIG));
+  assert.equal(c.status().connectionState,'ACTIVE');
+  assert.equal(c.status().quota.wssBudgetPaused,false);
+  assert.equal(c.status().quota.wssReceivedBytesCapPerProcess,null);
+  assert.equal(c.status().quota.wssBandwidthPolicy,'UNLIMITED_LOCAL');
+  assert.equal(c.status().counters.connectionGaps,0);
+  assert.equal(c.status().counters.observations,1);
+  assert.equal(journal.events.filter(x=>x.type==='program_log').length,1);
+  ws.emit('close');
+  assert.equal(c.status().connectionState,'DISCONNECTED');
+  assert.ok(c.reconnectTimer);
+ }finally{await c.stop()}
+});
+test('persisted daily bytes above old ceiling do not block startup; RPC caps remain',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-unlimited-')),file=join(dir,'ledger.json');
+ const opts={file,dailyMb:1,now:()=>1800000000000,rpcDailyCap:1};
+ let c;
+ try{
+  const first=new DailyUsageBudget(opts);
+  assert.equal(first.observeBytes(25*1024**3),true);
+  assert.equal(first.recordRpc(),true);first.close();
+  const budget=new DailyUsageBudget(opts);
+  const old=budget.bytes;
+  assert.equal(old,25*1024**3);assert.equal(budget.canRpc(),false);
+  const x=setup({budget});c=x.c;
+  x.ws.emit('message',log(SIG));
+  assert.equal(c.status().connectionState,'ACTIVE');
+  assert.equal(c.status().counters.observations,1);
+  assert.ok(budget.bytes>old);
+  assert.equal(budget.status().receivedBytesCap,null);
+  assert.equal(budget.status().paused,false);
+  assert.equal(budget.canRpc(),false);
+ }finally{await c?.stop();await rm(dir,{recursive:true,force:true})}
+});
+test('usage ledger write failure is reported without disabling WebSocket ingestion',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'meme-usage-error-'));let c;
+ try{
+  const budget=new DailyUsageBudget({file:join(dir,'missing','ledger.json'),now:()=>1800000000000});
+  budget.file=dir;
+  const x=setup({budget});c=x.c;
+  x.ws.emit('message',log(SIG));
+  assert.equal(c.status().connectionState,'ACTIVE');
+  assert.equal(c.status().counters.observations,1);
+  assert.equal(budget.status().problem,'DAILY_USAGE_LEDGER_WRITE_FAILURE');
+  assert.equal(budget.canRpc(),false);
+ }finally{await c?.stop();await rm(dir,{recursive:true,force:true});await rm(dir+'.tmp',{force:true})}
 });
 test('journal survives restart, records true loss and retries write failure',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'meme-mi1-'));
