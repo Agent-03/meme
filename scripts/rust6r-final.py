@@ -58,10 +58,13 @@ def main():
     p.add_argument("--historical-after",type=int,required=True)
     p.add_argument("--historical-through",type=int,required=True)
     p.add_argument("--expect-historical-events",type=int,default=14)
-    p.add_argument("--seconds",type=int,default=4200,help="live observation duration after readiness; minimum 3900")
+    p.add_argument("--quick",action="store_true",help="short regression; no live scheduler or dormancy acceptance")
+    p.add_argument("--seconds",type=int,help="live duration; default 360 quick, 4200 full")
     a=p.parse_args()
-    if a.seconds<3900 or a.output_dir.exists() or a.output_dir.resolve().is_relative_to(a.directory.resolve()):
-        p.error("new separate output directory and at least 3900 seconds required")
+    if a.seconds is None:a.seconds=360 if a.quick else 4200
+    minimum=360 if a.quick else 3900
+    if a.seconds<minimum or a.output_dir.exists() or a.output_dir.resolve().is_relative_to(a.directory.resolve()):
+        p.error("new separate output directory and at least "+str(minimum)+" seconds required")
     if subprocess.run(["pgrep","-x","meme-engine"],stdout=subprocess.DEVNULL).returncode==0:
         p.error("stop existing meme-engine before running this controlled test")
     try:
@@ -112,7 +115,13 @@ def main():
         if not checks["historicalLiquidityRegression"]:raise RuntimeError("historical liquidity regression")
         study("offline",historical,True)
         env=os.environ.copy();env.update(RUST_LIVE_ENABLED="1",RUST_HELIUS_MODE="logs",RUST_STORAGE_DIR=str(source),
-            RUST_METADATA_PRIORITY_PLAN=str(shadow_dir/"metadata-preference.json"),RUST_LOG="info",NO_COLOR="1")
+            RUST_LOG="info",NO_COLOR="1")
+        if a.quick:
+            env.pop("RUST_METADATA_PRIORITY_PLAN",None)
+            # An explicit nonexistent path prevents a .env override; no preference can load.
+            env["RUST_METADATA_PRIORITY_PLAN"]=str(out/"quick-disabled-plan.json")
+        else:
+            env["RUST_METADATA_PRIORITY_PLAN"]=str(shadow_dir/"metadata-preference.json")
         engine=launch("engine",[APP/"target/release/meme-engine"],env)
         deadline=time.monotonic()+1200
         while time.monotonic()<deadline:
@@ -152,10 +161,10 @@ def main():
             previous=sample
             if elapsed>=next_print:
                 print("LIVE",round(elapsed),"seconds cursor",sample["cursor"],flush=True);next_print+=60
-            if perf is None and elapsed>=600:
+            if perf is None and elapsed>=(0 if a.quick else 600):
                 perf=launch("performance",[sys.executable,APP/"scripts/rust5s3-audit.py","--directory",source,
-                    "--seconds","1800","--interval","5","--require-mem","--output",out/"performance.json"])
-            if perf is not None and perf.poll() not in (None,0):raise RuntimeError("sustained performance audit failed")
+                    "--seconds","300" if a.quick else "1800","--interval","5","--require-mem","--output",out/"performance.json"])
+            if perf is not None and perf.poll() not in (None,0):raise RuntimeError("performance audit failed")
             # Keep the heavier audit workload out of the 30-minute baseline.
             # Test on the same uninterrupted collector after that audit passes.
             if perf is not None and perf.poll()==0 and not performed_research:
@@ -175,7 +184,10 @@ def main():
             time.sleep(5)
         checks["continuityProgress"]=samples[-1]["cursor"]>samples[0]["cursor"] and samples[-1]["elapsedSeconds"]>=a.seconds-30
         performance=load(out/"performance.json")
-        checks["sustainedPerformance"]=bool(performance["mem5mPassed"] and performance["sustainedHardeningGatePassed"])
+        if a.quick:
+            checks["fiveMinutePerformance"]=bool(performance["mem5mPassed"])
+        else:
+            checks["sustainedPerformance"]=bool(performance["mem5mPassed"] and performance["sustainedHardeningGatePassed"])
         script("shadowLiveAudit","rust6i-shadow-audit.py",["--shadow-dir",shadow_dir,"--output",out/"shadow-audit.json"])
         results["shadowAudit"]=load(out/"shadow-audit.json")
         final=load(shadow_dir/"latest.json")
@@ -189,40 +201,43 @@ def main():
             "reactivationEvents":sum(v["reactivations"] for v in reports),
             "maxPriorityP4":max((v["priorityCounts"].get("P4",0) for v in reports),default=0)}
         checks["protectedPriorityObserved"]=bool(protected_decision and json.loads(protected_decision[0])["priority"]=="P0" and all(v["priorityCounts"].get("P0",0)==1 for v in reports))
-        # Worker has finished; its last plan must become stale while the
-        # engine remains alive. Observe fallback rather than deleting files.
-        before=telemetry(out/"engine.log")
-        deadline=time.monotonic()+150
-        while time.monotonic()<deadline:
-            if engine.poll() is not None:raise RuntimeError("engine exited during expiry test")
-            status=get("status");ing=get("ingestion");hot=get("hot-memory")
-            if not (status["collectionReady"] and status["tokenIndexHealthy"] and ing["connected"] and hot["healthy"] and hot["seeded"]) or ing["coverageGaps"]!=first["gaps"] or hot["capacityEvictions"]:
-                raise RuntimeError("collector health changed during metadata expiry test")
+        if not a.quick:
+            # Worker has finished; its last plan must become stale while the
+            # engine remains alive. Observe fallback rather than deleting files.
+            before=telemetry(out/"engine.log")
+            deadline=time.monotonic()+150
+            while time.monotonic()<deadline:
+                if engine.poll() is not None:raise RuntimeError("engine exited during expiry test")
+                status=get("status");ing=get("ingestion");hot=get("hot-memory")
+                if not (status["collectionReady"] and status["tokenIndexHealthy"] and ing["connected"] and hot["healthy"] and hot["seeded"]) or ing["coverageGaps"]!=first["gaps"] or hot["capacityEvictions"]:
+                    raise RuntimeError("collector health changed during metadata expiry test")
+                after=telemetry(out/"engine.log")
+                if after and not after[-1]["active"] and after[-1]["fallback_cycles"]>(before[-1]["fallback_cycles"] if before else 0) and time.time_ns()//1_000_000-final["asOfMs"]>60000:break
+                time.sleep(5)
             after=telemetry(out/"engine.log")
-            if after and not after[-1]["active"] and after[-1]["fallback_cycles"]>(before[-1]["fallback_cycles"] if before else 0) and time.time_ns()//1_000_000-final["asOfMs"]>60000:break
-            time.sleep(5)
-        after=telemetry(out/"engine.log")
-        results["scheduler"]={"samples":len(after),"last":after[-1] if after else None,"preExpiryLast":before[-1] if before else None}
-        checks["metadataPlanActiveObserved"]=any(v["active"] and v["preferred_cycles"]>0 for v in after)
-        checks["metadataFallbackObserved"]=bool(after and not after[-1]["active"] and after[-1]["fallback_cycles"]>(before[-1]["fallback_cycles"] if before else 0) and time.time_ns()//1_000_000-final["asOfMs"]>60000)
-        results["scheduler"]["changedSelectionObserved"]=any(v["changed_cycles"]>0 for v in after)
-        results["scheduler"]["mixedCandidateCyclesObserved"]=any(v["mixed_cycles"]>0 for v in after)
-        # No actual policy impact is established without mixed jobs and a
-        # change in selection. No automatic retirement regardless.
-        checks["metadataSelectionExercised"]=results["scheduler"]["changedSelectionObserved"] and results["scheduler"]["mixedCandidateCyclesObserved"]
-        checks["p4Observed"]=results["shadowObservation"]["p4EverObserved"]
-        checks["reactivationObserved"]=results["shadowObservation"]["reactivationEvents"]>0
+            results["scheduler"]={"samples":len(after),"last":after[-1] if after else None,"preExpiryLast":before[-1] if before else None}
+            checks["metadataPlanActiveObserved"]=any(v["active"] and v["preferred_cycles"]>0 for v in after)
+            checks["metadataFallbackObserved"]=bool(after and not after[-1]["active"] and after[-1]["fallback_cycles"]>(before[-1]["fallback_cycles"] if before else 0) and time.time_ns()//1_000_000-final["asOfMs"]>60000)
+            results["scheduler"]["changedSelectionObserved"]=any(v["changed_cycles"]>0 for v in after)
+            results["scheduler"]["mixedCandidateCyclesObserved"]=any(v["mixed_cycles"]>0 for v in after)
+            # No actual policy impact is established without mixed jobs and a
+            # change in selection. No automatic retirement regardless.
+            checks["metadataSelectionExercised"]=results["scheduler"]["changedSelectionObserved"] and results["scheduler"]["mixedCandidateCyclesObserved"]
+            checks["p4Observed"]=results["shadowObservation"]["p4EverObserved"]
+            checks["reactivationObserved"]=results["shadowObservation"]["reactivationEvents"]>0
     except (Exception,KeyboardInterrupt) as exc:
         failures.append(type(exc).__name__+": "+str(exc));print(failures[-1],file=sys.stderr,flush=True)
     finally:
         for name,child in (("shadowStopped",worker),("performanceStopped",perf),("collectorCleanShutdown",engine)):
             if child is not None:checks[name]=stop_child(child)
         for f in logs:f.close()
-        summary={"phase":"RUST.6R-FINAL","passed":not failures and bool(checks) and all(checks.values()),
+        summary={"phase":"RUST.6R-QUICK" if a.quick else "RUST.6R-FINAL","mode":"QUICK" if a.quick else "FULL",
+            "deferredChecks":["sustainedPerformance","metadataPlanActiveObserved","metadataFallbackObserved","metadataSelectionExercised","p4Observed","reactivationObserved"] if a.quick else [],
+            "passed":not failures and bool(checks) and all(checks.values()),
             "checks":checks,"failures":failures,"results":results,"elapsedSeconds":time.monotonic()-started,
             "coverageComplete":False,"fraudLabelsValidated":False,"enforcementReady":False,"fullOperationalAcceptance":False,
             "retirementAuthorized":False,
-            "limitations":["Pass applies to the tested continuity, research parity and metadata-only preference gates.",
+            "limitations":["Pass applies only to executed gates. Quick mode does not exercise metadata preference or extended dormancy.",
                 "No requirement that naturally absent canonical withdrawals appear; historical scope remains incomplete.",
                 "A preference reorders bounded jobs; no demonstrated processing or RPC cost savings.",
                 "A missing P4, reactivation or mixed selection cohort leaves the corresponding gate unexercised."]}
