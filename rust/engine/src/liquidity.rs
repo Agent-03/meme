@@ -1,5 +1,6 @@
 //! Production observed liquidity intelligence. No order construction or execution.
 mod deterioration;
+mod migration;
 use rusqlite::{params,OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json,Value};
@@ -202,11 +203,12 @@ pub fn read_at(directory:&Path,q:Query,historical_at:Option<i64>)->Result<Option
             groups.entry((t.pair.clone(),t.quote.clone(),t.kind.clone())).or_default().push(t);
         }
     }
-    let markets:Vec<_>=groups.values().map(|v|series(v,asof,launch.as_ref())).collect();tx.commit()?;
+    let markets:Vec<_>=groups.values().map(|v|series(v,asof,launch.as_ref())).collect();
+    let migration=migration::read(&tx,&q.mint,cursor,asof)?;tx.commit()?;
     Ok(Some(json!({"phase":"RUST.7-PRODUCTION","scope":"OBSERVED_LIQUIDITY_INTELLIGENCE","mint":q.mint,"asOfMs":asof,
         "projectionCursor":cursor,"checkpointHash":hash,"canonicalRowid":rowid,"windowMs":WINDOW,"rowsRead":n,"rowBudget":LIMIT,
         "retrospective":historical_at.is_some(),"observationState":if n==0{"NO_RECENT_TRADE_EVIDENCE"}else{"OBSERVED"},
-        "series":markets,"queryMs":started.elapsed().as_secs_f64()*1000.0,"coverageComplete":false,"executionReady":false,
+        "series":markets,"migration":migration,"queryMs":started.elapsed().as_secs_f64()*1000.0,"coverageComplete":false,"executionReady":false,
         "reserveAdjustmentVerified":false,"feeScheduleVerified":false,"orderingVerified":false})))
 }
 #[cfg(test)]
