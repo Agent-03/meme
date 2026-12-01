@@ -54,21 +54,23 @@ def main():
             r=db.execute("SELECT e.signature,t.receipt_id,t.mint,t.slot,t.wallet FROM trade t JOIN event e ON e.key=t.key WHERE t.key=?",(w["eventKey"],)).fetchone()
             if r is None or tuple(r[1:])!=(w["receiptId"],w["mint"],w["slot"],w["user"]):raise ValueError("trade witness mismatch")
             signatures[w["eventKey"]]=r[0]
-        after=min(w["receiptId"] for w in witnesses)-1;through=max(w["receiptId"] for w in witnesses)
+        after=min(w["receiptId"] for w in witnesses)-1;through=s["projectionCursor"]
         raw=args.output.with_suffix(".jsonl")
         if raw.exists():raise ValueError("raw output exists")
         binary=Path(__file__).resolve().parent.parent/"target/release/meme-mayhem-replay"
         with raw.open("x") as out:subprocess.run([str(binary),str(args.directory),str(after),str(through)],stdout=out,check=True)
-        events=collections.defaultdict(dict);summary=None;raw_count=0
+        events=collections.defaultdict(dict);sources=collections.defaultdict(list);summary=None;raw_count=0
         with raw.open() as f:
             for line in f:
                 v=json.loads(line)
                 if summary is not None:raise ValueError("data after summary")
                 if v["type"]=="SUMMARY":summary=v;continue
-                if v["type"]!="MAYHEM_ADJUSTMENT":raise ValueError("invalid event")
-                raw_count+=1;payload(v["event"])
+                if v["type"] not in ("MAYHEM_ADJUSTMENT","MAYHEM_SOURCE"):raise ValueError("invalid event")
                 h=db.execute("SELECT sha256 FROM live.location WHERE id=?",(v["receiptId"],)).fetchone()
                 if h is None or h[0]!=v["receiptHash"] or not after<v["receiptId"]<=through:raise ValueError("receipt locator mismatch")
+                if v["type"]=="MAYHEM_SOURCE":
+                    sources[(v["signature"],v["slot"])].append(v);continue
+                raw_count+=1;payload(v["event"])
                 k=(v["signature"],v["event"]["mint"],v["slot"])
                 # Duplicate subscription receipts may contain the same event.
                 events[k][(v["ordinal"],v["event"]["payloadHex"])]=v
@@ -78,6 +80,11 @@ def main():
             counts["witnesses"]+=1
             if w["user"]==AUTHORITY:counts["nativeAuthorityAddressMatches"]+=1
             k=(signatures[w["eventKey"]],w["mint"],w["slot"])
+            source=sources.get((k[0],k[2]),[])
+            if any(v["sourceKind"]!="program_log" for v in source):counts["withSuccessfulFullTransaction"]+=1
+            else:counts["withoutSuccessfulFullTransaction"]+=1
+            if any(v["innerInstructionArray"] for v in source):counts["withParsedInnerInstructions"]+=1
+            if any(v["adjustmentInstructionMarker"] for v in source):counts["withAdjustmentInstructionMarker"]+=1
             candidates=list(events.get(k,{}).values())
             if not candidates:counts["noAdjustmentEvent"]+=1;continue
             if len(candidates)!=1 or multiplicity[k]!=1:counts["ambiguousAdjustmentAssociation"]+=1;continue
@@ -95,7 +102,7 @@ def main():
         "limitations":["Pass means replay and receipt/payload checks completed, not that adjustment events were found or all transitions match.",
             "Association uses signature/mint/slot, requires unique candidate; no proof of invocation order relative to the trade.",
             "Pinned event names SOL reserves, so USDC association is diagnostic only. No new canonical pricing or sizing promotion.",
-            "Archive full successful scoped logs only; incomplete retention or CPI-only events can be unavailable."]}
+            "Archive full successful scoped logs and parsed transaction CPI only; missing transaction detail, incomplete retention or unparsed instructions can leave events unavailable."]}
     with args.output.open("x") as f:json.dump(report,f,indent=2)
     print(json.dumps({k:v for k,v in report.items() if k!="details"},indent=2))
     return 0
