@@ -5,9 +5,7 @@ No trading or confirmed fraud labels. Read-only canonical/archive locator.
 import argparse
 import collections
 import contextlib
-import hashlib
 import json
-import math
 import os
 from pathlib import Path
 import sqlite3
@@ -185,7 +183,11 @@ def study(db,at,hours,liquidity_path):
         if m not in conflicts:by_creator[l["creator"]].append(l)
     selected=[l for m,l in launches.items() if m not in conflicts and at-hours*3600000<=l["received"]<=at]
     selected.sort(key=lambda l:(l["received"],l["receipt_id"],l["key"]))
-    budget=MAX_ROWS;episodes=[];counts=collections.Counter()
+    liquidity=withdrawal_research(db,liquidity_path,cursor)
+    withdrawals=collections.defaultdict(list)
+    for v in liquidity["events"]:
+        if v["event"]["kind"]=="WITHDRAW":withdrawals[v["mint"]].append(v)
+    budget=MAX_ROWS;episodes=[];counts=collections.Counter();risk_counts=collections.Counter();cohorts=collections.Counter()
     for l in selected:
         rows=[dict(r) for r in db.execute("""SELECT key,receipt_id,chain_at,received,pair,quote_symbol,price_kind,price_quote,quote_raw,wallet,side,usd
           FROM trade WHERE mint=? AND chain_at>=? AND chain_at<=? AND received<=? AND rowid<=?
@@ -194,17 +196,26 @@ def study(db,at,hours,liquidity_path):
         if budget<0:raise ValueError("trade row budget exceeded; no partial study")
         prior=[x for x in by_creator[l["creator"]] if x["receipt_id"]<l["receipt_id"] and x["received"]<l["received"]]
         dd=drawdown(rows)
-        ep={"launch":l,"priorObservedCreatorLaunches":len(prior),"priorLaunchWitnesses":[{"mint":x["mint"],"event":x["key"],"receiptId":x["receipt_id"]} for x in prior],
+        creator_sells=[r for r in rows if dd and dd["drop"]>=.8 and r["wallet"]==l["creator"] and r["side"]=="sell" and dd["peakAtMs"]<=r["chain_at"]<dd["troughAtMs"] and list(comparable(r))==dd["series"]]
+        linked=[v for v in withdrawals[l["mint"]] if dd and dd["drop"]>=.8 and v["event"]["pool"]==dd["series"][0] and dd["peakAtMs"]<=v["event"]["timestamp"]*1000<=dd["troughAtMs"]]
+        risk="WITHDRAWAL_AND_COLLAPSE_REVIEW" if linked else "CREATOR_SELL_AND_COLLAPSE_REVIEW" if creator_sells else "SEVERE_COLLAPSE_REVIEW" if dd and dd["drop"]>=.8 else "RISK_UNVERIFIED"
+        risk_counts[risk]+=1
+        ep={"launch":l,"priorObservedCreatorLaunches":len(prior),"priorLaunchWitnesses":[{"mint":x["mint"],"event":x["key"],"receiptId":x["receipt_id"]} for x in prior[-20:]],
+            "priorLaunchWitnessesTruncated":len(prior)>20,"riskReview":{"classification":risk,"creatorSellEventsBeforeTrough":[r["key"] for r in creator_sells],
+                "withdrawalWitnesses":[{"receiptId":v["receiptId"],"ordinal":v["ordinal"],"exactLaunchCreatorMatch":v["event"]["user"]==l["creator"]} for v in linked],
+                "fraudConfirmed":False,"retirementAuthorized":False},
             "capital":capital(rows,l["creator"]),"drawdown":dd,"recovery":recovery(rows,dd,at),"landmarks":landmarks(rows,l,l["creator"],at)}
         episodes.append(ep)
         for sample in ep["landmarks"]:
             for o in sample["seriesOutcomes"]:
                 counts[(sample["landmarkMs"],o["outcome"],sample["preexistingSevereCollapse"])]+=1
-    liquidity=withdrawal_research(db,liquidity_path,cursor)
+                if not sample["preexistingSevereCollapse"]:
+                    cohorts[(sample["landmarkMs"],"CREATOR_SELL_OBSERVED" if sample["features"]["creatorSells"] else "NO_CREATOR_SELL_OBSERVED",o["outcome"])]+=1
     return {"phase":"RUST.6R","rules":SCHEMA,"asOfMs":at,"projectionCursor":cursor,"checkpointHash":hash_,"canonicalRowid":rowid,
-        "creatorCount":len(by_creator),"nativeLaunchHistory":len(launches),"conflictingCreatorMints":len(conflicts),"episodes":episodes,
+        "studyHours":hours,"creatorCount":len(by_creator),"nativeLaunchHistory":len(launches),"conflictingCreatorMints":len(conflicts),"episodes":episodes,
         "rowsRead":MAX_ROWS-budget,"liquidity":liquidity,
         "landmarkCounts":[{"landmarkMs":k[0],"outcome":k[1],"alreadyCollapsed":k[2],"seriesCount":n} for k,n in sorted(counts.items())],
+        "riskReviewCounts":dict(risk_counts),"creatorSellLandmarkCohorts":[{"landmarkMs":k[0],"cohort":k[1],"outcome":k[2],"seriesCount":n} for k,n in sorted(cohorts.items())],
         "coverageComplete":False,"fraudLabelsValidated":False,"executionReady":False,"retirementAuthorized":False,
         "limitations":["Received-time features do not establish when canonical projection was available.",
             "Retrospective event-time outcomes; no observed collapse is not proof of survival.",
