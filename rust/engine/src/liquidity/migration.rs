@@ -39,7 +39,8 @@ impl Observation{
 fn mark(r:Reserves)->f64{r.y as f64/r.x as f64}
 fn before(o:&Observation,e:&Evidence)->bool{o.slot<e.slot&&o.chain<=e.chain&&o.receipt<=e.receipt&&o.received<=e.received}
 fn after(o:&Observation,e:&Evidence)->bool{o.slot>e.slot&&o.chain>=e.chain&&o.receipt>=e.receipt&&o.received>=e.received}
-fn read_trades(tx:&Transaction<'_>,mint:&str,pair:&str,kind:&str,quote:&str,e:&Evidence,cursor:i64,asof:i64)->Result<Vec<Observation>>{
+fn read_trades(tx:&Transaction<'_>,mint:&str,market:(&str,&str,&str),e:&Evidence,cursor:i64,asof:i64)->Result<Vec<Observation>>{
+    let (pair,kind,quote)=market;
     let mut st=tx.prepare("SELECT t.key,t.slot,t.receipt_id,t.chain_at,t.received,e.body FROM trade t JOIN event e ON e.key=t.key WHERE t.mint=?1 AND t.pair=?2 AND t.price_kind=?3 AND t.quote_symbol=?4 AND t.chain_at>=?5 AND t.chain_at<=?6 AND t.received<=?7 AND t.receipt_id<=?8 ORDER BY t.chain_at,t.slot,t.receipt_id,t.ordinal,t.key LIMIT ?9")?;
     let mut rows=st.query(params![mint,pair,kind,quote,e.chain-HORIZON,asof.min(e.chain+HORIZON),asof,cursor,MAX_ROWS+1])?;
     let mut out=vec![];
@@ -98,9 +99,9 @@ pub(super) fn read(tx:&Transaction<'_>,mint:&str,cursor:i64,asof:i64)->Result<Va
     let same_pool=migration.zip(pool).is_some_and(|(m,p)|m.fields["pool"]==p.fields["pool"]&&ident::same_quote(m.fields["quote_mint"].as_str().unwrap_or(""),p.fields["quote_mint"].as_str().unwrap_or("")));
     let linked=same_pool&&migration.zip(pool).is_some_and(|(m,p)|same_tx(m,p));
     let completion_match=complete.zip(migration).is_some_and(|(c,m)|ident::same_quote(c.fields["quote_mint"].as_str().unwrap_or(""),m.fields["quote_mint"].as_str().unwrap_or(""))&&link(c,m));
-    let conflicts=invalid>0||ambiguous||migration.zip(pool).is_some_and(|_|!same_pool)||complete.zip(migration).is_some_and(|(c,m)|!ident::same_quote(c.fields["quote_mint"].as_str().unwrap_or(""),m.fields["quote_mint"].as_str().unwrap_or("")));
+    let conflicts=invalid>0||ambiguous||complete.zip(pool).is_some_and(|(c,p)|!ident::same_quote(c.fields["quote_mint"].as_str().unwrap_or(""),p.fields["quote_mint"].as_str().unwrap_or("")))||migration.zip(pool).is_some_and(|_|!same_pool)||complete.zip(migration).is_some_and(|(c,m)|!ident::same_quote(c.fields["quote_mint"].as_str().unwrap_or(""),m.fields["quote_mint"].as_str().unwrap_or("")));
     let anchor=if conflicts{None}else{migration.or(pool)};
-    let initial=if conflicts{None}else{pool.and_then(|p|raw(&p.fields,"pool_base_amount").zip(raw(&p.fields,"pool_quote_amount"))).filter(|(b,q)|*b>0&&*q>0)};
+    let initial=if conflicts||(migration.is_some()&&!linked){None}else{pool.and_then(|p|raw(&p.fields,"pool_base_amount").zip(raw(&p.fields,"pool_quote_amount"))).filter(|(b,q)|*b>0&&*q>0)};
     let mut before_trade=None;let mut first_trade=None;let mut horizons=vec![];let mut vault=None;let mut quote_symbol=None;
     if let Some(e)=anchor{
         let q=e.fields["quote_mint"].as_str().ok_or("missing quote")?;
@@ -108,8 +109,8 @@ pub(super) fn read(tx:&Transaction<'_>,mint:&str,cursor:i64,asof:i64)->Result<Va
         let pair=e.fields["pool"].as_str().ok_or("missing pool")?;
         let curve=ident::curve(mint).ok_or("missing curve")?;
         let pre_anchor=complete.filter(|c|ident::same_quote(c.fields["quote_mint"].as_str().unwrap_or(""),q)&&link(c,e)).unwrap_or(e);
-        let pre=read_trades(tx,mint,&curve,CURVE,symbol,pre_anchor,cursor,asof)?;
-        let post=read_trades(tx,mint,pair,AMM,symbol,e,cursor,asof)?;
+        let pre=read_trades(tx,mint,(&curve,CURVE,symbol),pre_anchor,cursor,asof)?;
+        let post=read_trades(tx,mint,(pair,AMM,symbol),e,cursor,asof)?;
         before_trade=pre.iter().rev().find(|o|before(o,pre_anchor)).map(Observation::view);
         first_trade=post.iter().find(|o|after(o,e)).map(Observation::view);
         horizons=[15_000,60_000,300_000].iter().map(|h|survival(&post,e,asof,initial.map(|(_,q)|q),*h)).collect();
@@ -118,15 +119,35 @@ pub(super) fn read(tx:&Transaction<'_>,mint:&str,cursor:i64,asof:i64)->Result<Va
     }
     let mark_from=|v:&Value|->Option<f64>{let x=raw(&v["reserves"],"effectiveBaseRaw")?;let y=raw(&v["reserves"],"effectiveQuoteRaw")?;(x>0).then(||y as f64/x as f64)};
     let jump=before_trade.as_ref().and_then(mark_from).zip(first_trade.as_ref().and_then(mark_from)).filter(|(p,_)|*p>0.0).map(|(p,q)|(q/p-1.0)*100.0);
-    let amount_match=if linked{migration.zip(initial).map(|(m,(b,q))|json!({"baseAmountMatches":raw(&m.fields,"mint_amount").map(|v|v==b),
+    let amount_match=if linked&&!conflicts{migration.zip(initial).map(|(m,(b,q))|json!({"baseAmountMatches":raw(&m.fields,"mint_amount").map(|v|v==b),
         "legacySolAmountMatches":if quote_symbol==Some("SOL"){raw(&m.fields,"sol_amount").map(|v|v==q)}else{None}}))}else{None};
+    let valuation=if let (Some(p),Some(q),Some(symbol))=(&before_trade,&first_trade,quote_symbol){
+        let mut st=tx.prepare("SELECT DISTINCT e.key,e.receipt_id,e.slot,e.received,e.body FROM lifecycle_history h JOIN event e ON e.key=h.evidence_event_key WHERE h.mint=?1 AND h.evidence_kind='NATIVE_CREATE_EVENT' AND e.program='pumpfun' AND e.name='CreateEvent' AND e.state='IDENTITY' AND h.source_cursor<=?2 AND e.receipt_id<=?2 AND e.received<=?3 AND e.chain_at<=?3 ORDER BY e.slot,e.receipt_id,e.key LIMIT 2")?;
+        let mut rr=st.query(params![mint,cursor,asof])?;
+        let supply=if let Some(r)=rr.next()?{
+            let key:String=r.get(0)?;let receipt:i64=r.get(1)?;let slot:i64=r.get(2)?;let received:i64=r.get(3)?;
+            let body:Value=serde_json::from_str(&r.get::<_,String>(4)?)?;
+            let f=&body["fields"];
+            if f["mint"]==mint&&slot<p["slot"].as_i64().unwrap_or(0)&&receipt<=p["receiptId"].as_i64().unwrap_or(0)&&received<=p["receivedAtMs"].as_i64().unwrap_or(0){
+                raw(f,"token_total_supply").filter(|v|*v>0).map(|v|(key,v))
+            }else{None}
+        }else{None};
+        if rr.next()?.is_some(){None}else{
+            supply.zip(mark_from(p).zip(mark_from(q))).map(|((key,supply),(pre,post))|{
+                let scale=if symbol=="SOL"{1e9}else{1e6};
+                json!({"launchEventKey":key,"launchSupplyRaw":supply.to_string(),"quoteSymbol":symbol,
+                    "priorLaunchSupplyFdvQuote":pre*supply as f64/scale,"laterLaunchSupplyFdvQuote":post*supply as f64/scale,
+                    "basis":"FIXED_NATIVE_LAUNCH_SUPPLY_NOT_CURRENT_CIRCULATING_MARKET_CAP"})
+            })
+        }
+    }else{None};
     Ok(json!({"rules":"RUST.7H_NATIVE_V1","status":if conflicts{"CONFLICT_OR_AMBIGUOUS"}else if linked{"NATIVE_MIGRATION_AND_POOL_LINKED"}else if migration.is_some(){"NATIVE_MIGRATION_OBSERVED"}else if pool.is_some(){"CANONICAL_POOL_CREATION_OBSERVED"}else if complete.is_some(){"NATIVE_COMPLETION_OBSERVED"}else if facts.as_ref().is_some_and(|v|!v["completeSlotHint"].is_null()||v["poolCount"].as_i64().unwrap_or(0)>0){"ACCOUNT_OR_BASELINE_HINT_ONLY"}else{"NO_MIGRATION_EVIDENCE"},
         "invalidWitnesses":invalid,"acceptedWitnesses":accepted.iter().map(Evidence::view).collect::<Vec<_>>(),
         "accountOrBaselineFacts":facts,"completion":complete.map(Evidence::view),"migration":migration.map(Evidence::view),"poolCreation":pool.map(Evidence::view),
         "sameTransactionPoolLink":linked&&!conflicts,"completionToMigrationMs":if completion_match&&!conflicts{complete.zip(migration).map(|(c,m)|m.chain-c.chain)}else{None},
         "quoteSymbol":quote_symbol,"initialReportedPoolReserves":initial.map(|(b,q)|json!({"baseRaw":b.to_string(),"quoteRaw":q.to_string(),"source":"NATIVE_CREATE_POOL_EVENT"})),
         "migrationAmountComparison":amount_match,"firstVerifiedVaultObservation":vault,"lastStrictlyPriorCurveTrade":before_trade,
-        "firstStrictlyLaterAmmTrade":first_trade,"observedEffectiveMarkChangePct":jump,"postMigrationWindows":horizons,
+        "firstStrictlyLaterAmmTrade":first_trade,"observedEffectiveMarkChangePct":jump,"launchSupplyValuation":valuation,"postMigrationWindows":horizons,
         "coverageComplete":false,"executionReady":false,"orderingVerified":false,"spendableQuoteVerified":false,
         "markComparisonBasis":"CURVE_REPORTED_POST_VS_AMM_REPORTED_PRE_EFFECTIVE_RAW","quoteRetentionBasis":"RAW_AMM_VAULT_BOUND_NOT_EXECUTABLE_LIQUIDITY"}))
 }
