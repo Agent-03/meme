@@ -136,14 +136,14 @@ impl MetadataPreference{
         std::fs::File::open(path).ok()?.take(4*1024*1024+1).read_to_end(&mut bytes).ok()?;
         if bytes.len()>4*1024*1024{return None;}
         let p:Self=serde_json::from_slice(&bytes).ok()?;
-        (p.revision=="RUST.6R-METADATA-1"&&p.cooled.len()<=100_000&&p.cooled.iter().all(|(k,v)|ident::key(k).is_some()&&*v>0&&*v<=p.as_of_ms-300_000)).then_some(p)
+        (p.revision=="RUST.6R-METADATA-1"&&p.as_of_ms>=300_000&&p.cooled.len()<=100_000&&p.cooled.iter().all(|(k,v)|ident::key(k).is_some()&&*v>0&&*v<=p.as_of_ms-300_000)).then_some(p)
     }
     fn usable(&self,dir:&std::path::Path,started:i64,at:i64,monitor:&Monitor,intake:&IntakeMonitor)->bool{
         let s=monitor.status();let i=intake.snapshot();
         if !self.eligible||self.source_directory!=dir||self.as_of_ms<started||self.as_of_ms>at||at-self.as_of_ms>60_000
             ||self.source_cursor<0||s.cursor<self.source_cursor||!s.healthy||s.lag_receipts>5000
-            ||at.saturating_sub(s.snapshot_at_ms)>5000||!i.connected||!i.collection_ready||i.coverage_gaps!=self.coverage_gaps
-            ||i.pipeline_failed||i.last_market_at_ms.is_none_or(|v|at.saturating_sub(v as i64)>5000){return false;}
+            ||s.snapshot_at_ms>at||at.saturating_sub(s.snapshot_at_ms)>5000||!i.connected||!i.collection_ready||i.coverage_gaps!=self.coverage_gaps
+            ||i.pipeline_failed||i.last_market_at_ms.is_none_or(|v|v>at as u64||at.saturating_sub(v as i64)>5000){return false;}
         let h=intake.hot_memory().status();h.healthy&&h.seeded&&h.capacity_evictions==0
     }
     fn cooled(&self,j:&Job)->bool{
@@ -168,21 +168,33 @@ async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut sto
     let started=tokens::now();
     let path=std::env::var_os("RUST_METADATA_PRIORITY_PLAN").map(std::path::PathBuf::from);
     let dir=directory.canonicalize().ok();let mut plan=None;let mut read_at=0;let mut last_log=0;
-    let(mut preferred_cycles,mut fallback_cycles)=(0_u64,0_u64);
+    let(mut preferred_cycles,mut fallback_cycles,mut changed_cycles,mut cooled_selected,mut normal_selected,mut mixed_cycles)=(0_u64,0_u64,0_u64,0_u64,0_u64,0_u64);
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
         let pressure=under_pressure(&intake,&store);
         if let Some(path)=path.as_ref().filter(|_|at.saturating_sub(read_at)>=5000){
             let path=path.clone();plan=tokio::task::spawn_blocking(move||MetadataPreference::load(&path)).await.ok().flatten();read_at=at;
         }
-        let preference=plan.as_ref().filter(|p|dir.as_ref().is_some_and(|d|p.usable(d,started,at,&monitor,&intake)));
-        if preference.is_some(){preferred_cycles+=1;}else if path.is_some(){fallback_cycles+=1;}
-        if path.is_some()&&at.saturating_sub(last_log)>=30_000{
-            tracing::info!(preferred_cycles,fallback_cycles,active=preference.is_some(),"RUST.6R metadata preference only");
-            last_log=at;
+        let decision_at=tokens::now();
+        let preference=plan.as_ref().filter(|p|dir.as_ref().is_some_and(|d|p.usable(d,started,decision_at,&monitor,&intake)));
+        let eligible:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).collect();
+        let limit=if pressure{2}else{8};
+        let baseline:Vec<_>=eligible.iter().take(limit).map(|j|j.key.clone()).collect();
+        let cooled_available=preference.map_or(0,|p|eligible.iter().filter(|j|p.cooled(j)).count());
+        let normal_available=eligible.len()-cooled_available;
+        let jobs=prefer_metadata(eligible,limit,preference);
+        if let Some(p)=preference{
+            preferred_cycles+=1;
+            if jobs.iter().map(|j|&j.key).ne(baseline.iter()){changed_cycles+=1;}
+            let cooled=jobs.iter().filter(|j|p.cooled(j)).count();
+            cooled_selected+=cooled as u64;normal_selected+=(jobs.len()-cooled) as u64;
+            if cooled_available>0&&normal_available>0{mixed_cycles+=1;}
+        }else if path.is_some(){fallback_cycles+=1;}
+        if path.is_some()&&decision_at.saturating_sub(last_log)>=30_000{
+            tracing::info!(preferred_cycles,fallback_cycles,changed_cycles,cooled_selected,normal_selected,mixed_cycles,
+                active=preference.is_some(),"RUST.6R metadata preference only");
+            last_log=decision_at;
         }
-        let eligible=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).collect();
-        let jobs=prefer_metadata(eligible,if pressure{2}else{8},preference);
         for j in &jobs{recent.insert(j.key.clone(),at+60_000);}
         let records=futures_util::future::join_all(jobs.iter().map(|job|async{metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"))})).await;
         if !persist(&store,records).await{return;}
@@ -209,5 +221,16 @@ mod preference_tests{
         assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["c","a"]);
         let out=prefer_metadata(j,2,None);
         assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["a","b"]);
+    }
+    #[test]fn preference_preserves_batch_size_and_mixed_fairness(){
+        let p=MetadataPreference{revision:"RUST.6R-METADATA-1".into(),source_directory:"/test".into(),as_of_ms:600000,
+            source_cursor:5,coverage_gaps:0,eligible:true,cooled:HashMap::from([("a".into(),100),("b".into(),100)])};
+        for limit in [2,8]{
+            let jobs=vec![job("a",100),job("b",100),job("c",101)];
+            let selected=prefer_metadata(jobs.clone(),limit,Some(&p));
+            assert_eq!(selected.len(),jobs.len().min(limit));
+            assert!(selected.iter().any(|j|p.cooled(j)));
+            assert!(selected.iter().any(|j|!p.cooled(j)));
+        }
     }
 }

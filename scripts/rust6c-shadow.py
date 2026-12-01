@@ -443,6 +443,9 @@ def main():
             h=health();pop=read_population(db,now(),a.lookback_minutes*60000)
             report,latest=persist(out,pop,h,protected,a.directory)
             report["elapsedSeconds"]=time.monotonic()-start
+            # Linux peak RSS of this worker, not Rust engine memory.
+            import resource
+            report["workerPeakRssBytes"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024
             atomic(a.output_dir/"latest.json",json.dumps(report,indent=2,allow_nan=False))
             atomic(a.output_dir/"dashboard.html",dashboard(report,latest))
             # A fresh, expiring preference document for optional metadata-only
@@ -451,6 +454,8 @@ def main():
                 if x["decision"]["priority"] in ("P3","P4") and not x["decision"]["reviewHold"]
                 and not x["evidence"]["riskFlags"] and not x["evidence"]["features"]["trades5m"]
                 and x["evidence"]["lastTradeAtMs"] is not None}
+            report["metadataPreferenceCandidates"]=len(cooled)
+            atomic(a.output_dir/"latest.json",json.dumps(report,indent=2,allow_nan=False))
             atomic(a.output_dir/"metadata-preference.json",json.dumps({"revision":"RUST.6R-METADATA-1",
                 "sourceDirectory":str(a.directory.resolve()),"asOfMs":pop["asOfMs"],"sourceCursor":pop["projectionCursor"],
                 "coverageGaps":h["gaps"],"eligible":healthy_span(h,pop["asOfMs"],2*WINDOW),
