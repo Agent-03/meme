@@ -120,12 +120,83 @@ async fn account_lane(settings:Settings,store:Handle,monitor:Monitor,intake:Inta
         tokio::select!{_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_millis(500))=>{}}
     }
 }
-async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut stop:watch::Receiver<bool>){
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all="camelCase")]
+struct MetadataPreference{
+    revision:String,source_directory:std::path::PathBuf,as_of_ms:i64,source_cursor:i64,coverage_gaps:u64,
+    eligible:bool,cooled:HashMap<String,i64>,
+}
+impl MetadataPreference{
+    fn load(path:&std::path::Path)->Option<Self>{
+        use std::io::Read;
+        let m=std::fs::symlink_metadata(path).ok()?;
+        if !m.is_file()||m.file_type().is_symlink()||m.len()>4*1024*1024{return None;}
+        let mut bytes=Vec::new();
+        std::fs::File::open(path).ok()?.take(4*1024*1024+1).read_to_end(&mut bytes).ok()?;
+        if bytes.len()>4*1024*1024{return None;}
+        let p:Self=serde_json::from_slice(&bytes).ok()?;
+        (p.revision=="RUST.6R-METADATA-1"&&p.cooled.len()<=100_000&&p.cooled.iter().all(|(k,v)|ident::key(k).is_some()&&*v>0&&*v<=p.as_of_ms-300_000)).then_some(p)
+    }
+    fn usable(&self,dir:&std::path::Path,started:i64,at:i64,monitor:&Monitor,intake:&IntakeMonitor)->bool{
+        let s=monitor.status();let i=intake.snapshot();
+        if !self.eligible||self.source_directory!=dir||self.as_of_ms<started||self.as_of_ms>at||at-self.as_of_ms>60_000
+            ||self.source_cursor<0||s.cursor<self.source_cursor||!s.healthy||s.lag_receipts>5000
+            ||at.saturating_sub(s.snapshot_at_ms)>5000||!i.connected||!i.collection_ready||i.coverage_gaps!=self.coverage_gaps
+            ||i.pipeline_failed||i.last_market_at_ms.is_none_or(|v|at.saturating_sub(v as i64)>5000){return false;}
+        let h=intake.hot_memory().status();h.healthy&&h.seeded&&h.capacity_evictions==0
+    }
+    fn cooled(&self,j:&Job)->bool{
+        j.kind=="metadata"&&self.cooled.get(&j.key).is_some_and(|last|j.priority<=*last)
+    }
+}
+// A reserved slot for a cooled job whenever both groups are eligible.
+// No deletion, backoff mutation, or suppression of account/market evidence.
+fn prefer_metadata(jobs:Vec<Job>,limit:usize,plan:Option<&MetadataPreference>)->Vec<Job>{
+    let Some(p)=plan else{return jobs.into_iter().take(limit).collect();};
+    if limit<2{return jobs.into_iter().take(limit).collect();}
+    let (mut cool,mut normal):(Vec<_>,Vec<_>)=jobs.into_iter().partition(|j|p.cooled(j));
+    if normal.is_empty()||cool.is_empty(){normal.append(&mut cool);normal.truncate(limit);return normal;}
+    let mut out:Vec<_>=normal.drain(..normal.len().min(limit-1)).collect();
+    out.push(cool.remove(0));
+    let room=limit-out.len();
+    out.extend(normal.into_iter().chain(cool).take(room));out
+}
+#[cfg(test)]
+mod preference_tests{
+    use super::*;
+    fn job(key:&str,priority:i64)->Job{Job{kind:"metadata".into(),key:key.into(),uri:None,priority}}
+    #[test]fn cooled_fairness_and_new_trade_override(){
+        let p=MetadataPreference{revision:"RUST.6R-METADATA-1".into(),source_directory:"/test".into(),as_of_ms:600000,
+            source_cursor:5,coverage_gaps:0,eligible:true,cooled:HashMap::from([("a".into(),100),("b".into(),100),("c".into(),100)])};
+        let j=vec![job("a",100),job("b",100),job("c",101),job("d",200)];
+        let out=prefer_metadata(j.clone(),2,Some(&p));
+        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["c","a"]);
+        let out=prefer_metadata(j,2,None);
+        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["a","b"]);
+    }
+}
+
+async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut stop:watch::Receiver<bool>,directory:std::path::PathBuf){
     let mut recent=HashMap::<String,i64>::new();
+    let started=tokens::now();
+    let path=std::env::var_os("RUST_METADATA_PRIORITY_PLAN").map(std::path::PathBuf::from);
+    let dir=directory.canonicalize().ok();let mut plan=None;let mut read_at=0;let mut last_log=0;
+    let(mut preferred_cycles,mut fallback_cycles)=(0_u64,0_u64);
     while !*stop.borrow(){
         let at=tokens::now();recent.retain(|_,v|*v>at);
         let pressure=under_pressure(&intake,&store);
-        let jobs:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).take(if pressure{2}else{8}).collect();
+        if let Some(path)=path.as_ref().filter(|_|at.saturating_sub(read_at)>=5000){
+            let path=path.clone();plan=tokio::task::spawn_blocking(move||MetadataPreference::load(&path)).await.ok().flatten();read_at=at;
+        }
+        let preference=plan.as_ref().filter(|p|dir.as_ref().is_some_and(|d|p.usable(d,started,at,&monitor,&intake)));
+        if preference.is_some(){preferred_cycles+=1;}else if path.is_some(){fallback_cycles+=1;}
+        if path.is_some()&&at.saturating_sub(last_log)>=30_000{
+            tracing::info!(preferred_cycles,fallback_cycles,active=preference.is_some(),"RUST.6R metadata preference only");
+            last_log=at;
+        }
+        let eligible=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).collect();
+        let jobs=prefer_metadata(eligible,if pressure{2}else{8},preference);
         for j in &jobs{recent.insert(j.key.clone(),at+60_000);}
         let records=futures_util::future::join_all(jobs.iter().map(|job|async{metadata(job).await.unwrap_or_else(||error(job,"METADATA_UNAVAILABLE"))})).await;
         if !persist(&store,records).await{return;}
@@ -136,6 +207,6 @@ fn under_pressure(intake:&IntakeMonitor,store:&Handle)->bool{
     let live=intake.snapshot();let storage=store.status();
     live.input_queue_depth>=live.input_queue_capacity/2||live.prepared_queue_depth>=live.prepared_queue_capacity||storage.queued_batches>0||storage.metrics.last_commit_ms>100.0
 }
-pub async fn run(settings:Settings,store:Handle,monitor:Monitor,intake:IntakeMonitor,stop:watch::Receiver<bool>){
-    tokio::join!(account_lane(settings,store.clone(),monitor.clone(),intake.clone(),stop.clone()),metadata_lane(store,monitor,intake,stop));
+pub async fn run(settings:Settings,store:Handle,monitor:Monitor,intake:IntakeMonitor,stop:watch::Receiver<bool>,directory:std::path::PathBuf){
+    tokio::join!(account_lane(settings,store.clone(),monitor.clone(),intake.clone(),stop.clone()),metadata_lane(store,monitor,intake,stop,directory));
 }

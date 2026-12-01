@@ -124,7 +124,7 @@ pub struct Status {
     pub rejection_counts:HashMap<String,u64>,pub recovery_by_kind:HashMap<String,u64>,pub snapshot_ms:f64,pub event_states:HashMap<String,u64>,pub recovery_retry_reasons:HashMap<String,u64>,pub due_recovery_jobs:u64,
 }
 #[derive(Clone,Debug)]
-pub struct Job{pub kind:String,pub key:String,pub uri:Option<String>}
+pub struct Job{pub kind:String,pub key:String,pub uri:Option<String>,pub priority:i64}
 #[derive(Default)]
 struct Snapshot{status:Status,tokens:Vec<Token>,jobs:Vec<Job>}
 #[derive(Clone,Default)]
@@ -483,10 +483,10 @@ fn snapshot(source:&impl EvidenceRead,db:&Connection,cursor:i64)->Result<Snapsho
             SELECT kind,key,uri,priority,(SELECT count(*) FROM event e WHERE e.state='PENDING' AND e.dependency=recent.kind||':'||recent.key AND e.chain_at>=?1-300000) AS activity
             FROM recent ORDER BY activity DESC,priority DESC,key LIMIT 160
         )
-        SELECT kind,key,uri FROM hot
-        UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24)
-        UNION ALL SELECT kind,key,uri FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
-        let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
+        SELECT kind,key,uri,priority FROM hot
+        UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24)
+        UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
+        let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?,priority:r.get(3)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
         let mut s=db.prepare("SELECT mint,name,symbol,creator,uri,image,launch_at,last_seen,identity_source,supply,mint_supply,complete_slot FROM token WHERE last_seen>=?1 ORDER BY last_seen DESC,mint LIMIT 500")?;

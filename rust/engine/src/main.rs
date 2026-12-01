@@ -28,7 +28,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             }}
         });
         let recovery=config.live.clone().map(|settings|tokio::spawn(meme_engine::token_recovery::run(
-            settings,storage.clone(),token_monitor,state.ingestion(),stop_tx.subscribe())));
+            settings,storage.clone(),token_monitor,state.ingestion(),stop_tx.subscribe(),config.storage_directory.clone())));
         drop(storage);
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
             compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5S.3R archive-first engine started");
