@@ -399,7 +399,10 @@ impl Reader{
         }else{None};
         Ok(Self{legacy,locator,root,boundary,cache:RefCell::new(None)})
     }
-    fn read_live(&self,cursor:i64)->Result<Vec<Receipt>>{
+    pub fn legacy_boundary(&self)->i64{self.boundary}
+    /// Real-evidence offline stress replay includes even zero-event receipts.
+    pub fn raw_live_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{self.read_live(cursor,true).map_err(convert)}
+    fn read_live(&self,cursor:i64,retain_all:bool)->Result<Vec<Receipt>>{
         let Some(locator)=&self.locator else{return Ok(vec![]);};
         require(cursor>=self.boundary&&cursor>=0,"invalid replay cursor")?;
         // Anchor at a published locator watermark. Aggregate several small
@@ -428,7 +431,7 @@ impl Reader{
                 require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
                 if !out.is_empty()&&weight.saturating_add(p.weight())>crate::MAX_BATCH_BYTES{return Ok(out);}
                 weight+=p.weight();
-                let retain=!p.events.is_empty()||matches!(p.kind.as_str(),"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
+                let retain=retain_all||!p.events.is_empty()||matches!(p.kind.as_str(),"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
                 cursor=r.id as i64;
                 out.push(Receipt{id:cursor,hash:p.hash,signature:p.signature,slot:p.slot,kind:p.kind,raw:retain.then_some(p.raw),report:p.report,events:p.events.len() as i64});
             }
@@ -454,7 +457,7 @@ impl EvidenceRead for Reader{
     }
     fn receipts_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{
         if cursor<self.boundary||self.locator.is_none(){let rows=self.legacy.receipts_after(cursor)?;if !rows.is_empty()||self.locator.is_none(){return Ok(rows);}}
-        self.read_live(cursor).map_err(convert)
+        self.read_live(cursor,false).map_err(convert)
     }
 }
 

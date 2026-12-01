@@ -154,6 +154,7 @@ impl Prepared {
         Ok(p)
     }
     pub fn weight(&self) -> usize { self.weight }
+    pub fn received_at_ms(&self)->Option<i64>{self.observed_at}
     /// Borrow only the already decoded observation; no second raw payload copy.
     pub fn preview(&self)->Option<Observation<'_>>{
         Some(Observation{signature:self.signature.as_deref()?,slot:self.slot.as_deref()?.parse().ok()?,
