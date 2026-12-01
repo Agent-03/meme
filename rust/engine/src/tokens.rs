@@ -1,7 +1,7 @@
 //! Durable derived token index. Source DB is read-only; checkpoint and projection
 //! advance atomically. Confirmed evidence is provisional, not finalized coverage.
 use crate::token_identity as ident;
-use meme_storage::DB_NAME;
+use meme_storage::{DB_NAME,archive::live::{Reader as EvidenceReader,EvidenceRead}};
 use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};
 use serde::Serialize;
 use serde_json::Value;
@@ -134,12 +134,9 @@ fn safe_path(p:&Path)->Result<bool>{
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),Err(e)=>Err(e.into()),
     }
 }
-fn open(directory:&Path)->Result<(Connection,Connection)>{
+fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     let source_path=directory.join(DB_NAME).canonicalize()?;
-    let source=Connection::open_with_flags(&source_path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    source.busy_timeout(Duration::from_secs(5))?;
-    let source_app:i64=source.pragma_query_value(None,"application_id",|r|r.get(0))?;
-    if source_app!=0x4d525533{return Err(sql_err("foreign evidence database"));}
+    let source=EvidenceReader::open(directory)?;
     let path=directory.join(INDEX);let exists=safe_path(&path)?;
     for suffix in ["-wal","-shm","-journal"]{if safe_path(&directory.join(format!("{INDEX}{suffix}")))?&&!exists{return Err(sql_err("orphan index sidecar"));}}
     let mut db=Connection::open(path)?;
@@ -158,7 +155,7 @@ fn open(directory:&Path)->Result<(Connection,Connection)>{
     let (cursor,hash,path):(i64,Option<String>,String)=db.query_row("SELECT cursor,hash,source FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     if path!=source_path.to_string_lossy(){return Err(sql_err("token index source changed"));}
     if cursor>0 {
-        let actual:Option<String>=source.query_row("SELECT sha256 FROM receipts WHERE id=?1",[cursor],|r|r.get(0)).optional()?;
+        let actual=source.hash_at(cursor)?;
         if actual.is_none()||actual!=hash{return Err(sql_err("evidence checkpoint mismatch"));}
     }
     if v==1||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_2)?;tx.commit()?;}
@@ -379,13 +376,8 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
     }
     Ok(())
 }
-struct Receipt{id:i64,hash:String,signature:Option<String>,slot:Option<String>,kind:String,raw:Option<Vec<u8>>,report:Option<String>,events:i64}
-fn advance(source:&Connection,db:&mut Connection,cursor:i64)->Result<i64>{
-    // Keep source reads short, only load raw bytes for oracle and recovery records.
-    let receipts={
-        let mut stmt=source.prepare("SELECT id,sha256,signature,slot,kind,CASE WHEN event_count>0 OR kind IN ('native_oracle_account','rust_token_account_recovery','rust_token_metadata','rust_token_recovery_error') THEN raw ELSE NULL END,report_json,event_count FROM receipts WHERE id>?1 ORDER BY id LIMIT 512")?;
-        let rows=stmt.query_map([cursor],|r|Ok(Receipt{id:r.get(0)?,hash:r.get(1)?,signature:r.get(2)?,slot:r.get(3)?,kind:r.get(4)?,raw:r.get(5)?,report:r.get(6)?,events:r.get(7)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
-    };
+fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64)->Result<i64>{
+    let receipts=source.receipts_after(cursor)?;
     if receipts.is_empty(){return Ok(cursor);}
     let tx=db.transaction()?;
     for rec in &receipts {
@@ -428,8 +420,8 @@ fn window(db:&Connection,mint:&str,start:i64,end:i64)->Result<Window>{
             Ok(Window{buys:r.get(0)?,sells:r.get(1)?,unique_buyers:r.get(2)?,unique_sellers:r.get(3)?,observed_priced_volume_usd:volume,volume_usd:(missing==0).then_some(volume),unpriced_trades:missing})
         })?)
 }
-fn snapshot(source:&Connection,db:&Connection,cursor:i64)->Result<Snapshot>{
-    let started=Instant::now();let at=now();let high:i64=source.query_row("SELECT COALESCE(max(id),0) FROM receipts",[],|r|r.get(0))?;
+fn snapshot(source:&impl EvidenceRead,db:&Connection,cursor:i64)->Result<Snapshot>{
+    let started=Instant::now();let at=now();let high=source.high_water()?;
     let mut counters=HashMap::new();
     {let mut s=db.prepare("SELECT name,n FROM counters")?;for row in s.query_map([],|r|Ok((r.get::<_,String>(0)?,r.get::<_,u64>(1)?)))?{let (k,v)=row?;counters.insert(k,v);}}
     let jobs={
@@ -508,9 +500,9 @@ pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:w
     let finished=AtomicBool::new(false);
     std::thread::scope(|scope|{
         let reader=scope.spawn(||->Result<()>{
-            let source=Connection::open_with_flags(directory.join(DB_NAME),OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            let source=EvidenceReader::open(directory)?;
             let db=Connection::open_with_flags(directory.join(INDEX),OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            source.busy_timeout(Duration::from_secs(5))?;db.busy_timeout(Duration::from_secs(5))?;
+            db.busy_timeout(Duration::from_secs(5))?;
             while !*stop.borrow()&&!finished.load(Ordering::Acquire){
                 let tx=db.unchecked_transaction()?;
                 let cursor=tx.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;

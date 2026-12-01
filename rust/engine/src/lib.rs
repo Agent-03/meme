@@ -61,7 +61,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
     Json(Status {
         version: env!("CARGO_PKG_VERSION"),
         runtime: "rust",
-        phase: "RUST.5S.3",
+        phase: "RUST.5S.3R-ARCHIVE",
         mode: if s.inner.ingestion.snapshot().enabled { "LIVE_COLLECTION" } else { "STORAGE_FOUNDATION" },
         alive: true,
         ready: false,

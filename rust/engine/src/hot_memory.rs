@@ -1,7 +1,7 @@
 //! RUST.5S.3: bounded shadow hot memory. Live observations are provisional;
 //! only durable token-index trade facts are canonical. No execution decisions.
 use crate::{token_identity as ident,tokens};
-use meme_storage::Prepared;
+use meme_storage::{Prepared,archive::live::EvidenceRead};
 use rusqlite::{Connection,OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
@@ -390,7 +390,7 @@ pub struct View{status:Status,as_of_ms:i64,total:usize,tokens:Vec<TokenView>,can
 // This runs on the existing read-only snapshot thread, not the decoder path.
 // Canonical rowids are append-only in the current token projection. Late
 // recovered events get new trade rowids even when chain time is older.
-pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor:i64)->rusqlite::Result<()>{
+pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index_cursor:i64)->std::result::Result<(),Box<dyn std::error::Error+Send+Sync>>{
     let started=Instant::now();let at=tokens::now();
     let (seeded,previous,mut checks,check_offset)={
         let m=monitor.0.lock().unwrap_or_else(|p|p.into_inner());
@@ -485,12 +485,11 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
         let len=checks.len();checks.rotate_left(check_offset%len);checks.truncate(CHECK_PAGE);
         let mut q=db.prepare_cached("SELECT state FROM event WHERE key=?1")?;
         let mut sigs=db.prepare_cached("SELECT slot FROM signature_slots WHERE signature=?1")?;
-        let mut receipt=source.prepare_cached("SELECT id FROM receipts WHERE sha256=?1")?;
         for (key,signature,slot,sha) in &checks{
             let state:Option<String>=q.query_row([key],|r|r.get(0)).optional()?;
             let known:Option<i64>=sigs.query_row([signature],|r|r.get(0)).optional()?;
             let missing_after_projection=if state.is_none(){
-                let id:Option<i64>=receipt.query_row([sha],|r|r.get(0)).optional()?;
+                let id=source.id_by_hash(sha)?;
                 id.is_some_and(|id|id<=index_cursor)
             }else{false};
             if missing_after_projection||known.is_some_and(|s|s!=*slot)||state.as_deref().is_some_and(|s|!["NEW","PENDING","TRADE"].contains(&s)){terminal.push(key.clone());}

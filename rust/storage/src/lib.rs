@@ -71,6 +71,8 @@ pub enum StorageError {
     WriterFailed,
     #[error("storage writer panicked")]
     Panicked,
+    #[error("live evidence archive failed: {0}")]
+    Archive(String),
     #[error("stored evidence integrity check failed")]
     Integrity,
 }
@@ -209,11 +211,14 @@ pub struct Metrics {
     pub wal_frames: i64,
     pub checkpointed_frames: i64,
     pub max_checkpoint_ms: f64,
+    pub archive_receipts:u64,pub archive_segments:u64,pub archive_bytes:u64,pub legacy_high_water:u64,pub archive_high_water:u64,
+    pub total_archive_publish_ms:f64,pub max_archive_publish_ms:f64,pub total_locator_write_ms:f64,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub schema_version: u32,
+    pub backend:&'static str,
     pub journal_mode: &'static str,
     pub synchronous: &'static str,
     pub queue_batches: usize,
@@ -247,6 +252,7 @@ pub struct Handle {
     tx: mpsc::Sender<Command>,
     enrichment: mpsc::Sender<Command>,
     metrics: Arc<Mutex<Metrics>>,
+    archive_mode:bool,
 }
 impl Handle {
     pub async fn submit(&self, batch: Vec<Prepared>) -> Result<Commit, StorageError> {
@@ -274,7 +280,7 @@ impl Handle {
         let cap = self.tx.max_capacity();
         let mut metrics = self.metrics.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if self.tx.is_closed() { metrics.healthy = false; }
-        Status { schema_version: 1, journal_mode: "WAL", synchronous: "FULL",
+        Status { schema_version: 1, backend:if self.archive_mode{"ZSTD_ARCHIVE_FIRST"}else{"SQLITE_RAW"}, journal_mode:if self.archive_mode{"APPEND_ONLY_SEGMENTS"}else{"WAL"}, synchronous: "FULL",
             queue_batches: cap, queued_batches: cap - self.tx.capacity(), enrichment_queue_batches: self.enrichment.max_capacity(), enrichment_queued_batches: self.enrichment.max_capacity()-self.enrichment.capacity(), max_batch_bytes: MAX_BATCH_BYTES, metrics }
     }
 }
@@ -283,14 +289,25 @@ pub struct Store {
     join: JoinHandle<Result<(), StorageError>>,
 }
 impl Store {
-    pub fn open(opts: Options) -> Result<Self, StorageError> {
+    pub fn open(opts: Options) -> Result<Self, StorageError> {Self::open_backend(opts,false)}
+    /// Engine cutover: original SQLite must exist; no fallback to raw writes.
+    pub fn open_archive(opts: Options) -> Result<Self, StorageError> {Self::open_backend(opts,true)}
+    fn open_backend(opts: Options,archive_mode:bool) -> Result<Self, StorageError> {
         if !(1..=32).contains(&opts.queue_batches) { return Err(StorageError::Bounds); }
         let (tx, rx) = mpsc::channel(opts.queue_batches);
         let (enrichment, enrichment_rx) = mpsc::channel(2);
         let metrics = Arc::new(Mutex::new(Metrics::default()));
         let writer_metrics = Arc::clone(&metrics);
         let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
-        let join = thread::Builder::new().name("meme-sqlite-writer".into()).spawn(move || {
+        let join = thread::Builder::new().name("meme-evidence-writer".into()).spawn(move || {
+            if archive_mode{
+                let mut writer=match archive::live::Writer::open(&opts.directory){Ok(w)=>w,Err(e)=>{let _=ready_tx.send(Err(e));return Ok(());}};
+                {let mut m=writer_metrics.lock().unwrap_or_else(|p|p.into_inner());let (r,e)=writer.counts();m.committed_receipts=r;m.committed_events=e;m.healthy=true;writer.metrics(&mut m);}
+                if ready_tx.send(Ok(())).is_err(){return Ok(());}
+                let result=writer_loop(&mut writer,rx,enrichment_rx,&writer_metrics);
+                let mut m=writer_metrics.lock().unwrap_or_else(|p|p.into_inner());m.healthy=false;if result.is_err(){m.error=Some("ARCHIVE_WRITER_FAILED");}
+                return result;
+            }
             let (mut conn, _lock) = match open_database(&opts.directory) {
                 Ok(db) => db,
                 Err(e) => { let _ = ready_tx.send(Err(e)); return Ok(()); }
@@ -321,7 +338,7 @@ impl Store {
             result
         })?;
         match ready_rx.recv() {
-            Ok(Ok(())) => Ok(Self { handle: Handle { tx, enrichment, metrics }, join }),
+            Ok(Ok(())) => Ok(Self { handle: Handle { tx, enrichment, metrics,archive_mode }, join }),
             Ok(Err(e)) => { let _ = join.join(); Err(e) }
             Err(_) => { let _ = join.join(); Err(StorageError::Panicked) }
         }
@@ -359,6 +376,7 @@ fn open_database(directory: &Path) -> Result<(Connection, File), StorageError> {
     safe_file(&lock_path)?;
     let lock = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
     fs2::FileExt::try_lock_exclusive(&lock).map_err(|_| StorageError::Locked)?;
+    if root.join(archive::live::DIRECTORY).exists()||root.join(archive::live::LOCATOR).exists(){return Err(StorageError::ForeignStore);}
     let path = root.join(DB_NAME);
     let existed = safe_file(&path)?;
     for suffix in ["-wal", "-shm", "-journal"] {
@@ -483,7 +501,21 @@ fn checkpoint_loop(directory:&Path,metrics:&Mutex<Metrics>,stop:&AtomicBool){
         }
     }
 }
-fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, mut enrichment: mpsc::Receiver<Command>, metrics: &Mutex<Metrics>) -> Result<(), StorageError> {
+trait Backend{
+    fn write(&mut self,batch:Vec<Prepared>)->Result<(Commit,f64,f64),StorageError>;
+    fn verify(&self)->Result<Verification,StorageError>;
+    fn archive_metrics(&self,_m:&mut Metrics)->bool{false}
+}
+impl Backend for Connection{
+    fn write(&mut self,batch:Vec<Prepared>)->Result<(Commit,f64,f64),StorageError>{write_profiled_batch(self,batch)}
+    fn verify(&self)->Result<Verification,StorageError>{verify_database(self)}
+}
+impl Backend for archive::live::Writer{
+    fn write(&mut self,batch:Vec<Prepared>)->Result<(Commit,f64,f64),StorageError>{archive::live::Writer::write(self,batch)}
+    fn verify(&self)->Result<Verification,StorageError>{archive::live::Writer::verify(self)}
+    fn archive_metrics(&self,m:&mut Metrics)->bool{self.metrics(m);true}
+}
+fn writer_loop(backend: &mut impl Backend, mut rx: mpsc::Receiver<Command>, mut enrichment: mpsc::Receiver<Command>, metrics: &Mutex<Metrics>) -> Result<(), StorageError> {
     // Dedicated OS thread; this runtime only waits on the two bounded channels.
     // Prefer live receipts; a bounded 16-command burst guarantees enrichment
     // progress even under a continuous live load.
@@ -512,7 +544,7 @@ fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, mut enric
                 let start = Instant::now();
                 let queue_ms=queued_at.elapsed().as_secs_f64()*1000.0;
                 let records=batch.len();
-                match write_profiled_batch(conn, batch) {
+                match backend.write(batch) {
                     Ok((result,sql_ms,sync_ms)) => {
                         let ms = start.elapsed().as_secs_f64() * 1000.0;
                         let mut m = metrics.lock().unwrap_or_else(|p| p.into_inner());
@@ -523,7 +555,9 @@ fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, mut enric
                         m.max_commit_ms = m.max_commit_ms.max(ms); m.total_commit_ms += ms;
                         m.last_batch_records=records;m.max_batch_records=m.max_batch_records.max(records);
                         m.total_queue_wait_ms+=queue_ms;m.max_queue_wait_ms=m.max_queue_wait_ms.max(queue_ms);
-                        m.total_sql_write_ms+=sql_ms;m.total_sync_commit_ms+=sync_ms;m.max_sync_commit_ms=m.max_sync_commit_ms.max(sync_ms);
+                        if backend.archive_metrics(&mut m){
+                            m.total_archive_publish_ms+=sync_ms;m.max_archive_publish_ms=m.max_archive_publish_ms.max(sync_ms);m.total_locator_write_ms+=sql_ms;
+                        }else{m.total_sql_write_ms+=sql_ms;m.total_sync_commit_ms+=sync_ms;m.max_sync_commit_ms=m.max_sync_commit_ms.max(sync_ms);}
                         if is_live{m.live_batches+=1;m.live_receipts+=result.inserted_receipts;}
                         else{m.enrichment_batches+=1;m.enrichment_receipts+=result.inserted_receipts;}
                         drop(m);
@@ -538,7 +572,7 @@ fn writer_loop(conn: &mut Connection, mut rx: mpsc::Receiver<Command>, mut enric
                     }
                 }
             }
-            Command::Verify(ack) => {let _ = ack.send(verify_database(conn));}
+            Command::Verify(ack) => {let _ = ack.send(backend.verify());}
         }
     }
     Ok(())

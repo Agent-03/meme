@@ -21,7 +21,7 @@ fn open_legacy(directory:&Path)->Result<Connection>{
     let path=directory.join(DB_NAME);regular(&path)?;
     for suffix in ["-wal","-shm","-journal"]{
         let p=directory.join(format!("{DB_NAME}{suffix}"));
-        if fs::symlink_metadata(&p).is_ok(){regular(&p)?;}
+        match fs::symlink_metadata(&p){Ok(_)=>regular(&p)?,Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.into())}
     }
     let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
@@ -68,11 +68,11 @@ fn index_segment(tx:&Transaction<'_>,s:&Segment,previous_hash:[u8;32],events:u64
     let old=tx.query_row("SELECT first_id,last_id,previous_id,previous_hash,digest,events,stored_bytes FROM segment WHERE first_id=?1",[p.first],pointer_row).optional()?;
     if let Some(old)=old{
         require(old==p,"locator segment mismatch")?;
-        let mut q=tx.prepare_cached("SELECT id,sha256 FROM location WHERE segment_first=?1 ORDER BY id")?;
-        let mut rows=q.query([p.first])?;
+        let mut q=tx.prepare_cached("SELECT id,sha256,segment_first FROM location WHERE id BETWEEN ?1 AND ?2 ORDER BY id")?;
+        let mut rows=q.query(params![p.first,p.last])?;
         for r in &s.records{
             let row=rows.next()?.ok_or_else(||invalid("missing locator receipt"))?;
-            require(row.get::<_,u64>(0)?==r.id&&row.get::<_,String>(1)?==hex::encode(r.sha),"locator receipt mismatch")?;
+            require(row.get::<_,u64>(0)?==r.id&&row.get::<_,String>(1)?==hex::encode(r.sha)&&row.get::<_,u64>(2)?==p.first,"locator receipt mismatch")?;
         }
         require(rows.next()?.is_none(),"extra locator receipt")?;
     }else{

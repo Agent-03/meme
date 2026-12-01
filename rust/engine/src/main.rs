@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         .thread_name("meme-async")
         .enable_all()
         .build()?;
-    let store = meme_storage::Store::open(meme_storage::Options {
+    let store = meme_storage::Store::open_archive(meme_storage::Options {
         directory: config.storage_directory.clone(), queue_batches: config.storage_queue_batches,
     })?;
     let state = EngineState::new(&config, Some(store.handle()))?;
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             settings,storage.clone(),token_monitor,state.ingestion(),stop_tx.subscribe())));
         drop(storage);
         tracing::info!(address = %listener.local_addr()?, async_workers = config.async_workers,
-            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5S.3 engine started");
+            compute_workers = config.compute_workers, live_enabled = config.live.is_some(), "RUST.5S.3R archive-first engine started");
         let signal_tx = stop_tx.clone();
         let http = axum::serve(listener,router(state)).with_graceful_shutdown(async move{
             shutdown_signal().await;
@@ -46,7 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
                 return Err(std::io::Error::other("collector failed"));
             }
         }
-        tracing::info!("RUST.5S.3 stopped");
+        tracing::info!("RUST.5S.3R archive-first stopped");
         http
     });
     let closed = store.close();
