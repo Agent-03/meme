@@ -5,6 +5,7 @@ pub mod tokens;
 pub mod hot_memory;
 pub mod lifecycle;
 pub mod activity;
+pub mod liquidity;
 mod token_identity;
 pub mod token_recovery;
 
@@ -185,6 +186,19 @@ async fn activity_read(State(s):State<EngineState>,axum::extract::Query(q):axum:
     }
 }
 
+async fn liquidity_read(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<liquidity::Query>)->(StatusCode,Json<serde_json::Value>){
+    if !liquidity::valid_query(&q){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_LIQUIDITY_QUERY"})));}
+    if !s.tokens().is_some_and(|m|m.status().healthy){return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIQUIDITY_INDEX_NOT_READY"})));}
+    let Ok(permit)=s.inner.activity_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"INTELLIGENCE_QUERY_BUSY"})));};
+    let directory=s.inner.storage_directory.clone();
+    match tokio::task::spawn_blocking(move||{let _permit=permit;liquidity::read(&directory,q)}).await{
+        Ok(Ok(Some(v)))=>(StatusCode::OK,Json(v)),
+        Ok(Ok(None))=>(StatusCode::NOT_FOUND,Json(serde_json::json!({"error":"TOKEN_NOT_REGISTERED"}))),
+        Ok(Err(e))=>{tracing::warn!(error=%e,"liquidity query failed");(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIQUIDITY_QUERY_UNAVAILABLE"})))},
+        Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIQUIDITY_QUERY_FAILED"}))),
+    }
+}
+
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
         "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
@@ -207,6 +221,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
         .route("/api/mi/lifecycle/history",get(lifecycle_history))
         .route("/api/mi/lifecycle/activity",get(activity_read))
+        .route("/api/mi/liquidity",get(liquidity_read))
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -241,6 +256,8 @@ mod tests {
             ("/api/mi/lifecycle/history", StatusCode::BAD_REQUEST),
             ("/api/mi/lifecycle/activity", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/lifecycle/activity?limit=21", StatusCode::BAD_REQUEST),
+            ("/api/mi/liquidity?mint=bad", StatusCode::BAD_REQUEST),
+            ("/api/mi/liquidity?mint=So11111111111111111111111111111111111111112", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/live", StatusCode::NOT_FOUND),
             ("/api/mi/wallets", StatusCode::NOT_FOUND)] {
             let response = app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
