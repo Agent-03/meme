@@ -65,12 +65,7 @@ def valid(e,m):
         return f.get("base_mint")==m and f.get("pool")==pool(m,q) and f.get("base_mint_decimals")==6 and f.get("quote_mint_decimals")== (9 if symbol(q)=="SOL" else 6)
     return f.get("mint")==m and f.get("bonding_curve")==curve(m) and (e["kind"]!=KINDS[1] or f.get("pool")==pool(m,q))
 def evidence(db,v):
-    rows=db.execute("""SELECT DISTINCT e.key,e.signature,e.slot,e.receipt_id,e.chain_at,e.received,h.evidence_kind,e.body
-      FROM lifecycle_history h JOIN event e ON e.key=h.evidence_event_key WHERE h.mint=? AND h.source_cursor<=? AND e.receipt_id<=? AND e.received<=? AND e.chain_at<=?
-      AND ((h.evidence_kind='NATIVE_COMPLETE_EVENT' AND e.program='pumpfun' AND e.name='CompleteEvent' AND e.state='LIFECYCLE')
-      OR (h.evidence_kind='NATIVE_MIGRATION_EVENT' AND e.program='pumpfun' AND e.name='CompletePumpAmmMigrationEvent' AND e.state='LIFECYCLE')
-      OR (h.evidence_kind='CANONICAL_POOL_EVENT' AND e.program='pumpswap' AND e.name='CreatePoolEvent' AND e.state='POOL'))
-      ORDER BY e.chain_at,e.slot,e.receipt_id,e.key LIMIT 65""",(v["mint"],v["projectionCursor"],v["projectionCursor"],v["asOfMs"],v["asOfMs"])).fetchall()
+    rows=db.execute("""SELECT e.key,e.signature,e.slot,e.receipt_id,e.chain_at,e.received,CASE e.name WHEN 'CompleteEvent' THEN 'NATIVE_COMPLETE_EVENT' WHEN 'CompletePumpAmmMigrationEvent' THEN 'NATIVE_MIGRATION_EVENT' ELSE 'CANONICAL_POOL_EVENT' END,e.body FROM event e WHERE name IN ('CompleteEvent','CompletePumpAmmMigrationEvent','CreatePoolEvent') AND (CASE WHEN name='CreatePoolEvent' THEN json_extract(body,'$.fields.base_mint') ELSE json_extract(body,'$.fields.mint') END)=? AND e.receipt_id<=? AND e.received<=? AND e.chain_at<=? AND ((e.program='pumpfun' AND e.name IN ('CompleteEvent','CompletePumpAmmMigrationEvent') AND e.state='LIFECYCLE') OR (e.program='pumpswap' AND e.name='CreatePoolEvent' AND e.state='POOL')) ORDER BY e.chain_at,e.slot,e.receipt_id,e.key LIMIT 65""",(v["mint"],v["projectionCursor"],v["asOfMs"],v["asOfMs"])).fetchall()
     if len(rows)>64:raise ValueError("lifecycle budget")
     return [dict(zip(("eventKey","signature","slot","receiptId","chainAtMs","receivedAtMs","kind","fields"),(*r[:-1],json.loads(r[-1])["fields"]))) for r in rows]
 def trades(db,v,anchor,pair,kind,q):
@@ -172,9 +167,9 @@ def verify(db,v,errors,metrics):
         metrics["volatilityMeasurements"]+=int(x["logReturnRms"] is not None)
 def select(db,at,n):
     # Prioritize elapsed migration windows, then recent native events, then controls.
-    rows=db.execute("""SELECT h.mint,max(e.chain_at) AS t FROM lifecycle_history h JOIN event e ON e.key=h.evidence_event_key
-      WHERE h.evidence_kind IN ('NATIVE_MIGRATION_EVENT','CANONICAL_POOL_EVENT') AND e.chain_at BETWEEN ? AND ? AND e.received<=?
-      GROUP BY h.mint ORDER BY CASE WHEN max(e.chain_at)<=? THEN 0 ELSE 1 END,t DESC,h.mint LIMIT ?""",(at-3600000,at,at,at-300000,max(1,n-2))).fetchall()
+    rows=db.execute("""SELECT (CASE WHEN name='CreatePoolEvent' THEN json_extract(body,'$.fields.base_mint') ELSE json_extract(body,'$.fields.mint') END) AS mint,max(e.chain_at) AS t FROM event e
+      WHERE name IN ('CompleteEvent','CompletePumpAmmMigrationEvent','CreatePoolEvent') AND ((e.name='CompletePumpAmmMigrationEvent' AND e.program='pumpfun' AND e.state='LIFECYCLE') OR (e.name='CreatePoolEvent' AND e.program='pumpswap' AND e.state='POOL')) AND e.chain_at BETWEEN ? AND ? AND e.received<=?
+      GROUP BY mint HAVING mint IS NOT NULL ORDER BY CASE WHEN max(e.chain_at)<=? THEN 0 ELSE 1 END,t DESC,mint LIMIT ?""",(at-3600000,at,at,at-300000,max(1,n-2))).fetchall()
     keys=[r[0] for r in rows]
     controls=g.select(db,at,n*2)
     for mint in controls:

@@ -200,6 +200,8 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     if v<5||!exists{let tx=db.transaction()?;crate::lifecycle::migrate(&tx,now())?;tx.commit()?;}
     if v<6||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_6)?;
         tx.execute("UPDATE risk_evidence_meta SET initialized_at_ms=?1 WHERE id=1",[now()])?;tx.commit()?;}
+    // Additive derived index; no historical row or schema-version changes.
+    db.execute_batch("CREATE INDEX IF NOT EXISTS migration_event_mint_time ON event((CASE WHEN name='CreatePoolEvent' THEN json_extract(body,'$.fields.base_mint') ELSE json_extract(body,'$.fields.mint') END),chain_at,receipt_id) WHERE name IN ('CompleteEvent','CompletePumpAmmMigrationEvent','CreatePoolEvent');")?;
     Ok((source,db))
 }
 #[derive(Debug)]

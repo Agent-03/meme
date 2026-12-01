@@ -390,7 +390,8 @@ async fn session(ctx: Session<'_>) -> End {
             if let Some(sub)=v["params"]["subscription"].as_u64().and_then(|id|active.get(&id).copied()){
                 if let Some((item,job,slot,failed))=normalize(sub,v,&text,at){
                     let force=v["params"]["result"]["value"]["logs"].as_array().is_some_and(|l|
-                        l.iter().filter_map(Value::as_str).any(|s|s.to_ascii_lowercase().contains("log truncated")));
+                        l.iter().filter_map(Value::as_str).any(|s|s.to_ascii_lowercase().contains("log truncated")||matches!(s,
+                            "Program log: Instruction: Migrate"|"Program log: Instruction: MigrateV2"|"Program log: Instruction: CreatePool")));
                     m.update(|s|{
                         if item.market {s.market_receipts+=1;s.last_market_at_ms=Some(at);}
                         if failed{s.failed_market_receipts+=1;}
