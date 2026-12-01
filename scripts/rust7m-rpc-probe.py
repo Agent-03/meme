@@ -56,6 +56,27 @@ def choose(witnesses,limit):
                 if w["signature"] in seen:continue
                 seen.add(w["signature"]);selected.append(w);break
     return selected
+def choose_holdout(witnesses,limit,excluded_signatures,development_mints):
+    """Frozen selection: stratified by asset/side/cohort, hash ordering,
+    prefer mints absent from development and not yet selected."""
+    groups=collections.defaultdict(list)
+    for w in witnesses:
+        if w["signature"] not in excluded_signatures:
+            groups[(w["quoteSymbol"],w["side"],classify(w))].append(w)
+    def rank(w):
+        return hashlib.sha256(("RUST.7M.HOLDOUT.V1:"+w["signature"]).encode()).hexdigest()
+    selected=[];seen=set(excluded_signatures);mints=set(development_mints)
+    while len(selected)<limit:
+        before=len(selected)
+        for k in sorted(groups):
+            if len(selected)>=limit:break
+            candidates=[w for w in groups[k] if w["signature"] not in seen]
+            if not candidates:continue
+            w=min(candidates,key=lambda w:(w["mint"] in mints,rank(w),w["eventKey"]))
+            selected.append(w);seen.add(w["signature"]);mints.add(w["mint"])
+        if len(selected)==before:break
+    return selected
+
 def inspect(tx,w):
     if tx.get("slot")!=w["slot"] or tx.get("transaction",{}).get("signatures",[None])[0]!=w["signature"]:
         return {"status":"IDENTITY_MISMATCH"}
@@ -114,6 +135,7 @@ def main():
     p.add_argument("--research",type=Path,required=True);p.add_argument("--mayhem",type=Path,required=True)
     p.add_argument("--output-dir",type=Path,required=True);p.add_argument("--env",type=Path,default=Path(".env"))
     p.add_argument("--limit",type=int,default=12)
+    p.add_argument("--exclude-probe",type=Path,action="append",default=[],help="Prior probe directories; freeze model, exclude all attempted signatures and prefer unseen mints")
     args=p.parse_args()
     if not 1<=args.limit<=24:p.error("request cap must be 1-24")
     if args.output_dir.exists() or args.output_dir.resolve().is_relative_to(args.directory.resolve()):p.error("unsafe output directory")
@@ -127,7 +149,20 @@ def main():
             r=db.execute("SELECT e.signature,t.receipt_id,t.mint,t.slot,t.wallet,t.quote_symbol,t.side,t.base_raw,t.quote_raw FROM trade t JOIN event e ON e.key=t.key WHERE t.key=?",(w["eventKey"],)).fetchone()
             if r is None or tuple(r[1:])!=(w["receiptId"],w["mint"],w["slot"],w["user"],w["quoteSymbol"],w["side"],w["baseRaw"],w["quoteRaw"]) or w["user"]!=m.AUTHORITY:raise ValueError("trade witness mismatch")
             w["signature"]=r[0]
-    selected=choose(witnesses,args.limit);key=env_key(args.env)
+    excluded=set();development_mints=set();prior_probes=[]
+    for path in args.exclude_probe:
+        raw=(path/"summary.json").read_bytes()
+        prior=json.loads(raw)
+        if prior["phase"]!="RUST.7M.4-RPC" or prior["sourceCursor"]!=s["projectionCursor"] or prior["idlBlob"]!=IDL_BLOB:
+            raise ValueError("excluded probe source mismatch")
+        if not 1<=len(prior["results"])<=24 or prior["requestsAttempted"]!=len(prior["results"]):
+            raise ValueError("invalid excluded probe")
+        for row in prior["results"]:
+            excluded.add(row["signature"]);development_mints.add(row["mint"])
+        prior_probes.append({"summarySha256":hashlib.sha256(raw).hexdigest(),"requestsAttempted":len(prior["results"])})
+    selected=choose_holdout(witnesses,args.limit,excluded,development_mints) if args.exclude_probe else choose(witnesses,args.limit)
+    if len(selected)!=args.limit:raise ValueError("insufficient distinct eligible signatures; no requests made")
+    key=env_key(args.env)
     args.output_dir.mkdir(parents=True,exist_ok=False)
     rows=[];counts=collections.Counter();program_counts=collections.Counter()
     for i,w in enumerate(selected,1):
@@ -147,6 +182,11 @@ def main():
         if i<len(selected):time.sleep(0.25)
     out={"phase":"RUST.7M.4-RPC","requestLimit":args.limit,"requestsAttempted":len(rows),"selected":len(selected),
          "sourceCursor":s["projectionCursor"],"idlBlob":IDL_BLOB,"counts":dict(counts),"nativeInstructionCounts":dict(program_counts),
+         "selectionMode":"HASH_STRATIFIED_HOLDOUT_V1" if args.exclude_probe else "DEVELOPMENT_EXTREMES_V1",
+         "excludedProbes":prior_probes,"excludedSignatureCount":len(excluded),
+         "selectedDistinctMints":len({w["mint"] for w in selected}),
+         "selectedUnseenDevelopmentMints":len({w["mint"] for w in selected}-development_mints) if args.exclude_probe else None,
+         "selectedCohorts":[{"quoteSymbol":k[0],"side":k[1],"cohort":k[2],"count":n} for k,n in sorted(collections.Counter((w["quoteSymbol"],w["side"],classify(w)) for w in selected).items())],
          "results":rows,"coverageComplete":False,"reserveAdjustmentVerified":False,"executionReady":False,
          "limitations":["Targeted discrepancy/control sample, not population coverage. Confirmed transaction data from existing Helius RPC.",
                         "Instruction/event presence is not proof of exact reserve adjustment or invocation success. No account snapshot reconstruction.",

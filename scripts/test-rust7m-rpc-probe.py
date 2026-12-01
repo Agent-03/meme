@@ -19,4 +19,12 @@ class ProbeTests(unittest.TestCase):
         rows=[{"signature":str(i),"receiptId":i,"coherentOtherReserves":True,"quoteSymbol":"SOL","side":"buy","residualRaw":["0",str(i)]} for i in range(5)]
         self.assertEqual(len(m.choose(rows,2)),2)
         self.assertEqual(m.b58decode("111"),bytes(3))
+    def test_holdout_exclusion_and_reproducibility(self):
+        rows=[{"signature":str(i),"eventKey":str(i),"mint":str(i//2),"receiptId":i,
+            "coherentOtherReserves":True,"quoteSymbol":"SOL","side":"buy","residualRaw":["0",str(i)]} for i in range(10)]
+        selected=m.choose_holdout(rows,4,{"0","1"},{"0"})
+        self.assertEqual(len(selected),4)
+        self.assertEqual(len({w["mint"] for w in selected}),4)
+        self.assertFalse({"0","1"} & {w["signature"] for w in selected})
+        self.assertEqual(selected,m.choose_holdout(list(reversed(rows)),4,{"0","1"},{"0"}))
 if __name__=="__main__":unittest.main()
