@@ -225,11 +225,12 @@ impl Reader{
     fn open_inner(directory:&Path)->Result<Self>{
         let legacy=open_legacy(directory)?;let root=directory.join(DIRECTORY);
         let boundary=legacy.high_water()?;
+        require(root.exists()||!directory.join(LOCATOR).exists(),"archive missing with locator present")?;
         let locator=if root.exists(){
             let path=directory.join(LOCATOR);regular(&path)?;
             let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             c.busy_timeout(Duration::from_secs(5))?;c.execute_batch("PRAGMA query_only=ON;")?;
-            require(c.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP,"foreign locator")?;
+            require(c.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==1,"foreign locator")?;
             Some(c)
         }else{None};
         Ok(Self{legacy,locator,root,boundary,cache:RefCell::new(None)})
@@ -296,11 +297,13 @@ impl EvidenceRead for Reader{
 pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
     let source=Source::open(directory)?;
     let initial=manifest(&source.db,source.path.clone())?;
-    let archive=Archive::open(&directory.join(DIRECTORY),Some(&initial))?;
+    let root=directory.join(DIRECTORY);
+    require(root.is_dir()&&root.join("manifest.json").is_file()&&root.join("head.json").is_file(),"live archive missing")?;
+    let archive=Archive::open(&root,Some(&initial))?;
     let path=directory.join(LOCATOR);regular(&path)?;
     let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
-    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP,"foreign locator")?;
+    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==1,"foreign locator")?;
     let started=Instant::now();let mut previous=ZERO;let mut events=0_u64;
     let scan=archive.scan(false,|s|{
         let n=decoded_events(s)?;

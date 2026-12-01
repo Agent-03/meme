@@ -39,6 +39,23 @@ def get(route):
     with urllib.request.urlopen(BASE+route,timeout=15) as response:
         return json.load(response)
 
+def legacy_snapshot(directory):
+    path=directory/"meme-rust-v1.sqlite"
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("missing legacy evidence")
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
+        db.execute("PRAGMA query_only=ON")
+        if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525533:
+            raise ValueError("foreign legacy database")
+        high=db.execute("SELECT coalesce(max(id),0) FROM receipts").fetchone()[0]
+    def stat(p):
+        try:
+            s=p.stat()
+            return {"bytes":s.st_size,"mtimeNs":s.st_mtime_ns}
+        except FileNotFoundError:
+            return None
+    return {"highWater":high,"main":stat(path),"wal":stat(Path(str(path)+"-wal"))}
+
 def expected(rows,asof,span):
     r=[v for v in rows if asof-span<=v[0]<=asof]
     buys=sum(v[1]=="buy" for v in r)
@@ -131,9 +148,11 @@ def main():
             sample={"elapsedSeconds":time.monotonic()-start}
             try:
                 phase=get("status")
-                if phase["phase"]!="RUST.5S.3":
+                if phase["phase"] not in ("RUST.5S.3","RUST.5S.3R-ARCHIVE"):
                     raise ValueError("wrong runtime phase")
-                sample.update(uptimeSeconds=phase["uptimeSeconds"],hot=get("hot-memory"),ingestion=get("ingestion"))
+                sample.update(runtimePhase=phase["phase"],uptimeSeconds=phase["uptimeSeconds"],hot=get("hot-memory"),ingestion=get("ingestion"))
+                if phase["phase"]=="RUST.5S.3R-ARCHIVE":
+                    sample.update(storage=get("storage"),legacy=legacy_snapshot(a.directory))
                 if not parities or sample["elapsedSeconds"]-parities[-1]["elapsedSeconds"]>=30 or sample["elapsedSeconds"]>=a.seconds:
                     view=get("hot-tokens?canonical=1&limit="+str(a.tokens))
                     result=parity(db,view)
@@ -147,7 +166,7 @@ def main():
             time.sleep(min(a.interval,max(0,a.seconds-(time.monotonic()-start))))
     valid=[s for s in samples if "error" not in s]
     checks={"allSamplesAvailable":len(valid)==len(samples),"enoughSamples":len(valid)>=3}
-    metrics={};review=[]
+    metrics={};review=[];archive_checks={};archive_metrics={};archive_mode=bool(valid) and valid[0].get("runtimePhase")=="RUST.5S.3R-ARCHIVE"
     if len(valid)>=2:
         first,last=valid[0],valid[-1];x,y=first["hot"],last["hot"];u,v=first["ingestion"],last["ingestion"]
         span=last["elapsedSeconds"]-first["elapsedSeconds"]
@@ -200,23 +219,56 @@ def main():
         metrics["fullQueueWaitMsDelta"]=v["inputQueueWaitMs"]-u["inputQueueWaitMs"]
         metrics["receiptLatencyGatePassed"]=receipt_latency["samples"]>0 and receipt_latency["p95UpperMs"] is not None and receipt_latency["p95UpperMs"]<=100 and receipt_latency["p99UpperMs"] is not None and receipt_latency["p99UpperMs"]<=250
         metrics["subscriptionsStable"]=all(s["ingestion"]["connected"] and s["ingestion"]["acknowledgedSubscriptions"]==s["ingestion"]["expectedSubscriptions"] for s in valid)
+        if archive_mode:
+            samples_archive=[s for s in valid if s.get("runtimePhase")=="RUST.5S.3R-ARCHIVE" and "storage" in s and "legacy" in s]
+            archive_checks["allArchiveSamples"]=len(samples_archive)==len(valid)
+            if samples_archive:
+                beginning=samples_archive[0]["storage"];ending=samples_archive[-1]["storage"]
+                boundary=beginning["legacyHighWater"]
+                archive_checks.update(
+                    archiveBackendActive=all(s["storage"]["backend"]=="ZSTD_ARCHIVE_FIRST" and s["storage"]["journalMode"]=="APPEND_ONLY_SEGMENTS" and s["storage"]["synchronous"]=="FULL" for s in samples_archive),
+                    archiveHealthy=all(s["storage"]["healthy"] for s in samples_archive),
+                    legacyBoundaryStable=all(s["legacy"]["highWater"]==boundary and s["storage"]["legacyHighWater"]==boundary and s["legacy"]==samples_archive[0]["legacy"] for s in samples_archive),
+                    noArchiveBatchFailures=ending["batchesFailed"]==beginning["batchesFailed"]==0,
+                    archiveReceiptsIncreasing=ending["archiveReceipts"]>beginning["archiveReceipts"],
+                    archiveSegmentsIncreasing=ending["archiveSegments"]>beginning["archiveSegments"],
+                    archiveIdContinuity=all(s["storage"]["archiveHighWater"]-boundary==s["storage"]["archiveReceipts"] for s in samples_archive),
+                    archiveCountersMonotonic=all(all(q["storage"][k]>=p["storage"][k] for k in ("archiveReceipts","archiveSegments","archiveBytes","archiveHighWater")) for p,q in zip(samples_archive,samples_archive[1:])),
+                    projectionWithinPublishedBoundary=all(s["hot"]["indexCursor"]<=s["storage"]["archiveHighWater"] for s in samples_archive),
+                    projectionCrossedCutover=y["indexCursor"]>boundary,
+                    projectionLagControlled=ending["archiveHighWater"]-y["indexCursor"]<=5000,
+                )
+                archive_metrics={"legacyHighWater":boundary,"archiveHighWater":ending["archiveHighWater"],
+                    "archiveReceiptsDelta":ending["archiveReceipts"]-beginning["archiveReceipts"],
+                    "archiveSegmentsDelta":ending["archiveSegments"]-beginning["archiveSegments"],
+                    "archiveBytesDelta":ending["archiveBytes"]-beginning["archiveBytes"],
+                    "archiveReceiptsPerSecond":(ending["archiveReceipts"]-beginning["archiveReceipts"])/max(span,0.001),
+                    "archiveBytesPerSecond":(ending["archiveBytes"]-beginning["archiveBytes"])/max(span,0.001),
+                    "finalProjectionLagReceipts":ending["archiveHighWater"]-y["indexCursor"],
+                    "maxArchivePublishMs":ending["maxArchivePublishMs"],
+                    "meanArchivePublishMsPerBatch":(ending["totalArchivePublishMs"]-beginning["totalArchivePublishMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
+                    "meanLocatorWriteMsPerBatch":(ending["totalLocatorWriteMs"]-beginning["totalLocatorWriteMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
+                    "legacyBefore":samples_archive[0]["legacy"],"legacyAfter":samples_archive[-1]["legacy"]}
         if not metrics["maxSampledUncommittedTrades"]:
             review.append("No uncommitted trade observed in sampled readings; precommit lead not independently demonstrated by this audit.")
         if metrics["coverageGapsDelta"] or metrics["fullInputQueueSampleFraction"]>=.05:
-            review.append("Existing SQLite collection pressure persists; hot-memory acceptance is not full operational acceptance.")
+            review.append("Collection pressure persists; hot-memory acceptance is not full operational acceptance.")
         if y["unresolvedCandidates"]:
             review.append("Some live trade candidates lack sufficient token/pool identity evidence.")
     else:
         checks["canonicalWindowParity"]=False
     operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"] and metrics["sourceLatencySamplesReconcile"] and metrics["liveEventFreshness5sGatePassed"]
-    report={"phase":"RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
+    archive_pass=archive_mode and bool(archive_checks) and all(archive_checks.values()) and all(checks.values())
+    report={"phase":"RUST.5S.3R-ARCHIVE" if archive_mode else "RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
+            "archiveChecks":archive_checks,"archiveMetrics":archive_metrics,"archiveCutoverPassed":archive_pass,
+            "archiveOperationalGatePassed":archive_pass and operational,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as out:
         json.dump(report,out,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in report.items() if k not in ("samples","parity")},indent=2))
-    return 0 if report["hotMemoryPassed"] else 1
+    return 0 if report["hotMemoryPassed"] and (not archive_mode or archive_pass) else 1
 
 if __name__=="__main__":
     raise SystemExit(main())
