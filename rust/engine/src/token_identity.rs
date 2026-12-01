@@ -110,6 +110,17 @@ pub fn pool_account(address:&str,a:&Value)->Option<PoolAccount>{
     if pubkey(&b,11)?!=authority(&mint)?||canonical_pool(&mint,&q).as_deref()!=Some(address){return None;}
     Some(PoolAccount{mint,quote:q,base_vault:pubkey(&b,139)?,quote_vault:pubkey(&b,171)?})
 }
+/// Distinguish a verified different PumpSwap PDA from malformed, missing,
+/// or unrecognized account data. This does not broaden the trading universe.
+pub fn pool_scope_reason(address:&str,a:&Value)->&'static str{
+    let Some(b)=account(a,PUMPSWAP)else{return "POOL_ACCOUNT_UNVERIFIED";};
+    if b.len()<211||!disc(&b,"Pool"){return "POOL_ACCOUNT_UNVERIFIED";}
+    let (Some(creator),Some(mint),Some(q))=(pubkey(&b,11),pubkey(&b,43),pubkey(&b,75))else{return "POOL_ACCOUNT_UNVERIFIED";};
+    let (Some(c),Some(m),Some(quote_key))=(key(&creator),key(&mint),key(&q))else{return "POOL_ACCOUNT_UNVERIFIED";};
+    let derived=pda(PUMPSWAP,&[b"pool",&b[9..11],&c,&m,&quote_key]);
+    if derived.as_deref()!=Some(address){return "POOL_ACCOUNT_UNVERIFIED";}
+    if canonical_pool(&mint,&q).as_deref()!=Some(address){"POOL_OUTSIDE_CANONICAL_SCOPE"}else{"POOL_ACCOUNT_UNVERIFIED"}
+}
 pub fn decode_pool(address:&str,a:&Value)->Option<(String,String)>{let p=pool_account(address,a)?;Some((p.mint,p.quote))}
 pub fn vault_amount(a:&Value,mint:&str,pool:&str)->Option<u64>{
     let owner=a["owner"].as_str()?;if owner!=SPL&&owner!=SPL22{return None;}
@@ -150,6 +161,17 @@ pub fn metadata_urls(input:&str)->Vec<String>{
 mod tests{
     use super::*;
     #[test]fn quote_and_pda(){assert_eq!(quote(ZERO),Some(("SOL",9)));assert!(quote("other").is_none());assert!(curve(SOL).and_then(|p|key(&p)).is_some());assert_eq!(canonical_pool(SOL,ZERO),canonical_pool(SOL,SOL));}
+    #[test]fn noncanonical_pool_scope_requires_verified_pda(){
+        let creator=[7_u8;32];let mint=[8_u8;32];let q=key(SOL).unwrap();let index=[1_u8,0];
+        let address=pda(PUMPSWAP,&[b"pool",&index,&creator,&mint,&q]).unwrap();
+        let mut b=vec![0_u8;211];b[..8].copy_from_slice(&Sha256::digest(b"account:Pool")[..8]);
+        b[9..11].copy_from_slice(&index);b[11..43].copy_from_slice(&creator);b[43..75].copy_from_slice(&mint);b[75..107].copy_from_slice(&q);
+        let a=serde_json::json!({"owner":PUMPSWAP,"data":[STANDARD.encode(&b),"base64"]});
+        assert_eq!(pool_scope_reason(&address,&a),"POOL_OUTSIDE_CANONICAL_SCOPE");
+        assert_eq!(pool_scope_reason(SOL,&a),"POOL_ACCOUNT_UNVERIFIED");
+        assert_eq!(pool_scope_reason(&address,&Value::Null),"POOL_ACCOUNT_UNVERIFIED");
+        assert!(pool_account(&address,&a).is_none());
+    }
     #[test]fn vault_requires_owner_mint_and_authority(){
         let mint=bs58::encode([4_u8;32]).into_string();let pool=bs58::encode([5_u8;32]).into_string();
         let mut b=vec![0_u8;165];b[..32].copy_from_slice(&[4;32]);b[32..64].copy_from_slice(&[5;32]);b[64..72].copy_from_slice(&123_u64.to_le_bytes());b[108]=1;

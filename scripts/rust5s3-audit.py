@@ -185,6 +185,17 @@ def main():
         chain_latency=interval_latency(x,y,"chainToMemoryLatencyBuckets")
         metrics["receiptToMemoryInterval"]=receipt_latency
         metrics["chainToMemoryInterval"]=chain_latency
+        # Keep live stream and recovered historical details separate. Source
+        # counters measure admitted unique candidates, not every websocket frame.
+        sources={}
+        for source, end in y.get("sourceLatency",{}).items():
+            begin=x.get("sourceLatency",{}).get(source,{})
+            fields=("eventToReceiptBuckets","receiptToMemoryBuckets","eventToMemoryBuckets")
+            sources[source]={k:interval_latency({k:begin.get(k,[0]*11)},end,k) for k in fields}
+        metrics["latencyBySource"]=sources
+        metrics["sourceLatencySamplesReconcile"]=sum(s["receiptToMemoryBuckets"]["samples"] for s in sources.values())==receipt_latency["samples"]
+        live=[s for name,s in sources.items() if name in ("program_log","native_full_transaction") and s["eventToMemoryBuckets"]["samples"]>0]
+        metrics["liveEventFreshness5sGatePassed"]=bool(live) and all(s["eventToMemoryBuckets"]["p99UpperMs"] is not None and s["eventToMemoryBuckets"]["p99UpperMs"]<=5000 for s in live)
         metrics["reconnectsDelta"]=v["reconnects"]-u["reconnects"]
         metrics["fullQueueWaitMsDelta"]=v["inputQueueWaitMs"]-u["inputQueueWaitMs"]
         metrics["receiptLatencyGatePassed"]=receipt_latency["samples"]>0 and receipt_latency["p95UpperMs"] is not None and receipt_latency["p95UpperMs"]<=100 and receipt_latency["p99UpperMs"] is not None and receipt_latency["p99UpperMs"]<=250
@@ -197,7 +208,7 @@ def main():
             review.append("Some live trade candidates lack sufficient token/pool identity evidence.")
     else:
         checks["canonicalWindowParity"]=False
-    operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"]
+    operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"] and metrics["sourceLatencySamplesReconcile"] and metrics["liveEventFreshness5sGatePassed"]
     report={"phase":"RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}

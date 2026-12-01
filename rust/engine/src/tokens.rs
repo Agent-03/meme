@@ -310,7 +310,13 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
                     if let Some(p)=ident::pool_account(key,&accounts[0]){let priority:i64=tx.query_row("SELECT max(COALESCE((SELECT last_seen FROM token WHERE mint=?1),0),COALESCE((SELECT max(chain_at) FROM event WHERE dependency=?2 AND state='PENDING'),0))",params![mint,format!("pool:{key}")],|r|r.get(0))?;
                         recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),priority.max(at-120_000))?;}
-                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;tx.execute("UPDATE recovery SET last_reason='POOL_ACCOUNT_UNVERIFIED' WHERE kind='pool' AND key=?1",[key])?;}
+                }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;let reason=ident::pool_scope_reason(key,&accounts[0]);
+                    if reason=="POOL_OUTSIDE_CANONICAL_SCOPE"{
+                        // Retain pending rows and original receipt. Revisit
+                        // after an hour rather than wasting hot recovery slots.
+                        tx.execute("UPDATE recovery SET last_reason=?2,next_at=max(next_at,?3) WHERE kind='pool' AND key=?1",params![key,reason,at+3_600_000])?;
+                        bump(tx,"poolOutsideCanonicalScope",1)?;
+                    }else{tx.execute("UPDATE recovery SET last_reason=?2 WHERE kind='pool' AND key=?1",params![key,reason])?;}}
             }else if kind=="mint"{
                 let known=identity(tx,key)?.and_then(|i|i.1);
                 let pool_quote:Option<String>=tx.query_row("SELECT quote FROM pool WHERE mint=?1 ORDER BY slot DESC LIMIT 1",[key],|r|r.get(0)).optional()?;

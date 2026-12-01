@@ -47,7 +47,13 @@ pub struct Status{
     pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
     pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
     pub receipt_to_memory_latency_buckets:[u64;11],pub chain_to_memory_latency_buckets:[u64;11],
+    pub source_latency:HashMap<&'static str,SourceLatency>,
     pub last_error:Option<&'static str>,pub coverage_complete:bool,pub retained_window_ms:i64,pub max_canonical_trades:usize,pub max_candidates:usize,pub max_identities:usize,
+}
+#[derive(Clone,Debug,Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct SourceLatency{
+    candidates:u64,event_to_receipt_buckets:[u64;11],receipt_to_memory_buckets:[u64;11],event_to_memory_buckets:[u64;11],
 }
 #[derive(Default)]
 struct Memory{
@@ -55,7 +61,7 @@ struct Memory{
     identities:HashMap<String,Identity>,pools:HashMap<String,Pool>,
     // Only relevant rolling-window signature witnesses; canonical projection
     // independently owns the persistent signature/slot authority.
-    signatures:HashMap<String,(i64,i64)>,prices:Vec<Price>,last_prune:i64,check_offset:usize,
+    signatures:HashMap<String,(i64,i64)>,prices:Vec<Price>,pool_scope:HashMap<String,i64>,last_prune:i64,check_offset:usize,
 }
 #[derive(Clone,Default)]
 pub struct Monitor(Arc<Mutex<Memory>>);
@@ -120,6 +126,12 @@ impl Monitor{
                 m.status.last_receipt_to_memory_ms=Some(age);m.status.max_receipt_to_memory_ms=m.status.max_receipt_to_memory_ms.max(age);
                 m.status.receipt_to_memory_latency_buckets[latency_bucket(age)]+=1;
                 m.status.chain_to_memory_latency_buckets[latency_bucket(observed.saturating_sub(chain))]+=1;
+                let source=match observation.kind{"program_log"=>"program_log","native_full_transaction"=>"native_full_transaction",
+                    "transaction_detail"=>"transaction_detail",_=>"wallet_reconciliation_transaction"};
+                let latency=m.status.source_latency.entry(source).or_default();
+                latency.candidates+=1;latency.event_to_receipt_buckets[latency_bucket(observation.received_at.saturating_sub(chain))]+=1;
+                latency.receipt_to_memory_buckets[latency_bucket(age)]+=1;
+                latency.event_to_memory_buckets[latency_bucket(observed.saturating_sub(chain))]+=1;
             }
         }
         m.status.max_observe_ms=m.status.max_observe_ms.max(started.elapsed().as_secs_f64()*1000.0);
@@ -251,6 +263,7 @@ fn prune(m:&mut Memory,at:i64){
     m.prices.retain(|p|p.received>=at-RETAIN-120_000);
     m.identities.retain(|_,i|i.last_seen>=at-3_600_000);
     m.pools.retain(|_,p|p.last_seen>=at-3_600_000);
+    m.pool_scope.retain(|_,until|*until>at);
 }
 fn status_at(m:&Memory,at:i64)->Status{
     let mut status=m.status.clone();
@@ -275,7 +288,7 @@ fn dependency<'a>(m:&'a Memory,c:&'a Candidate)->Option<(&'static str,&'a str)>{
 fn unresolved_reason(m:&Memory,c:&Candidate)->Option<&'static str>{
     let (mint,q)=if let Some(mint)=&c.mint{
         let Some(q)=c.quote.as_ref()else{return Some("QUOTE_MISSING");};(mint,q)
-    }else if let Some(p)=m.pools.get(&c.pair){(&p.mint,&p.quote)}else{return Some("POOL_MAPPING_MISSING");};
+    }else if let Some(p)=m.pools.get(&c.pair){(&p.mint,&p.quote)}else{return Some(if m.pool_scope.get(&c.pair).is_some_and(|t|*t>tokens::now()){"POOL_OUTSIDE_CANONICAL_SCOPE"}else{"POOL_MAPPING_MISSING"});};
     let Some(i)=m.identities.get(mint)else{return Some("MINT_IDENTITY_MISSING");};
     if ident::quote(q).is_none(){return Some("UNSUPPORTED_QUOTE");}
     if !ident::same_quote(&i.quote,q){return Some("IDENTITY_QUOTE_CONFLICT");}
@@ -430,13 +443,15 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
     demands.sort_unstable_by(|a,b|b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut requested_mints=HashMap::<String,usize>::new();
     let mut targeted_pool_hits=0_u64;let mut targeted_identity_hits=0_u64;
+    let mut scope=Vec::<(String,i64)>::new();
     {
         let mut q=db.prepare_cached("SELECT mint,quote FROM pool WHERE address=?1")?;
+        let mut reason=db.prepare_cached("SELECT next_at FROM recovery WHERE kind='pool' AND key=?1 AND last_reason='POOL_OUTSIDE_CANONICAL_SCOPE' AND next_at>?2")?;
         for ((_,key),count) in demands.iter().filter(|((kind,_),_)|kind=="pool").take(256){
             if let Some((mint,quote))=q.query_row([key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?{
                 *requested_mints.entry(mint.clone()).or_default()+=*count;
                 pools.push((key.clone(),Pool{mint,quote,last_seen:at}));targeted_pool_hits+=1;
-            }
+            }else if let Some(until)=reason.query_row(rusqlite::params![key,at],|r|r.get::<_,i64>(0)).optional()?{scope.push((key.clone(),until));}
         }
         for ((_,key),count) in demands.iter().filter(|((kind,_),_)|kind=="mint").take(256){
             *requested_mints.entry(key.clone()).or_default()+=*count;
@@ -488,7 +503,8 @@ pub fn reconcile(source:&Connection,db:&Connection,monitor:&Monitor,index_cursor
         if let Some(old)=m.identities.get(&i.mint){i.last_seen=i.last_seen.max(old.last_seen);}
         if m.identities.len()<MAX_IDENTITIES||m.identities.contains_key(&i.mint){m.identities.insert(i.mint.clone(),i);}else{m.status.capacity_evictions+=1;}
     }
-    for (address,p) in pools{insert_pool(&mut m,address,p);}
+    for (address,p) in pools{m.pool_scope.remove(&address);insert_pool(&mut m,address,p);}
+    for (address,until) in scope{if !m.pools.contains_key(&address)&&(m.pool_scope.len()<MAX_IDENTITIES||m.pool_scope.contains_key(&address)){m.pool_scope.insert(address,until);}}
     for p in prices{add_price(&mut m,p);}
     for f in facts{
         m.candidates.remove(&f.key);
@@ -547,7 +563,7 @@ mod tests{
         CREATE TABLE pool(address TEXT,mint TEXT,quote TEXT);
         CREATE TABLE oracle(symbol TEXT,published INTEGER,received INTEGER,price REAL);
         CREATE TABLE event(key TEXT,state TEXT);CREATE TABLE signature_slots(signature TEXT,slot INTEGER);
-        CREATE TABLE receipts(id INTEGER,sha256 TEXT);").unwrap();
+        CREATE TABLE receipts(id INTEGER,sha256 TEXT);CREATE TABLE recovery(kind TEXT,key TEXT,next_at INTEGER,last_reason TEXT);").unwrap();
         let now=tokens::now();let m=Monitor::new(true);
         db.execute("INSERT INTO trade VALUES('a','mint','pool','SOL','buyer','buy',1,?1,?1,'2','3',1.0,NULL,2.0,1,0,'AMM_EXECUTION_PRICE')",[now]).unwrap();
         reconcile(&db,&db,&m,1).unwrap();
