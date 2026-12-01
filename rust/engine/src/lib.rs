@@ -6,6 +6,7 @@ pub mod hot_memory;
 pub mod lifecycle;
 pub mod activity;
 pub mod liquidity;
+pub mod amm_economics;
 mod token_identity;
 pub mod token_recovery;
 

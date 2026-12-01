@@ -13,6 +13,8 @@ import urllib.parse
 spec=importlib.util.spec_from_file_location("audit",Path(__file__).with_name("rust7ef-audit.py"))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);a=m.a
 AUTHORITY="BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s"
+spec=importlib.util.spec_from_file_location("amm_candidate",Path(__file__).with_name("rust7cd-multihop-repair.py"))
+amm=importlib.util.module_from_spec(spec);spec.loader.exec_module(amm)
 def state(f,kind):
     try:
         if kind==a.CURVE:r=tuple(a.raw(f,k) for k in ("virtual_token_reserves","virtual_quote_reserves","real_token_reserves","real_quote_reserves"))
@@ -31,11 +33,48 @@ def rates(t):
     if kind==a.CURVE:
         if wallet==AUTHORITY or not wallet or f.get("user")!=wallet or type(f.get("mayhem_mode")) is not bool or f.get("quote_transfer_fee")!="0" or f.get("block0_fee")!="0":return None
         keys=("fee_basis_points","creator_fee_basis_points")
-    elif kind==a.AMM:keys=("lp_fee_basis_points","protocol_fee_basis_points","coin_creator_fee_basis_points")
+    elif kind==a.AMM:
+        rr=amm.h.model.model_rates(f)
+        return list(rr) if rr is not None else None
     else:return None
     try:r=[a.raw(f,k) for k in keys]
     except (KeyError,ValueError,TypeError):return None
     return r if sum(r)<=10000 and (kind!=a.CURVE or sum(r)>0) else None
+def amm_observed(rows):
+    counts=collections.Counter();totals={s:{"matchedTrades":0,"grossPricingQuoteRaw":0,"scopedPaymentRaw":0,"feeAmountsRaw":[0]*4} for s in ("buy","sell")}
+    latest=None
+    for t in rows:
+        f=t["f"];side=t["side"];ix=f.get("ix_name");buy=side=="buy";st=state(f,a.AMM);rr=rates(t)
+        v=None
+        if buy and ix not in ("buy","buy_v2","buy_exact_quote_in","buy_exact_quote_in_v2","multi_hop_swap"):status="UNSUPPORTED_INSTRUCTION"
+        elif st is None:status="RESERVES_UNAVAILABLE"
+        elif rr is None:status="RATES_UNAVAILABLE"
+        else:
+            v=amm.calculate(f,st,int(t["base"]),int(t["amount"]),side)
+            if v is None:status="MODEL_UNAVAILABLE"
+            else:
+                exact=buy and ix in ("buy_exact_quote_in","buy_exact_quote_in_v2","multi_hop_swap")
+                gross=amm.d.raw(f,"user_quote_amount_in") if exact else int(t["amount"])
+                pay=v["payment"] if exact else amm.d.raw(f,"user_quote_amount_in" if buy else "user_quote_amount_out")
+                fees=amm.h.model.observed_fields(f)
+                if gross is None or pay is None or None in fees:status="EVENT_FIELDS_UNAVAILABLE"
+                elif v["base"]!=int(t["base"]) or v["gross"]!=gross or v["payment"]!=pay or v["fees"]!=fees:status="EVENT_MISMATCH"
+                else:status="EXACT"
+        counts[status]+=1
+        econ=None
+        if status=="EXACT":
+            z=totals[side];z["matchedTrades"]+=1;z["grossPricingQuoteRaw"]+=v["gross"];z["scopedPaymentRaw"]+=v["payment"]
+            z["feeAmountsRaw"]=[x+y for x,y in zip(z["feeAmountsRaw"],v["fees"])]
+            econ={"baseRaw":str(v["base"]),"grossPricingQuoteRaw":str(v["gross"]),"scopedPaymentRaw":str(v["payment"]),"feeAmountsRaw":list(map(str,v["fees"]))}
+        latest={"eventKey":t["key"],"status":status,"economics":econ}
+    for z in totals.values():
+        for k in ("grossPricingQuoteRaw","scopedPaymentRaw"):z[k]=str(z[k])
+        z["feeAmountsRaw"]=list(map(str,z["feeAmountsRaw"]))
+    return {"model":"RUST7CD_R1_3R_REPORTED_RATE_V1","scope":"HISTORICAL_EVENT_RECONCILIATION_ONLY","feeOrder":["lp","protocol","creator","cashback"],
+            "counts":dict(counts),"observedTrades":len(rows),"allObservedEventsReconciled":counts["EXACT"]==len(rows),
+            "buys":totals["buy"],"sells":totals["sell"],"latest":latest,"nativeFullTransactionVerified":False,
+            "feeRecipientAttributionVerified":False,"feeScheduleVerified":False,"spendableQuoteVerified":False,"executionReady":False}
+
 def verify(db,v,errors):
     def check(ok,k):
         if not ok:errors[k]+=1
@@ -90,9 +129,11 @@ def verify(db,v,errors):
             b=e["mayhemBooster"]
             check((b["firstObservedTradeIsAgent"],b["agentBuysWithComparablePriorTrend"],b["agentBuysAfterObservedMarkDecline"],b["agentBuysAfterObservedRealQuoteDecline"],b["otherBuysWithin30sAfterAgentBuy"],b["distinctOtherBuyersWithin30sAfterAgentBuy"])==(agent(rows[0]),comparable,decline,real_decline,follow,len(wallets)) and not b["causalityVerified"],"booster")
         else:check(e["mayhemBooster"] is None,"boosterScope")
+        check(e.get("ammObservedEconomics")== (amm_observed(rows) if kind==a.AMM else None),"ammObservedEconomics")
+        check(e.get("scenarioSemantics")=="STANDARD_BASE_AMOUNT_SAME_STATE_CONDITIONAL_REPORTED_RATES" and e.get("scenarioFeeModel")==("AMM_FOUR_COMPONENT_CREATOR_EXEMPT" if kind==a.AMM else "CURVE_TWO_COMPONENT"),"scenarioSemantics")
         ws=[]
         for side in ("buy","sell"):
-            w=next((t for t in reversed(rows) if t["side"]==side and t["received"]<=last["received"] and t["receipt"]<=last["receipt"] and (t["slot"]<last["slot"] or t["key"]==last["key"]) and (kind!=a.CURVE or t["f"].get("mayhem_mode")==f.get("mayhem_mode")) and rates(t) is not None),None)
+            w=next((t for t in reversed(rows) if t["side"]==side and t["received"]<=last["received"] and t["receipt"]<=last["receipt"] and (t["slot"]<last["slot"] or t["key"]==last["key"]) and (kind!=a.CURVE or t["f"].get("mayhem_mode")==f.get("mayhem_mode")) and (kind!=a.AMM or isinstance(f.get("coin_creator"),str) and bool(f["coin_creator"]) and t["f"].get("coin_creator")==f["coin_creator"]) and rates(t) is not None),None)
             rr=rates(w) if w else None;ws.append(rr)
             check(e[side+"FeeWitness"]==({"eventKey":w["key"],"receiptId":w["receipt"],"slot":w["slot"],"ratesBps":rr} if w else None),"fees")
         eligible=r is not None and all(w is not None for w in ws) and k[1] in m.BUDGETS and (kind!=a.CURVE or f.get("quote_transfer_fee")=="0" and f.get("block0_fee")=="0")

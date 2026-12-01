@@ -3,6 +3,7 @@ mod deterioration;
 mod migration;
 use rusqlite::{params,OptionalExtension};
 use serde::Deserialize;
+use crate::amm_economics as amm;
 use serde_json::{json,Value};
 use std::{collections::BTreeMap,path::Path,time::Instant};
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
@@ -23,9 +24,7 @@ fn raw(f:&Value,k:&str)->Option<u64>{f.get(k)?.as_str()?.parse().ok()}
 fn reserves(f:&Value,kind:&str)->Option<Reserves>{
     let r=if kind==CURVE{Reserves{x:raw(f,"virtual_token_reserves")?,y:raw(f,"virtual_quote_reserves")?,rb:raw(f,"real_token_reserves")?,rq:raw(f,"real_quote_reserves")?}}
     else if kind==AMM{
-        let x=raw(f,"pool_base_token_reserves")?;let rq=raw(f,"pool_quote_token_reserves")?;
-        let offset=f.get("virtual_quote_reserves")?.as_str()?.parse::<i128>().ok()?;
-        Reserves{x,y:u64::try_from(i128::from(rq).checked_add(offset)?).ok()?,rb:x,rq}
+        let r=amm::reserves(f)?;Reserves{x:r.x,y:r.y,rb:r.rb,rq:r.rq}
     }else{return None;};
     (r.x>0&&r.y>0).then_some(r)
 }
@@ -85,14 +84,15 @@ fn rates(t:&Trade)->Option<Vec<u64>>{
         if t.wallet==AUTHORITY||t.wallet.is_empty()||f["user"]!=t.wallet||!f["mayhem_mode"].is_boolean()
             ||raw(f,"quote_transfer_fee")!=Some(0)||raw(f,"block0_fee")!=Some(0){return None;}
         &["fee_basis_points","creator_fee_basis_points"]
-    }else if t.kind==AMM{&["lp_fee_basis_points","protocol_fee_basis_points","coin_creator_fee_basis_points"]}else{return None;};
+    }else if t.kind==AMM{return amm::rates(f).map(|r|r.to_vec());}else{return None;};
     let r=names.iter().map(|k|raw(f,k)).collect::<Option<Vec<_>>>()?;
     let total=r.iter().try_fold(0_u64,|a,b|a.checked_add(*b))?;
     (total<=10_000&&(t.kind!=CURVE||total>0)).then_some(r)
 }
 fn fee_witness(rows:&[Trade],last:&Trade,side:&str)->Option<(Value,Vec<u64>)>{
     rows.iter().rev().filter(|t|t.side==side&&t.received<=last.received&&t.receipt<=last.receipt&&(t.slot<last.slot||t.key==last.key)
-        &&(last.kind!=CURVE||t.fields["mayhem_mode"]==last.fields["mayhem_mode"]))
+        &&(last.kind!=CURVE||t.fields["mayhem_mode"]==last.fields["mayhem_mode"])
+        &&(last.kind!=AMM||(last.fields["coin_creator"].as_str().is_some_and(|s|!s.is_empty())&&t.fields["coin_creator"]==last.fields["coin_creator"])))
         .find_map(|t|{let r=rates(t)?;Some((json!({"eventKey":t.key,"receiptId":t.receipt,"slot":t.slot,"ratesBps":r}),r))})
 }
 #[derive(Default)]
@@ -134,6 +134,50 @@ fn booster(rows:&[Trade])->Value{
         "associationWindowMs":30_000,"launchAssociationVerified":false,"causalityVerified":false,
         "scope":"OBSERVED_TEMPORAL_ASSOCIATIONS_ONLY"})
 }
+// Normalize only exact historical event observations; unknowns never enter the totals.
+fn observed_amm(t:&Trade)->(Option<amm::ResultRow>,&'static str){
+    let f=&t.fields;
+    let ix=f["ix_name"].as_str().unwrap_or("");
+    let buy=t.side=="buy";
+    if buy&&!matches!(ix,"buy"|"buy_v2"|"buy_exact_quote_in"|"buy_exact_quote_in_v2"|"multi_hop_swap"){return (None,"UNSUPPORTED_INSTRUCTION");}
+    let Some(st)=amm::reserves(f)else{return (None,"RESERVES_UNAVAILABLE");};
+    let Some(rates)=amm::rates(f)else{return (None,"RATES_UNAVAILABLE");};
+    let Some(v)=amm::calculate(st,rates,t.base,t.amount,buy,ix)else{return (None,"MODEL_UNAVAILABLE");};
+    let exact_input=buy&&matches!(ix,"buy_exact_quote_in"|"buy_exact_quote_in_v2"|"multi_hop_swap");
+    let gross=if exact_input{raw(f,"user_quote_amount_in")}else{Some(t.amount)};
+    let payment=if exact_input{Some(v.payment)}else{raw(f,if buy{"user_quote_amount_in"}else{"user_quote_amount_out"})};
+    let fees=["lp_fee","protocol_fee","coin_creator_fee","cashback"];
+    if gross.is_none()||payment.is_none()||fees.iter().any(|k|raw(f,k).is_none()){return (None,"EVENT_FIELDS_UNAVAILABLE");}
+    if v.base!=t.base||Some(v.gross)!=gross||Some(v.payment)!=payment||!fees.iter().zip(v.fees).all(|(k,n)|raw(f,k)==Some(n)){
+        return (None,"EVENT_MISMATCH");
+    }
+    (Some(v),"EXACT")
+}
+#[derive(Default)]
+struct ObservedAmmTotals{count:u64,gross:u128,payment:u128,fees:[u128;4]}
+impl ObservedAmmTotals{
+    fn add(&mut self,v:&amm::ResultRow){self.count+=1;self.gross+=u128::from(v.gross);self.payment+=u128::from(v.payment);
+        for (total,fee) in self.fees.iter_mut().zip(v.fees){*total+=u128::from(fee);}}
+    fn view(&self)->Value{json!({"matchedTrades":self.count,"grossPricingQuoteRaw":self.gross.to_string(),
+        "scopedPaymentRaw":self.payment.to_string(),"feeAmountsRaw":self.fees.map(|n|n.to_string())})}
+}
+fn amm_observed_view(rows:&[Trade])->Value{
+    let mut counts=BTreeMap::<&str,u64>::new();let mut buys=ObservedAmmTotals::default();let mut sells=ObservedAmmTotals::default();
+    let mut latest=Value::Null;
+    for (i,t) in rows.iter().enumerate(){
+        let (v,status)=observed_amm(t);*counts.entry(status).or_default()+=1;
+        if let Some(v)=v.as_ref(){if t.side=="buy"{buys.add(v);}else{sells.add(v);}}
+        if i+1==rows.len(){latest=json!({"eventKey":t.key,"status":status,"economics":v.map(|v|json!({
+            "baseRaw":v.base.to_string(),"grossPricingQuoteRaw":v.gross.to_string(),
+            "scopedPaymentRaw":v.payment.to_string(),"feeAmountsRaw":v.fees.map(|n|n.to_string())}))});}
+    }
+    json!({"model":"RUST7CD_R1_3R_REPORTED_RATE_V1","scope":"HISTORICAL_EVENT_RECONCILIATION_ONLY",
+        "feeOrder":["lp","protocol","creator","cashback"],"counts":counts,"observedTrades":rows.len(),
+        "allObservedEventsReconciled":counts.get("EXACT").copied().unwrap_or(0)==rows.len() as u64,
+        "buys":buys.view(),"sells":sells.view(),"latest":latest,"nativeFullTransactionVerified":false,
+        "feeRecipientAttributionVerified":false,"feeScheduleVerified":false,"spendableQuoteVerified":false,"executionReady":false})
+}
+
 fn series(rows:&[Trade],asof:i64,launch:Option<&deterioration::Launch>)->Value{
     let last=rows.last().expect("nonempty group");
     let mut bot=Flow::default();let mut other=Flow::default();let mut unknown=Flow::default();
@@ -165,6 +209,9 @@ fn series(rows:&[Trade],asof:i64,launch:Option<&deterioration::Launch>)->Value{
         "agentFlow":bot.view(),"otherObservedFlow":other.view(),"unclassifiedFlow":unknown.view(),
         "mayhemBooster":if last.kind==CURVE{Some(booster(rows))}else{None},
         "flowQuoteSemantics":"CANONICAL_OBSERVED_AMOUNTS_NOT_NORMALIZED_AMM_EXACT_INPUT",
+        "ammObservedEconomics":if last.kind==AMM{Some(amm_observed_view(rows))}else{None},
+        "scenarioSemantics":"STANDARD_BASE_AMOUNT_SAME_STATE_CONDITIONAL_REPORTED_RATES",
+        "scenarioFeeModel":if last.kind==AMM{"AMM_FOUR_COMPONENT_CREATOR_EXEMPT"}else{"CURVE_TWO_COMPONENT"},
         "deterioration":deterioration::view(rows,asof,launch),
         "firstQuoteBoundRaw":dec(first),"peakQuoteBoundRaw":dec(peak),"minimumQuoteBoundRaw":dec(low),
         "quoteBoundDepletionFromObservedPeakBps":depletion,
@@ -218,6 +265,19 @@ mod tests{
         let f=json!({"virtual_token_reserves":"994200559433173","virtual_quote_reserves":"2000000000000","real_token_reserves":"714300559433173","real_quote_reserves":"3700215983"});
         let r=reserves(&f,CURVE).unwrap();assert_eq!(r.y,2_000_000_000_000);
         let cap=capacity(r);assert!(gross(r,cap,false).is_some());assert!(gross(r,cap+1,false).is_none());
+    }
+    #[test]fn amm_observed_fails_closed(){
+        let mut t=Trade{key:"k".into(),pair:"p".into(),quote:"SOL".into(),kind:AMM.into(),side:"sell".into(),wallet:"w".into(),
+            chain:1,received:1,slot:1,receipt:1,base:100,amount:100,
+            fields:json!({"pool_base_token_reserves":"900","pool_quote_token_reserves":"1000","virtual_quote_reserves":"0",
+                "coin_creator":"creator","lp_fee_basis_points":"0","protocol_fee_basis_points":"100",
+                "coin_creator_fee_basis_points":"0","cashback_fee_basis_points":"100","lp_fee":"0","protocol_fee":"1",
+                "coin_creator_fee":"0","cashback":"1","user_quote_amount_out":"98"})};
+        assert_eq!(observed_amm(&t).1,"EXACT");
+        assert_eq!(amm_observed_view(std::slice::from_ref(&t))["sells"]["scopedPaymentRaw"],"98");
+        t.fields["cashback"]="2".into();assert_eq!(observed_amm(&t).1,"EVENT_MISMATCH");
+        assert_eq!(amm_observed_view(std::slice::from_ref(&t))["sells"]["matchedTrades"],0);
+        t.fields["cashback_fee_basis_points"]=Value::Null;assert_eq!(observed_amm(&t).1,"RATES_UNAVAILABLE");
     }
     #[test]fn signed_offset(){
         let f=json!({"pool_base_token_reserves":"1000","pool_quote_token_reserves":"500","virtual_quote_reserves":"-100"});
