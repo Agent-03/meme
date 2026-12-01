@@ -4,6 +4,7 @@ pub mod ingestion;
 pub mod tokens;
 pub mod hot_memory;
 pub mod lifecycle;
+pub mod activity;
 mod token_identity;
 pub mod token_recovery;
 
@@ -25,6 +26,7 @@ struct Inner {
     tokens: Option<tokens::Monitor>,
     storage: Option<meme_storage::Handle>,
     storage_directory: std::path::PathBuf,
+    activity_gate: Arc<tokio::sync::Semaphore>,
 }
 impl EngineState {
     pub fn new(config: &Config, storage: Option<meme_storage::Handle>) -> Result<Self, rayon::ThreadPoolBuildError> {
@@ -32,7 +34,7 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage,storage_directory:config.storage_directory.clone() }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage,storage_directory:config.storage_directory.clone(),activity_gate:Arc::new(tokio::sync::Semaphore::new(1)) }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }
@@ -154,6 +156,35 @@ async fn lifecycle_history(State(s):State<EngineState>,axum::extract::Query(q):a
     lifecycle_read(s,lifecycle::Route::History,q).await
 }
 
+
+async fn activity_read(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<activity::Query>)->(StatusCode,Json<serde_json::Value>){
+    if !activity::valid_query(&q){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_ACTIVITY_QUERY"})));}
+    if !s.tokens().is_some_and(|m|m.status().healthy){return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"ACTIVITY_INDEX_NOT_READY"})));}
+    let Ok(permit)=s.inner.activity_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"ACTIVITY_QUERY_BUSY"})));};
+    let Some(storage)=s.inner.storage.as_ref()else{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"STORAGE_NOT_OPEN"})));};
+    let directory=s.inner.storage_directory.clone();
+    let ingestion=s.ingestion().snapshot();let hot=s.ingestion().hot_memory();
+    let storage=storage.clone();
+    match tokio::task::spawn_blocking(move||{
+        let _permit=permit;
+        // High-water is explicitly a separately sampled context, not a
+        // transactional guarantee of source coverage.
+        use meme_storage::archive::live::{Reader,EvidenceRead};
+        let source=Reader::open(&directory)?;
+        let source_high_water_before_query=source.high_water()?;
+        let h=hot.status();
+        let context=activity::Context{collection_ready:ingestion.collection_ready&&storage.status().metrics.healthy,connected:ingestion.connected,
+            coverage_gaps:ingestion.coverage_gaps,last_gap_at_ms:ingestion.last_gap_at_ms,last_market_at_ms:ingestion.last_market_at_ms,
+            hot_healthy:h.healthy,hot_seeded:h.seeded,capacity_evictions:h.capacity_evictions,source_high_water_before_query,sampled_at_ms:tokens::now()};
+        activity::read(&directory,q,context)
+    }).await{
+        Ok(Ok(Some(v)))=>(StatusCode::OK,Json(v)),
+        Ok(Ok(None))=>(StatusCode::NOT_FOUND,Json(serde_json::json!({"error":"TOKEN_NOT_REGISTERED"}))),
+        Ok(Err(e))=>{tracing::warn!(error=%e,"activity query failed");(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"ACTIVITY_QUERY_UNAVAILABLE"})))},
+        Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"ACTIVITY_QUERY_FAILED"}))),
+    }
+}
+
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
         "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
@@ -175,6 +206,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/lifecycle/status",get(lifecycle_status))
         .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
         .route("/api/mi/lifecycle/history",get(lifecycle_history))
+        .route("/api/mi/lifecycle/activity",get(activity_read))
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -207,6 +239,8 @@ mod tests {
             ("/api/mi/lifecycle/status", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/lifecycle/registry", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/lifecycle/history", StatusCode::BAD_REQUEST),
+            ("/api/mi/lifecycle/activity", StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/mi/lifecycle/activity?limit=21", StatusCode::BAD_REQUEST),
             ("/api/mi/live", StatusCode::NOT_FOUND),
             ("/api/mi/wallets", StatusCode::NOT_FOUND)] {
             let response = app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();

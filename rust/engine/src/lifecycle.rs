@@ -112,7 +112,7 @@ pub fn valid_query(q:&Query)->bool{
         &&q.before_id.is_none_or(|id|id>0)
         &&q.limit.is_none_or(|n|(1..=500).contains(&n))
 }
-fn open_read(directory:&Path)->Result<Connection>{
+pub(crate) fn open_read(directory:&Path)->Result<Connection>{
     let path=directory.join(INDEX);let m=std::fs::symlink_metadata(&path)?;
     if !m.is_file()||m.file_type().is_symlink(){return Err("unsafe lifecycle index path".into());}
     let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
