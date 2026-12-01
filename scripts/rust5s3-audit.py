@@ -35,6 +35,42 @@ def interval_latency(first,last,field):
             "p95UpperMs":upper(.95),"p99UpperMs":upper(.99),"overflowSamples":counts[-1]}
 
 
+ARCHIVE_STAGE_BOUNDS=[1,5,10,25,50,100,250,500,1000,5000,None]
+def archive_stage_delta(before,after):
+    counts=[b-a for a,b in zip(before["buckets"],after["buckets"])]
+    samples=after["samples"]-before["samples"]
+    if len(counts)!=len(ARCHIVE_STAGE_BOUNDS) or min(counts)<0 or sum(counts)!=samples:
+        raise ValueError("archive stage counter mismatch")
+    def upper(p):
+        if samples==0:
+            return None
+        rank=math.ceil(samples*p);n=0
+        for bound,count in zip(ARCHIVE_STAGE_BOUNDS,counts):
+            n+=count
+            if n>=rank:
+                return bound
+        return None
+    elapsed=after["totalMs"]-before["totalMs"]
+    if elapsed<0:
+        raise ValueError("archive stage timer reset")
+    return {"samples":samples,"meanMs":elapsed/max(1,samples),"p95UpperMs":upper(.95),"p99UpperMs":upper(.99),
+            "lifetimeMaxMs":after["maxMs"],"bucketUpperBoundsMs":ARCHIVE_STAGE_BOUNDS,"counts":counts}
+
+def disk_sample(directory):
+    # Linux device counters for the filesystem that actually holds evidence.
+    # No process or provider assumptions; absent host telemetry remains null.
+    try:
+        import os
+        dev=os.stat(directory).st_dev
+        major,minor=os.major(dev),os.minor(dev)
+        for line in Path("/proc/diskstats").read_text().splitlines():
+            p=line.split()
+            if len(p)>=14 and int(p[0])==major and int(p[1])==minor:
+                return {"device":p[2],"writeOps":int(p[7]),"writeSectors":int(p[9]),"writeMs":int(p[10]),"busyMs":int(p[12]),"weightedIoMs":int(p[13])}
+    except (OSError,ValueError):
+        pass
+    return None
+
 def get(route):
     with urllib.request.urlopen(BASE+route,timeout=15) as response:
         return json.load(response)
@@ -130,6 +166,7 @@ def main():
     p.add_argument("--interval",type=int,default=5)
     p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"))
     p.add_argument("--tokens",type=int,default=10)
+    p.add_argument("--require-hardening",action="store_true",help="exit nonzero unless archive hardening and operational gates pass")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.seconds<15 or not 1<=a.interval<a.seconds or not 1<=a.tokens<=30:
@@ -152,7 +189,7 @@ def main():
                     raise ValueError("wrong runtime phase")
                 sample.update(runtimePhase=phase["phase"],uptimeSeconds=phase["uptimeSeconds"],hot=get("hot-memory"),ingestion=get("ingestion"))
                 if phase["phase"]=="RUST.5S.3R-ARCHIVE":
-                    sample.update(storage=get("storage"),legacy=legacy_snapshot(a.directory))
+                    sample.update(storage=get("storage"),legacy=legacy_snapshot(a.directory),disk=disk_sample(a.directory))
                 if not parities or sample["elapsedSeconds"]-parities[-1]["elapsedSeconds"]>=30 or sample["elapsedSeconds"]>=a.seconds:
                     view=get("hot-tokens?canonical=1&limit="+str(a.tokens))
                     result=parity(db,view)
@@ -166,7 +203,7 @@ def main():
             time.sleep(min(a.interval,max(0,a.seconds-(time.monotonic()-start))))
     valid=[s for s in samples if "error" not in s]
     checks={"allSamplesAvailable":len(valid)==len(samples),"enoughSamples":len(valid)>=3}
-    metrics={};review=[];archive_checks={};archive_metrics={};archive_mode=bool(valid) and valid[0].get("runtimePhase")=="RUST.5S.3R-ARCHIVE"
+    metrics={};review=[];archive_checks={};archive_metrics={};hardening_checks={};hardening_metrics={};archive_mode=bool(valid) and valid[0].get("runtimePhase")=="RUST.5S.3R-ARCHIVE"
     if len(valid)>=2:
         first,last=valid[0],valid[-1];x,y=first["hot"],last["hot"];u,v=first["ingestion"],last["ingestion"]
         span=last["elapsedSeconds"]-first["elapsedSeconds"]
@@ -249,6 +286,39 @@ def main():
                     "meanArchivePublishMsPerBatch":(ending["totalArchivePublishMs"]-beginning["totalArchivePublishMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
                     "meanLocatorWriteMsPerBatch":(ending["totalLocatorWriteMs"]-beginning["totalLocatorWriteMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
                     "legacyBefore":samples_archive[0]["legacy"],"legacyAfter":samples_archive[-1]["legacy"]}
+                if "archiveProfile" in beginning and "archiveProfile" in ending:
+                    first_profile=beginning["archiveProfile"];last_profile=ending["archiveProfile"]
+                    stage_names=("dedup","encode","appendSync","readback","headSync","locatorInsert","locatorCommit")
+                    stages={k:archive_stage_delta(first_profile[k],last_profile[k]) for k in stage_names}
+                    packed=ending["archivePackedFrames"]-beginning["archivePackedFrames"]
+                    packs=ending["archivePackFiles"]-beginning["archivePackFiles"]
+                    hardening_checks.update(
+                        packedFrameGrowth=packed>0,
+                        allNewSegmentsPacked=packed==archive_metrics["archiveSegmentsDelta"],
+                        packFileReduction=0<=packs<packed,
+                        noNewPartialTails=ending["archivePartialTailBytes"]==beginning["archivePartialTailBytes"],
+                        locatorCheckpointHealthy=ending["locatorCheckpointErrors"]==beginning["locatorCheckpointErrors"]==0,
+                        stageSamplesReconcile=stages["dedup"]["samples"]==ending["batchesCommitted"]-beginning["batchesCommitted"] and all(stages[k]["samples"]==packed for k in stage_names if k!="dedup"),
+                    )
+                    hardening_metrics={"newPackedFrames":packed,"newPackFiles":packs,"framesPerNewPack":packed/max(1,packs),
+                        "stageLatency":stages,"startupMs":last_profile["startupMs"],"startupReusedFrames":last_profile["startupReusedFrames"],
+                        "startupCheckedFrames":last_profile["startupCheckedFrames"],"startupRepairedFrames":last_profile["startupRepairedFrames"],
+                        "legacyExactLookupsDelta":last_profile["legacyExactLookups"]-first_profile["legacyExactLookups"],
+                        "legacyNegativeSkipsDelta":last_profile["legacyNegativeSkips"]-first_profile["legacyNegativeSkips"],
+                        "liveExactLookupsDelta":last_profile["liveExactLookups"]-first_profile["liveExactLookups"],
+                        "liveNegativeSkipsDelta":last_profile["liveNegativeSkips"]-first_profile["liveNegativeSkips"],
+                        "locatorCheckpointRunsDelta":ending["locatorCheckpointRuns"]-beginning["locatorCheckpointRuns"],
+                        "locatorCheckpointBusyDelta":ending["locatorCheckpointBusy"]-beginning["locatorCheckpointBusy"],
+                        "locatorWalMaxSampleBytes":max(s["storage"]["locatorWalBytes"] for s in samples_archive),
+                        "locatorMaxCheckpointMs":ending["locatorMaxCheckpointMs"]}
+                    d0=samples_archive[0].get("disk");d1=samples_archive[-1].get("disk")
+                    if d0 and d1 and d0["device"]==d1["device"] and all(d1[k]>=d0[k] for k in ("writeOps","writeSectors","writeMs","busyMs","weightedIoMs")):
+                        writes=d1["writeOps"]-d0["writeOps"]
+                        hardening_metrics["hostDevice"]={"device":d1["device"],"writeOpsPerSecond":writes/max(span,.001),
+                            "writeBytesPerSecond":512*(d1["writeSectors"]-d0["writeSectors"])/max(span,.001),
+                            "averageWriteMs":(d1["writeMs"]-d0["writeMs"])/max(writes,1),
+                            "busyPct":(d1["busyMs"]-d0["busyMs"])/(max(span,.001)*10),
+                            "averageIoQueue":(d1["weightedIoMs"]-d0["weightedIoMs"])/(max(span,.001)*1000)}
         if not metrics["maxSampledUncommittedTrades"]:
             review.append("No uncommitted trade observed in sampled readings; precommit lead not independently demonstrated by this audit.")
         if metrics["coverageGapsDelta"] or metrics["fullInputQueueSampleFraction"]>=.05:
@@ -259,15 +329,20 @@ def main():
         checks["canonicalWindowParity"]=False
     operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"] and metrics["sourceLatencySamplesReconcile"] and metrics["liveEventFreshness5sGatePassed"]
     archive_pass=archive_mode and bool(archive_checks) and all(archive_checks.values()) and all(checks.values())
+    hardening_pass=archive_pass and operational and bool(hardening_checks) and all(hardening_checks.values())
     report={"phase":"RUST.5S.3R-ARCHIVE" if archive_mode else "RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
             "archiveChecks":archive_checks,"archiveMetrics":archive_metrics,"archiveCutoverPassed":archive_pass,
             "archiveOperationalGatePassed":archive_pass and operational,
+            "archiveHardeningChecks":hardening_checks,"archiveHardeningMetrics":hardening_metrics,"archiveHardeningPassed":hardening_pass,
+            "sustainedHardeningGatePassed":hardening_pass and a.seconds>=1800,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as out:
         json.dump(report,out,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in report.items() if k not in ("samples","parity")},indent=2))
+    if a.require_hardening:
+        return 0 if hardening_pass else 1
     return 0 if report["hotMemoryPassed"] and (not archive_mode or archive_pass) else 1
 
 if __name__=="__main__":
