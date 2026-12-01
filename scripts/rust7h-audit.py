@@ -178,14 +178,15 @@ def select(db,at,n):
 def main():
     ap=argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"))
-    ap.add_argument("--research",type=Path);ap.add_argument("--tokens",type=int,default=12);ap.add_argument("--output",type=Path,required=True)
+    ap.add_argument("--research",type=Path);ap.add_argument("--as-of-ms",type=int);ap.add_argument("--tokens",type=int,default=12);ap.add_argument("--output",type=Path,required=True)
     args=ap.parse_args()
     if not 3<=args.tokens<=24 or args.output.exists() or args.output.resolve().is_relative_to(args.directory.resolve()):ap.error("unsafe output or sample")
-    historical=args.research is not None;errors=collections.Counter();metrics=collections.Counter();responses=[];failures=[];started=time.monotonic()
+    if args.research is not None and args.as_of_ms is not None:ap.error("choose one historical anchor")
+    historical=args.research is not None or args.as_of_ms is not None;errors=collections.Counter();metrics=collections.Counter();responses=[];failures=[];started=time.monotonic()
     with contextlib.closing(sqlite3.connect(a.uri(args.directory/"meme-token-v1.sqlite"),uri=True,timeout=5)) as db:
         db.execute("ATTACH DATABASE ? AS live",(a.uri(args.directory/"meme-live-locator-v1.sqlite"),))
         db.execute("ATTACH DATABASE ? AS legacy",(a.uri(args.directory/"meme-rust-v1.sqlite"),));db.execute("PRAGMA query_only=ON")
-        at=a.read_report(args.research)[1]["asOfMs"] if historical else time.time_ns()//1000000
+        at=args.as_of_ms if args.as_of_ms is not None else a.read_report(args.research)[1]["asOfMs"] if args.research is not None else time.time_ns()//1000000
         keys=select(db,at,args.tokens)
         for mint in keys:
             try:

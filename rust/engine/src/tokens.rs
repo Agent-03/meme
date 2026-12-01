@@ -1,6 +1,8 @@
 //! Durable derived token index. Source DB is read-only; checkpoint and projection
 //! advance atomically. Confirmed evidence is provisional, not finalized coverage.
 use crate::token_identity as ident;
+mod migration_recovery;
+pub use migration_recovery::repair as repair_migration_receipts;
 use meme_storage::{DB_NAME,archive::live::{Reader as EvidenceReader,EvidenceRead}};
 use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};
 use serde::Serialize;
@@ -439,7 +441,12 @@ fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut 
         let raw:Value=serde_json::from_slice(raw)?;let report:Value=serde_json::from_str(report)?;
         let Some(received)=raw["at"].as_i64().filter(|n|*n>0)else{bump(&tx,"missingReceiptTime",1)?;continue;};
         if report["truncated"].as_bool()!=Some(false)||report["mixedOrderUnverified"].as_bool()!=Some(false)||report["failedInvocation"].as_bool()==Some(true){
-            bump(&tx,"ambiguousReceipts",1)?;continue;
+            bump(&tx,"ambiguousReceipts",1)?;
+            if matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction")
+                && raw["type"].as_str()==Some(rec.kind.as_str()){
+                migration_recovery::recover_pair(&tx,&raw,&report,sig,slot,rec.id)?;
+            }
+            continue;
         }
         if !["program_log","native_full_transaction","transaction_detail","wallet_reconciliation_transaction"].contains(&rec.kind.as_str()){bump(&tx,"unsupportedReceipt",1)?;continue;}
         let known:Option<i64>=tx.prepare_cached("SELECT slot FROM signature_slots WHERE signature=?1")?.query_row([sig],|r|r.get(0)).optional()?;
