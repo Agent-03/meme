@@ -3,6 +3,7 @@
 use super::{DB_NAME,MAX_RECEIPT_BYTES,Prepared};
 pub mod live;
 mod pack;
+mod head_journal;
 use flate2::{Compression,write::GzEncoder};
 use rusqlite::{Connection,OpenFlags};
 use serde::{Deserialize,Serialize};
@@ -169,7 +170,7 @@ impl Head{
     fn initial(after:u64)->Self{Self{last_id:after,plain_sha256:hex::encode(ZERO),records:0,segments:0}}
     fn from_scan(scan:&Scan)->Self{Self{last_id:scan.last_id,plain_sha256:hex::encode(scan.last_hash),records:scan.records,segments:scan.segments}}
 }
-struct Archive{root:PathBuf,manifest:Manifest,head:Head,_lock:File}
+struct Archive{root:PathBuf,manifest:Manifest,head:Head,head_journal:Option<head_journal::Journal>,_lock:File}
 impl Archive{
     fn open(root:&Path,initial:Option<&Manifest>)->Result<Self>{
         if !root.exists(){
@@ -206,7 +207,7 @@ impl Archive{
             require(initial.is_some(),"archive committed head missing")?;
             for entry in fs::read_dir(&root)?{
                 let entry=entry?;let name=entry.file_name();let name=name.to_string_lossy();
-                require(!name.starts_with("segment-")&&!name.starts_with("pack-"),"head missing with published evidence")?;
+                require(!name.starts_with("segment-")&&!name.starts_with("pack-")&&!name.starts_with("head-v2"),"head missing with published evidence")?;
             }
             atomic_create(&root,"head.json",&serde_json::to_vec_pretty(&Head::initial(manifest.initial_after))?)?;
         }
@@ -215,7 +216,10 @@ impl Archive{
         let head:Head=serde_json::from_slice(&fs::read(head_path)?)?;
         parse_hash(&head.plain_sha256)?;
         require(head.last_id>=manifest.initial_after&&head.last_id<=i64::MAX as u64,"invalid head boundary")?;
-        Ok(Self{root,manifest,head,_lock:lock})
+        let (head,head_journal)=if manifest.format==live::LIVE_FORMAT{
+            head_journal::Journal::load(&root,head)?
+        }else{(head,None)};
+        Ok(Self{root,manifest,head,head_journal,_lock:lock})
     }
     fn segments(&self)->Result<(Vec<PathBuf>,usize)>{
         let mut paths=Vec::new();let mut pending=0;
@@ -223,6 +227,7 @@ impl Archive{
             let entry=entry?;let name=entry.file_name();let name=name.to_str().ok_or_else(||invalid("non UTF8 archive filename"))?;
             match name{
                 "manifest.json"|"head.json"|".archive.lock"=>{},
+                "head-v2.log"|"head-v2.required" if self.manifest.format==live::LIVE_FORMAT=>{regular(&entry.path())?;},
                 _ if name.starts_with(".pending-")=>{regular(&entry.path())?;pending+=1;},
                 _ if name.starts_with("segment-")&&name.ends_with(".zst")=>{regular(&entry.path())?;paths.push(entry.path());},
                 _ if self.manifest.format==live::LIVE_FORMAT&&pack::parse_name(name).is_some()=>{regular(&entry.path())?;paths.push(entry.path());},
@@ -266,8 +271,16 @@ impl Archive{
         require(allow_uncommitted_tail||scan.uncommitted_segments==0,"uncommitted published tail; resume export against original source")?;
         Ok(scan)
     }
+    fn enable_head_journal(&mut self)->Result<()>{
+        require(self.manifest.format==live::LIVE_FORMAT,"head journal only for live evidence")?;
+        if self.head_journal.is_none(){
+            self.head_journal=Some(head_journal::Journal::initialize(&self.root,&self.head)?);
+        }
+        Ok(())
+    }
     fn advance_head(&mut self,head:Head)->Result<()>{
-        atomic_publish(&self.root,"head.json",&serde_json::to_vec_pretty(&head)?,true)?;
+        if let Some(journal)=&mut self.head_journal{journal.append(&self.root,&self.head,&head)?;}
+        else{atomic_publish(&self.root,"head.json",&serde_json::to_vec_pretty(&head)?,true)?;}
         self.head=head;Ok(())
     }
 }

@@ -231,7 +231,7 @@ pub struct Metrics {
     pub max_checkpoint_ms: f64,
     pub archive_receipts:u64,pub archive_segments:u64,pub archive_bytes:u64,pub legacy_high_water:u64,pub archive_high_water:u64,
     pub total_archive_publish_ms:f64,pub max_archive_publish_ms:f64,pub total_locator_write_ms:f64,
-    pub archive_pack_files:u64,pub archive_packed_frames:u64,pub archive_partial_tail_bytes:u64,pub archive_profile:ArchiveProfile,
+    pub archive_head_journal:bool,pub archive_pack_files:u64,pub archive_packed_frames:u64,pub archive_partial_tail_bytes:u64,pub archive_profile:ArchiveProfile,
     pub locator_checkpoint_runs:u64,pub locator_checkpoint_errors:u64,pub locator_checkpoint_busy:u64,pub locator_wal_bytes:u64,pub locator_max_checkpoint_ms:f64,
 }
 #[derive(Clone, Debug, Serialize)]

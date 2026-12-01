@@ -259,6 +259,7 @@ impl Writer{
             events+=n;previous_hash=s.digest;Ok(())
         })?;
         check_catalog(&locator,&scan)?;
+        archive.enable_head_journal()?;
         if scan.uncommitted_segments>0{
             // Complete orphan frames might have survived a process kill before
             // their original sync returned. Re-sync all evidence files before
@@ -278,6 +279,7 @@ impl Writer{
         m.archive_receipts=self.archive.head.records;m.archive_segments=self.archive.head.segments;
         m.archive_bytes=self.bytes;m.legacy_high_water=self.archive.manifest.initial_after;
         m.archive_high_water=self.archive.head.last_id;
+        m.archive_head_journal=true;
         m.archive_pack_files=self.pack_files;m.archive_packed_frames=self.packed_frames;m.archive_partial_tail_bytes=self.partial_tail_bytes;m.archive_profile=self.profile.clone();
     }
     pub(crate) fn write(&mut self,batch:Vec<Prepared>)->std::result::Result<(Commit,f64,f64),StorageError>{
