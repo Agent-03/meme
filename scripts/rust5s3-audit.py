@@ -298,9 +298,10 @@ def main():
                         packFileReduction=0<=packs<packed,
                         noNewPartialTails=ending["archivePartialTailBytes"]==beginning["archivePartialTailBytes"],
                         locatorCheckpointHealthy=ending["locatorCheckpointErrors"]==beginning["locatorCheckpointErrors"]==0,
+                        locatorWalControlled=max(s["storage"]["locatorWalBytes"] for s in samples_archive)<256*1024*1024,
                         stageSamplesReconcile=stages["dedup"]["samples"]==ending["batchesCommitted"]-beginning["batchesCommitted"] and all(stages[k]["samples"]==packed for k in stage_names if k!="dedup"),
                     )
-                    hardening_metrics={"newPackedFrames":packed,"newPackFiles":packs,"framesPerNewPack":packed/max(1,packs),
+                    hardening_metrics={"newPackedFrames":packed,"newPackFiles":packs,"framesPerNewPack":packed/packs if packs else None,
                         "stageLatency":stages,"startupMs":last_profile["startupMs"],"startupReusedFrames":last_profile["startupReusedFrames"],
                         "startupCheckedFrames":last_profile["startupCheckedFrames"],"startupRepairedFrames":last_profile["startupRepairedFrames"],
                         "legacyExactLookupsDelta":last_profile["legacyExactLookups"]-first_profile["legacyExactLookups"],

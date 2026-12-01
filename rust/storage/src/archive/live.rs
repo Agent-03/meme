@@ -56,7 +56,7 @@ fn open_locator(directory:&Path)->Result<Connection>{
     let mode:String=db.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0))?;require(mode=="wal","locator WAL unavailable")?;
     // The locator is not evidence. It is published only after archive fsync
     // and is checked/reconstructed against the entire chain before startup.
-    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=0;")?;
+    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=65536;")?;
     Ok(db)
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -532,6 +532,48 @@ mod tests{
         assert_eq!(rows.len(),2);let native=rows.iter().find(|r|r.events==1).unwrap();assert_eq!(native.raw.as_deref(),Some(raw.as_slice()));
         assert!(h.verify().await.unwrap().passed);drop(reader);drop(h);store.close().unwrap();
         verify_live(dir.path()).unwrap();
+    }
+    #[test]
+    fn v1_locator_migrates_without_rewriting_old_receipts(){
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        // A v1 locator and standalone live frame exactly as the prior writer
+        // used. The first v2 startup must preserve the old location.
+        let w=Writer::open(dir.path()).unwrap();
+        let r=Record{id:1,sha:hash(b"old frame"),raw:b"old frame".to_vec()};
+        let body=encode_body(0,ZERO,&[r]).unwrap();
+        atomic_create(&w.archive.root,&filename(1,1),&encode_file(&body).unwrap()).unwrap();drop(w);
+        let w=Writer::open(dir.path()).unwrap();assert_eq!(w.counts().0,1);drop(w);
+        let db=Connection::open(dir.path().join(LOCATOR)).unwrap();
+        db.execute_batch("DROP TABLE packed_frame; PRAGMA user_version=1;").unwrap();drop(db);
+        let mut w=Writer::open(dir.path()).unwrap();
+        assert_eq!(w.locator.pragma_query_value(None,"user_version",|r|r.get::<_,u64>(0)).unwrap(),2);
+        assert_eq!(w.write(vec![Prepared::from_raw(b"old frame".to_vec()).unwrap(),Prepared::from_raw(b"new frame".to_vec()).unwrap()]).unwrap().0.duplicate_receipts,1);
+        let reader=Reader::open(dir.path()).unwrap();
+        assert_eq!(reader.receipts_after(0).unwrap().iter().map(|r|r.id).collect::<Vec<_>>(),vec![1,2]);
+        assert!(w.verify().unwrap().passed);drop(reader);drop(w);
+        checkpoint_live(dir.path()).unwrap();
+        // Loss of derived locator invalidates prefix optimization, not evidence.
+        fs::remove_file(dir.path().join(LOCATOR)).unwrap();
+        let w=Writer::open(dir.path()).unwrap();assert_eq!(w.counts().0,2);
+        assert_eq!(w.profile.startup_reused_frames,0);assert_eq!(w.profile.startup_repaired_frames,2);
+        assert!(w.verify().unwrap().passed);
+    }
+    #[test]
+    fn complete_packed_orphan_with_partial_suffix_is_adopted(){
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        let mut w=Writer::open(dir.path()).unwrap();
+        w.write(vec![Prepared::from_raw(b"ack".to_vec()).unwrap()]).unwrap();
+        let previous=parse_hash(&w.archive.head.plain_sha256).unwrap();
+        let r=Record{id:2,sha:hash(b"orphan"),raw:b"orphan".to_vec()};
+        let data=encode_file(&encode_body(1,previous,&[r]).unwrap()).unwrap();
+        let loc=w.packs.append(&w.archive.root,2,&data).unwrap();
+        let path=w.archive.root.join(&loc.name);drop(w);
+        let mut f=OpenOptions::new().append(true).open(&path).unwrap();f.write_all(b"MEF").unwrap();f.sync_all().unwrap();drop(f);
+        let before=fs::metadata(&path).unwrap().len();
+        let mut w=Writer::open(dir.path()).unwrap();assert_eq!(w.counts().0,2);assert_eq!(w.partial_tail_bytes,3);
+        assert_eq!(w.write(vec![Prepared::from_raw(b"orphan".to_vec()).unwrap(),Prepared::from_raw(b"next".to_vec()).unwrap()]).unwrap().0.duplicate_receipts,1);
+        assert_eq!(fs::metadata(&path).unwrap().len(),before);assert_eq!(w.pack_files,2);
+        assert!(w.verify().unwrap().passed);
     }
     #[test]
     fn verified_prefix_reuses_sealed_files_and_replays_tail(){

@@ -39,3 +39,6 @@ Actual five-minute audit: 660 canonical comparisons, zero mismatches; 96.72% ful
 
 ## Live archive cutover implementation
 See [RUST5S3R-ARCHIVE.md](RUST5S3R-ARCHIVE.md). The raw writer is replaced in the engine executable, pending AWS build and measured operational acceptance. Original SQLite evidence remains read-only; locator and existing canonical projection are not replaced by a new database engine yet.
+
+## ARCH.1–7 hardening
+See [RUST5S3R-HARDENING.md](RUST5S3R-HARDENING.md). Packed frames, profiling, verified restart prefix and pending-event classification implemented; actual AWS build, latency gates, offline checkpoint, restart and sustained acceptance pending.
