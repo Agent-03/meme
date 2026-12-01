@@ -1,6 +1,7 @@
 //! RUST.5S.2 offline, append-only, lossless evidence segments.
 //! Existing SQLite remains authoritative until a separately validated cutover.
 use super::{DB_NAME,MAX_RECEIPT_BYTES,Prepared};
+pub mod live;
 use flate2::{Compression,write::GzEncoder};
 use rusqlite::{Connection,OpenFlags};
 use serde::{Deserialize,Serialize};
@@ -190,7 +191,7 @@ impl Archive{
         regular(&manifest_path)?;
         require(fs::metadata(&manifest_path)?.len()<=64*1024,"manifest bound")?;
         let manifest:Manifest=serde_json::from_slice(&fs::read(manifest_path)?)?;
-        require(manifest.format==FORMAT&&manifest.source_app_id==0x4d525533,"unsupported manifest")?;
+        require((manifest.format==FORMAT||manifest.format==live::LIVE_FORMAT)&&manifest.source_app_id==0x4d525533,"unsupported manifest")?;
         parse_hash(&manifest.first_source_hash)?;
         require((manifest.initial_after==0)==manifest.initial_hash.is_none(),"invalid manifest boundary")?;
         if let Some(h)=&manifest.initial_hash{parse_hash(h)?;}
