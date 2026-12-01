@@ -107,6 +107,7 @@ pub struct Query{pub mint:Option<String>,pub after:Option<String>,pub before_id:
 pub fn valid_query(q:&Query)->bool{
     q.mint.as_ref().is_none_or(|m|crate::token_identity::key(m).is_some())
         &&q.after.as_ref().is_none_or(|m|crate::token_identity::key(m).is_some())
+        &&!(q.mint.is_some()&&q.after.is_some())
         &&q.before_id.is_none_or(|id|id>0)
         &&q.limit.is_none_or(|n|(1..=500).contains(&n))
 }
@@ -136,9 +137,11 @@ pub fn read(directory:&Path,route:Route,q:Query)->Result<Option<serde_json::Valu
         }
         Route::Registry=>{
             let limit=q.limit.unwrap_or(100);
-            let sql=format!("{ENTRY_SELECT} WHERE (?1 IS NULL OR r.mint=?1) AND (?2 IS NULL OR r.mint>?2) ORDER BY r.mint LIMIT ?3");
+            let sql=if q.mint.is_some(){format!("{ENTRY_SELECT} WHERE r.mint=?1 ORDER BY r.mint LIMIT ?2")}
+                else{format!("{ENTRY_SELECT} WHERE r.mint>?1 ORDER BY r.mint LIMIT ?2")};
+            let key=q.mint.as_deref().or(q.after.as_deref()).unwrap_or("");
             let mut stmt=tx.prepare(&sql)?;
-            let mut entries=stmt.query_map(params![q.mint,q.after,limit+1],entry)?.collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut entries=stmt.query_map(params![key,limit+1],entry)?.collect::<rusqlite::Result<Vec<_>>>()?;
             let more=entries.len()>limit;entries.truncate(limit);
             if q.mint.is_some()&&entries.is_empty(){return Ok(None);}
             let next=if more{entries.last().map(|e|e.mint.clone())}else{None};

@@ -683,6 +683,40 @@ mod tests{
         let cursor:i64=db.query_row("SELECT cursor FROM checkpoint",[],|r|r.get(0)).unwrap();assert_eq!(cursor,42);
         let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0)).unwrap();assert_eq!(v,4);
     }
+    #[test]fn lifecycle_baseline_pool_only_late_identity_and_rollback(){
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();
+        let mint=bs58::encode([7_u8;32]).into_string();
+        let curve=ident::curve(&mint).unwrap();let pool=ident::canonical_pool(&mint,ident::SOL).unwrap();
+        let other=bs58::encode([8_u8;32]).into_string();let other_curve=ident::curve(&other).unwrap();
+        db.execute("INSERT INTO pool VALUES(?1,?2,?3,10)",params![pool,mint,ident::SOL]).unwrap();
+        db.execute("INSERT INTO token(mint,curve,quote,identity_source,identity_slot,last_seen) VALUES(?1,?2,?3,'VERIFIED_ACCOUNT_READ',12,1000)",params![other,other_curve,ident::SOL]).unwrap();
+        let tx=db.transaction().unwrap();crate::lifecycle::migrate(&tx,2000).unwrap();tx.commit().unwrap();
+        assert_eq!(db.query_row("PRAGMA user_version",[],|r|r.get::<_,i64>(0)).unwrap(),5);
+        assert_eq!(db.query_row("SELECT cursor FROM checkpoint",[],|r|r.get::<_,i64>(0)).unwrap(),42);
+        assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_registry",[],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(db.query_row("SELECT has_token,pool_count FROM lifecycle_history WHERE mint=?1",[&mint],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?))).unwrap(),(0,1));
+        assert_eq!(db.query_row("SELECT evidence_received_at_ms FROM lifecycle_history WHERE mint=?1",[&mint],|r|r.get::<_,Option<i64>>(0)).unwrap(),None);
+        let tx=db.transaction().unwrap();
+        tx.execute("INSERT INTO token(mint,curve,quote,identity_source,identity_slot,complete_slot,last_seen) VALUES(?1,?2,?3,'VERIFIED_ACCOUNT_READ',20,20,3000)",params![mint,curve,ident::SOL]).unwrap();
+        crate::lifecycle::record(&tx,&mint,crate::lifecycle::Evidence{receipt:43,event_key:None,kind:"VERIFIED_MINT_ACCOUNT",received:3000,slot:20}).unwrap();
+        crate::lifecycle::record(&tx,&mint,crate::lifecycle::Evidence{receipt:44,event_key:None,kind:"VERIFIED_MINT_ACCOUNT",received:4000,slot:21}).unwrap();
+        assert_eq!(tx.query_row("SELECT count(*) FROM lifecycle_history WHERE mint=?1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),2);
+        tx.commit().unwrap();
+        // A later accepted completion observation can refine a prior account
+        // read's completion witness to an earlier slot. It is not a fabricated
+        // earlier registration time.
+        let tx=db.transaction().unwrap();
+        let body=json!({"fields":{"mint":mint,"bonding_curve":curve,"quote_mint":ident::SOL}});
+        tx.execute("INSERT INTO event VALUES('complete',45,'s',15,0,'pumpfun','CompleteEvent',?1,5000,1000,'NEW',NULL)",[body.to_string()]).unwrap();
+        let row=Row{key:"complete".into(),receipt:45,slot:15,ordinal:0,program:"pumpfun".into(),name:"CompleteEvent".into(),body,received:5000,chain:1000};
+        apply(&tx,&row).unwrap();
+        assert_eq!(tx.query_row("SELECT complete_slot FROM lifecycle_history WHERE mint=?1 ORDER BY id DESC LIMIT 1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),15);
+        tx.rollback().unwrap();
+        assert_eq!(db.query_row("SELECT complete_slot FROM token WHERE mint=?1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),20);
+        assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_history WHERE mint=?1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),2);
+        assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_registry WHERE monitoring_state!='UNCLASSIFIED'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();
         let tx=db.transaction().unwrap();
