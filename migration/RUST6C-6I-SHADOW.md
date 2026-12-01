@@ -12,3 +12,5 @@ Build all workspace tests, strict Clippy and release; run previous Python tests 
 python3 scripts/rust6c-shadow.py --output-dir /srv/meme-radar/research/lifecycle-shadow --samples 10 --interval 30
 python3 scripts/rust6i-shadow-audit.py --shadow-dir /srv/meme-radar/research/lifecycle-shadow --output /srv/meme-radar/research/rust6i-$(date +%Y%m%d-%H%M%S).json
 Run five-minute --require-mem regression concurrently with shadow scanning. After collector has run uninterrupted for >=1h, repeat to evaluate P4 proposals. Keep all evidence; no automatic production enforcement until risk labels and forward validation justify it. Prior full provider coverage and 30-minute acceptance still unverified.
+
+Early-launch research includes first-minute observed trades/collapse and exact creator-wallet sell witnesses when creator identity is available, with separate missing-pricing counts and observed sell-wallet concentration. It does not attribute linked wallets or identify malicious intent. Reactivation additionally requires a newer observed last-trade time. No historical launch coverage assumed.

@@ -70,6 +70,16 @@ def audit(db,sh):
             sql="SELECT mint,pool,quote,slot,received,base_raw,quote_raw FROM vault_history WHERE receipt_id=? AND receipt_id<=?"
             p=db.execute(sql,(w["beforeReceipt"],cursor)).fetchone();q=db.execute(sql,(w["afterReceipt"],cursor)).fetchone()
             check(bool(p and q and p[:3]==q[:3] and p[0]==mint and p[1]==w["pair"] and p[3]<q[3] and p[4]<q[4]<=at and int(p[5])>0 and int(p[6])>0 and close(w["jointDrop"],min(max(0,1-int(q[5])/int(p[5])),max(0,1-int(q[6])/int(p[6]))))),"vaultWitness",mint)
+        ce=e["creatorEvidence"]
+        if ce["creator"] is not None:
+            creator=db.execute("""SELECT count(*),coalesce(sum(usd),0),count(*)-count(usd),
+                count(CASE WHEN chain_at>=? AND chain_at<=?+60000 THEN 1 END)
+                FROM trade WHERE mint=? AND wallet=? AND side='sell' AND chain_at>? AND chain_at<=? AND rowid<=?""",
+                (e["launchAtMs"],e["launchAtMs"],mint,ce["creator"],at-r["horizonMs"],at,rowid)).fetchone()
+            check(ce["creatorSellObservations"]==creator[0] and close(ce["creatorObservedSellUsd"],creator[1]) and ce["creatorUnpricedSells"]==creator[2] and ce["creatorSellsFirstMinuteObserved"]==(None if e["launchAtMs"] is None else creator[3]),"creatorWitness",mint)
+            if ce["creatorFirstSellEvent"] is not None:
+                first=db.execute("SELECT mint,wallet,side,receipt_id FROM trade WHERE key=? AND rowid<=?",(ce["creatorFirstSellEvent"],rowid)).fetchone()
+                check(first==(mint,ce["creator"],"sell",ce["creatorFirstSellReceipt"]),"creatorFirstSell",mint)
         dd=e["priceCollapse"];cr=e["curveReserve"];dv=e["dualVault"]
         expected=[]
         if dd and dd["drop"]>=.8:expected.append("OBSERVED_SEVERE_PRICE_COLLAPSE")

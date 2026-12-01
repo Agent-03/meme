@@ -175,6 +175,42 @@ def features(rows,at):
             "tradeRateDelta5m":(len(recent)-len(prior))/300,
             "returningWallets5m":len({r["wallet"] for r in recent}&{r["wallet"] for r in prior})}
 
+def creator_evidence(rows,creator,launch,at):
+    recent=[r for r in rows if at-WINDOW<r["chain_at"]<=at]
+    sells=[r for r in recent if r["side"]=="sell"]
+    priced=collections.defaultdict(float)
+    for r in sells:
+        if r["usd"] is not None:
+            priced[r["wallet"]]+=r["usd"]
+    total=sum(priced.values())
+    exact=[r for r in rows if creator is not None and r["wallet"]==creator and r["side"]=="sell"]
+    early=[r for r in exact if launch is not None and launch<=r["chain_at"]<=launch+60000]
+    return {"creator":creator,"creatorSellObservations":len(exact) if creator else None,
+        "creatorFirstSellReceipt":exact[0]["receipt_id"] if exact else None,
+        "creatorFirstSellEvent":exact[0]["key"] if exact else None,
+        "creatorObservedSellUsd":sum(r["usd"] for r in exact if r["usd"] is not None) if creator else None,
+        "creatorUnpricedSells":sum(r["usd"] is None for r in exact) if creator else None,
+        "creatorSellsFirstMinuteObserved":len(early) if creator and launch is not None else None,
+        "largestWalletShareOfObservedPricedSells5m":max(priced.values())/total if total>0 else None,
+        "unpricedSells5m":sum(r["usd"] is None for r in sells),
+        "linkedWalletAttributionVerified":False}
+
+def launch_episode(rows,launch,at,horizon,dd):
+    if launch is None:
+        return None
+    # Event-time observations only; even a launch within the lookback does not
+    # establish uninterrupted provider coverage.
+    age=at-launch
+    if not 0<=age<=horizon:
+        return None
+    early=[r for r in rows if launch<=r["chain_at"]<=launch+60000]
+    first=peak_drawdown(early)
+    return {"launchAtMs":launch,"ageMs":age,"firstMinuteTradesObserved":len(early),
+        "firstMinuteWindowElapsed":age>=60000,"firstMinuteCollapse":first,
+        "firstMinuteSevereCollapseObserved":bool(first and first["drop"]>=DRAWDOWN),
+        "worstCollapseAfterLaunchObserved":bool(dd and dd["peakAtMs"]>=launch and dd["drop"]>=DRAWDOWN),
+        "coverageComplete":False}
+
 def rank_map(values):
     # Tie-aware empirical midrank among recently trading tokens only.
     counts=collections.Counter(values);n=len(values);seen=0;out={}
@@ -189,7 +225,7 @@ def read_population(db,at,horizon):
         cursor,checkpoint_hash=db.execute("SELECT cursor,hash FROM checkpoint WHERE id=1").fetchone()
         baseline,baseline_hash=db.execute("SELECT baseline_cursor,baseline_hash FROM risk_evidence_meta WHERE id=1").fetchone()
         rowid=db.execute("SELECT coalesce(max(rowid),0) FROM trade").fetchone()[0]
-        registry=db.execute("""SELECT r.mint,r.registered_at_ms,t.identity_source,t.launch_at,t.supply,t.complete_slot,t.quote
+        registry=db.execute("""SELECT r.mint,r.registered_at_ms,t.identity_source,t.launch_at,t.supply,t.complete_slot,t.quote,t.creator
             FROM lifecycle_registry r LEFT JOIN token t ON t.mint=r.mint ORDER BY r.mint""").fetchall()
         result=[];budget=MAX_ROWS
         for t in registry:
@@ -221,7 +257,7 @@ def read_population(db,at,horizon):
             milestones=milestone_research(rows,t["supply"],t["launch_at"]) if t["identity_source"]=="NATIVE_CREATE_EVENT" else []
             result.append({"mint":mint,"registeredAtMs":t["registered_at_ms"],"launchAtMs":t["launch_at"],"identitySource":t["identity_source"],
                 "lastTradeAtMs":last,"silenceMs":None if last is None else at-last,"features":features(rows,at),
-                "risk":risk,"riskFlags":flags,"priceCollapse":dd,"curveReserve":curve,"dualVault":dual,"vaultObservations":len(vaults),
+                "risk":risk,"riskFlags":flags,"creatorEvidence":creator_evidence(rows,t["creator"],t["launch_at"],at),"launchEpisode":launch_episode(rows,t["launch_at"],at,horizon,dd),"priceCollapse":dd,"curveReserve":curve,"dualVault":dual,"vaultObservations":len(vaults),
                 "milestones":milestones,"rugConfirmed":False,"coverageComplete":False})
         return {"projectionCursor":cursor,"checkpointHash":checkpoint_hash,"canonicalRowid":rowid,
                 "baselineCursor":baseline,"baselineHash":baseline_hash,"asOfMs":at,"horizonMs":horizon,"rowsRead":MAX_ROWS-budget,"tokens":result}
@@ -275,9 +311,9 @@ def decide(t,ranks,h,at,protected,old):
     effective=tier
     if int(tier[1])>int(previous[1]) and streak<3 and not hold and reason not in ("UNCERTAIN_OBSERVATION","RISK_REVIEW"):
         effective=previous
-    reactivated=bool(previous in ("P3","P4") and t["features"]["trades5m"]>0 and effective in ("P0","P1","P2"))
+    reactivated=bool(previous in ("P3","P4") and t["features"]["trades5m"]>0 and effective in ("P0","P1","P2") and t["lastTradeAtMs"] is not None and (prior.get("lastTradeAtMs") is None or t["lastTradeAtMs"]>prior["lastTradeAtMs"]))
     lifecycle="QUARANTINE_REVIEW" if hold else "ACTIVE" if effective in ("P0","P1") else "OBSERVATION" if effective=="P2" else "COOLING" if effective=="P3" else "DORMANT_CANDIDATE"
-    return {"mint":t["mint"],"asOfMs":at,"proposal":tier,"priority":effective,"reason":reason,"streak":streak,"activityScore":score,
+    return {"mint":t["mint"],"asOfMs":at,"lastTradeAtMs":t["lastTradeAtMs"],"proposal":tier,"priority":effective,"reason":reason,"streak":streak,"activityScore":score,
             "components":components,"reviewHold":hold,"uptimeSeconds":h["uptimeSeconds"],"coverageGaps":h["gaps"],"proposedLifecycle":lifecycle,"reactivationObserved":reactivated,
             "retirementAuthorized":False,"resourceChangeApplied":False,"suggestedRefreshMs":{"P0":1000,"P1":1000,"P2":5000,"P3":30000,"P4":60000}[effective]}
 
@@ -306,7 +342,7 @@ def persist(db,pop,h,protected,source_path):
         if prior_scan and (at<=prior_scan[0] or pop["projectionCursor"]<prior_scan[1]):
             raise ValueError("nonmonotonic scan")
         scan=db.execute("INSERT INTO scans(as_of,cursor,report) VALUES(?,?,?)",(at,pop["projectionCursor"],"{}")).lastrowid
-        counts=collections.Counter();risks=collections.Counter();milestones=collections.Counter();changes=0;reactivations=0
+        counts=collections.Counter();risks=collections.Counter();milestones=collections.Counter();launches=collections.Counter();changes=0;reactivations=0
         latest=[]
         for t in tokens:
             old=db.execute("SELECT decision,evidence FROM current WHERE mint=?",(t["mint"],)).fetchone()
@@ -323,6 +359,13 @@ def persist(db,pop,h,protected,source_path):
             db.execute("INSERT INTO current VALUES(?,?,?) ON CONFLICT(mint) DO UPDATE SET decision=excluded.decision,evidence=excluded.evidence",
                 (t["mint"],json.dumps(d,allow_nan=False),json.dumps(ev,allow_nan=False)))
             counts[d["priority"]]+=1;risks[t["risk"]]+=1;reactivations+=d["reactivationObserved"]
+            episode=t["launchEpisode"]
+            if episode is not None:
+                launches["launchesInLookback"]+=1
+                launches["firstMinuteElapsed"]+=episode["firstMinuteWindowElapsed"]
+                launches["firstMinuteCollapseObserved"]+=episode["firstMinuteSevereCollapseObserved"]
+                launches["collapseAfterLaunchObserved"]+=episode["worstCollapseAfterLaunchObserved"]
+                launches["creatorSellsFirstMinuteObserved"]+=bool(t["creatorEvidence"]["creatorSellsFirstMinuteObserved"])
             for m in t["milestones"]:
                 db.execute("""INSERT INTO milestone_observations VALUES(?,?,?,?,?,?,?,?,?)
                     ON CONFLICT(mint,pair,quote,kind,threshold,anchor_event) DO UPDATE SET last_scan=excluded.last_scan,evidence=excluded.evidence""",
@@ -333,7 +376,7 @@ def persist(db,pop,h,protected,source_path):
         report={k:v for k,v in pop.items() if k!="tokens"}
         report.update(phase=PHASE,rules=RULES,scanId=scan,health=h,registryTokens=len(tokens),activeTokens=len(active),
             priorityCounts=dict(counts),riskCounts=dict(risks),transitions=changes,reactivations=reactivations,
-            protectedRequested=len(protected),protectedRegistered=counts["P0"],
+            protectedRequested=len(protected),protectedRegistered=counts["P0"],launchEpisodeCounts=dict(launches),
             milestoneSeriesOutcomes=[{"thresholdUsd":k[0],"horizonMs":int(k[1]),"outcome":k[2],"seriesCount":v} for k,v in sorted(milestones.items())],
             coverageComplete=False,executionReady=False,enforcementEnabled=False,retirementEnabled=False,
             limitations=["Retrospective canonical observations, not causal or complete provider coverage.",

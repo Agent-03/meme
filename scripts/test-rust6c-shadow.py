@@ -36,9 +36,19 @@ class ShadowTests(unittest.TestCase):
             tm=at+i*30000;d=m.decide(t,{},health(tm),tm,set(),d)
             self.assertEqual(d["priority"],"P2" if i<2 else "P4")
         t["features"]["trades5m"]=1
+        t["lastTradeAtMs"]=at+90000
         d=m.decide(t,{},health(at+90000),at+90000,set(),d)
         self.assertTrue(d["reactivationObserved"]);self.assertEqual(d["priority"],"P2")
         self.assertFalse(d["retirementAuthorized"])
+    def test_early_launch_and_creator_witness(self):
+        rows=[row(1,100),{**row(2,1),"side":"sell"}]
+        e=m.launch_episode(rows,1000,61000,3600000,m.peak_drawdown(rows))
+        self.assertTrue(e["firstMinuteSevereCollapseObserved"])
+        self.assertTrue(e["firstMinuteWindowElapsed"])
+        c=m.creator_evidence(rows,"w",1000,61000)
+        self.assertEqual(c["creatorSellsFirstMinuteObserved"],1)
+        self.assertEqual(c["creatorFirstSellReceipt"],2)
+        self.assertIsNone(m.creator_evidence(rows,None,1000,61000)["creatorSellObservations"])
     def test_uncertain_and_protected(self):
         at=10000000;t=token(at);h=health(at);h["gaps"]=1
         self.assertEqual(m.decide(t,{},h,at,set(),None)["priority"],"P2")
