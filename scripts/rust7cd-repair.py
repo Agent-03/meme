@@ -122,7 +122,7 @@ def run(db,items,s):
         if status!="EXACT" or len(controls)<12 and status=="EXACT" and all(w["cohort"]!=list(g) for w in controls):
             v={"kind":kind,"eventKey":key,"mint":mint,"pair":pair,"receiptId":receipt,"signature":signature,"slot":slot,"chainAtMs":chain,
                "receivedAtMs":received,"side":side,"quoteSymbol":quote,"baseRaw":str(b),"eventQuoteRaw":str(q),"targetRaw":a.decimal(target),
-               "baselineStatus":status,"cohort":list(g),"reserveState":list(map(str,r)),"fields":f,
+               "baselineStatus":status,"cohort":list(g),"reserveState":list(map(str,r)),"fields":f,"nativeEventPayload":json.loads(body).get("payload"),
                "predictions":{k:a.decimal(p) for k,p in predictions.items()},
                "signedResiduals":{k:str(p-target) if p is not None and target is not None else None for k,p in predictions.items()},"feeDetails":detail}
             if status!="EXACT":exceptions.append(v)
