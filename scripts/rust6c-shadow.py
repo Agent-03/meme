@@ -446,7 +446,6 @@ def main():
             # Linux peak RSS of this worker, not Rust engine memory.
             import resource
             report["workerPeakRssBytes"]=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss*1024
-            atomic(a.output_dir/"latest.json",json.dumps(report,indent=2,allow_nan=False))
             atomic(a.output_dir/"dashboard.html",dashboard(report,latest))
             # A fresh, expiring preference document for optional metadata-only
             # scheduling. Never a token blocklist or execution authorization.

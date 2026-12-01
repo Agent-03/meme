@@ -179,7 +179,7 @@ async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut sto
         let preference=plan.as_ref().filter(|p|dir.as_ref().is_some_and(|d|p.usable(d,started,decision_at,&monitor,&intake)));
         let eligible:Vec<_>=monitor.jobs().into_iter().filter(|j|j.kind=="metadata"&&!recent.contains_key(&j.key)).collect();
         let limit=if pressure{2}else{8};
-        let baseline:Vec<_>=eligible.iter().take(limit).map(|j|j.key.clone()).collect();
+        let baseline:Vec<_>=if preference.is_some(){eligible.iter().take(limit).map(|j|j.key.clone()).collect()}else{Vec::new()};
         let cooled_available=preference.map_or(0,|p|eligible.iter().filter(|j|p.cooled(j)).count());
         let normal_available=eligible.len()-cooled_available;
         let jobs=prefer_metadata(eligible,limit,preference);

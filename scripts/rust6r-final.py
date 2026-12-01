@@ -4,7 +4,6 @@ Owns a temporary collector; shuts it down cleanly when the test finishes.
 Does not authorize retirement, trading, or broader account throttling.
 """
 import argparse
-import collections
 import contextlib
 import json
 import os
@@ -126,10 +125,17 @@ def main():
         else:raise RuntimeError("readiness deadline exceeded")
         checks["collectorReady"]=True
         live_start=time.monotonic()
+        # Explicit protected-token control: choose one real registered mint
+        # for the test only, not a recommendation or an open position.
+        with contextlib.closing(db_open(source/"meme-token-v1.sqlite")) as db:
+            protected=db.execute("SELECT t.mint FROM trade t JOIN lifecycle_registry r ON r.mint=t.mint ORDER BY t.rowid DESC LIMIT 1").fetchone()
+        if not protected:raise RuntimeError("no registered traded mint for protected control")
+        write(out/"protected-test.json",[protected[0]])
+        results["protectedTestMint"]=protected[0]
         # Over 65 minutes allows one-hour P4 eligibility and demotion repetition.
         worker=launch("shadow",[sys.executable,APP/"scripts/rust6c-shadow.py","--directory",source,"--output-dir",shadow_dir,
-            "--samples",str(a.seconds//30+1),"--interval","30","--lookback-minutes","60"])
-        previous=None;first=None;next_print=0;performed_research=False
+            "--samples",str(a.seconds//30+1),"--interval","30","--lookback-minutes","60","--protected",out/"protected-test.json"])
+        previous=None;first=None;next_print=0;performed_research=False;last_progress=live_start
         while True:
             if engine.poll() is not None:raise RuntimeError("collector exited during observation")
             elapsed=time.monotonic()-live_start
@@ -141,6 +147,8 @@ def main():
             if first is None:first=sample
             if not sample["healthy"] or sample["capacityEvictions"] or sample["gaps"]!=first["gaps"] or (previous and (sample["uptimeSeconds"]<previous["uptimeSeconds"] or sample["cursor"]<previous["cursor"])):
                 raise RuntimeError("live continuity gate failed")
+            if previous is None or sample["cursor"]>previous["cursor"]:last_progress=time.monotonic()
+            if time.monotonic()-last_progress>60:raise RuntimeError("projection cursor stopped advancing for 60 seconds")
             previous=sample
             if elapsed>=next_print:
                 print("LIVE",round(elapsed),"seconds cursor",sample["cursor"],flush=True);next_print+=60
@@ -176,15 +184,20 @@ def main():
         # a cohort if live behavior never produced one.
         with contextlib.closing(db_open(shadow_dir/"shadow.sqlite")) as sh:
             reports=[json.loads(v[0]) for v in sh.execute("SELECT report FROM scans ORDER BY id")]
+            protected_decision=sh.execute("SELECT decision FROM current WHERE mint=?",(protected[0],)).fetchone()
         results["shadowObservation"]={"scans":len(reports),"p4EverObserved":any(v["priorityCounts"].get("P4",0)>0 for v in reports),
             "reactivationEvents":sum(v["reactivations"] for v in reports),
             "maxPriorityP4":max((v["priorityCounts"].get("P4",0) for v in reports),default=0)}
+        checks["protectedPriorityObserved"]=bool(protected_decision and json.loads(protected_decision[0])["priority"]=="P0" and all(v["priorityCounts"].get("P0",0)==1 for v in reports))
         # Worker has finished; its last plan must become stale while the
         # engine remains alive. Observe fallback rather than deleting files.
         before=telemetry(out/"engine.log")
         deadline=time.monotonic()+150
         while time.monotonic()<deadline:
             if engine.poll() is not None:raise RuntimeError("engine exited during expiry test")
+            status=get("status");ing=get("ingestion");hot=get("hot-memory")
+            if not (status["collectionReady"] and status["tokenIndexHealthy"] and ing["connected"] and hot["healthy"] and hot["seeded"]) or ing["coverageGaps"]!=first["gaps"] or hot["capacityEvictions"]:
+                raise RuntimeError("collector health changed during metadata expiry test")
             after=telemetry(out/"engine.log")
             if after and not after[-1]["active"] and after[-1]["fallback_cycles"]>(before[-1]["fallback_cycles"] if before else 0) and time.time_ns()//1_000_000-final["asOfMs"]>60000:break
             time.sleep(5)
