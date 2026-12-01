@@ -4,6 +4,7 @@ import argparse
 import collections
 import contextlib
 import html
+import fcntl
 import json
 import math
 import os
@@ -44,13 +45,13 @@ def health():
         with urllib.request.urlopen("http://127.0.0.1:8788"+path,timeout=5) as response:
             return json.load(response)
     s=get("/api/mi/status");i=get("/api/mi/ingestion");h=get("/api/mi/hot-memory")
-    return {"sampledAtMs":now(),"uptimeSeconds":s["uptimeSeconds"],"ready":s["collectionReady"] and i["connected"] and h["healthy"] and h["seeded"],
+    return {"sampledAtMs":now(),"uptimeSeconds":s["uptimeSeconds"],"ready":s["collectionReady"] and s["tokenIndexHealthy"] and i["connected"] and h["healthy"] and h["seeded"],
             "gaps":i["coverageGaps"],"lastGapAtMs":i.get("lastGapAtMs"),"capacityEvictions":h["capacityEvictions"],
             "lastMarketAtMs":i.get("lastMarketAtMs"),"coverageComplete":False}
 
 def healthy_span(h,at,span):
     return bool(h["ready"] and h["capacityEvictions"]==0 and h["uptimeSeconds"]*1000>=span
-        and (h["lastGapAtMs"] is None or h["lastGapAtMs"]<=at-span)
+        and ((h["gaps"]==0 and h["lastGapAtMs"] is None) or (h["lastGapAtMs"] is not None and h["lastGapAtMs"]<=at-span))
         and h["lastMarketAtMs"] is not None and 0<=at-h["lastMarketAtMs"]<=5000
         and 0<=at-h["sampledAtMs"]<=10000)
 
@@ -269,15 +270,15 @@ def decide(t,ranks,h,at,protected,old):
         tier="P2";reason="PERSISTENT_RISK_REVIEW";streak=1
     # Demotions require three repeated, closely spaced proposals. Promotion
     # is immediate on new observed activity, uncertainty or protection.
-    if not old or at-prior.get("asOfMs",0)>90000 or not healthy_span(h,at,2*WINDOW):
+    if not old or not 0<at-prior.get("asOfMs",0)<=90000 or not healthy_span(h,at,2*WINDOW) or h["uptimeSeconds"]<prior.get("uptimeSeconds",0) or h["gaps"]!=prior.get("coverageGaps"):
         streak=1
     effective=tier
-    if old and int(tier[1])>int(previous[1]) and streak<3 and not hold:
+    if int(tier[1])>int(previous[1]) and streak<3 and not hold:
         effective=previous
     reactivated=bool(previous in ("P3","P4") and t["features"]["trades5m"]>0 and effective in ("P0","P1","P2"))
     lifecycle="QUARANTINE_REVIEW" if hold else "ACTIVE" if effective in ("P0","P1") else "OBSERVATION" if effective=="P2" else "COOLING" if effective=="P3" else "DORMANT_CANDIDATE"
     return {"mint":t["mint"],"asOfMs":at,"proposal":tier,"priority":effective,"reason":reason,"streak":streak,"activityScore":score,
-            "components":components,"reviewHold":hold,"proposedLifecycle":lifecycle,"reactivationObserved":reactivated,
+            "components":components,"reviewHold":hold,"uptimeSeconds":h["uptimeSeconds"],"coverageGaps":h["gaps"],"proposedLifecycle":lifecycle,"reactivationObserved":reactivated,
             "retirementAuthorized":False,"resourceChangeApplied":False,"suggestedRefreshMs":{"P0":1000,"P1":1000,"P2":5000,"P3":30000,"P4":60000}[effective]}
 
 SCHEMA="""
@@ -286,6 +287,7 @@ CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY,as_of INTEGER NOT NULL U
 CREATE TABLE IF NOT EXISTS current(mint TEXT PRIMARY KEY,decision TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS transitions(id INTEGER PRIMARY KEY,scan INTEGER NOT NULL,mint TEXT NOT NULL,previous TEXT,decision TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS transitions_mint ON transitions(mint,id);
+CREATE TABLE IF NOT EXISTS milestone_observations(mint TEXT NOT NULL,pair TEXT NOT NULL,quote TEXT NOT NULL,kind TEXT NOT NULL,threshold INTEGER NOT NULL,anchor_event TEXT NOT NULL,first_scan INTEGER NOT NULL,last_scan INTEGER NOT NULL,evidence TEXT NOT NULL,PRIMARY KEY(mint,pair,quote,kind,threshold,anchor_event));
 """
 def persist(db,pop,h,protected,source_path):
     at=pop["asOfMs"];tokens=pop["tokens"]
@@ -322,6 +324,9 @@ def persist(db,pop,h,protected,source_path):
                 (t["mint"],json.dumps(d,allow_nan=False),json.dumps(ev,allow_nan=False)))
             counts[d["priority"]]+=1;risks[t["risk"]]+=1;reactivations+=d["reactivationObserved"]
             for m in t["milestones"]:
+                db.execute("""INSERT INTO milestone_observations VALUES(?,?,?,?,?,?,?,?,?)
+                    ON CONFLICT(mint,pair,quote,kind,threshold,anchor_event) DO UPDATE SET last_scan=excluded.last_scan,evidence=excluded.evidence""",
+                    (t["mint"],m["pair"],m["quote"],m["priceKind"],m["thresholdUsd"],m["anchorEvent"],scan,scan,json.dumps(m,allow_nan=False)))
                 for horizon,o in m["outcomes"].items():
                     milestones[(m["thresholdUsd"],horizon,"LEFT_CENSORED" if m["leftCensored"] else o["outcome"])]+=1
             latest.append({"decision":d,"evidence":ev})
@@ -385,7 +390,8 @@ def main():
     path=a.output_dir/"shadow.sqlite"
     if path.is_symlink():
         p.error("unsafe shadow database")
-    with contextlib.closing(sqlite3.connect(path,timeout=5)) as out,contextlib.closing(source(a.directory)) as db:
+    with (a.output_dir/"shadow.lock").open("a") as lock,contextlib.closing(sqlite3.connect(path,timeout=5)) as out,contextlib.closing(source(a.directory)) as db:
+        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
         out.execute("PRAGMA journal_mode=WAL")
         out.execute("PRAGMA synchronous=FULL")
         out.executescript(SCHEMA)

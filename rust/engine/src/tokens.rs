@@ -65,7 +65,7 @@ INSERT INTO risk_evidence_meta SELECT 1,cursor,hash,0 FROM checkpoint WHERE id=1
 CREATE TABLE vault_history(receipt_id INTEGER PRIMARY KEY,pool TEXT NOT NULL,mint TEXT NOT NULL,quote TEXT NOT NULL,
  base_raw TEXT NOT NULL,quote_raw TEXT NOT NULL,slot INTEGER NOT NULL,received INTEGER NOT NULL);
 CREATE INDEX vault_history_pool_time ON vault_history(pool,received,slot,receipt_id);
-CREATE INDEX vault_history_time ON vault_history(received,mint);
+CREATE INDEX vault_history_mint_time ON vault_history(mint,received,slot,receipt_id);
 PRAGMA user_version=6;
 "#;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
