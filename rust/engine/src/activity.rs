@@ -117,10 +117,19 @@ struct TokenActivity{
     observation_state:&'static str,identity_evidence_available:bool,quote_supported:Option<bool>,
     windows:BTreeMap<&'static str,Window>,coverage_complete:bool,retirement_eligible:bool,
 }
+struct Registration{
+    monitoring:String,
+    registered:i64,
+    registration:i64,
+    source:Option<String>,
+    launch:Option<i64>,
+    last_seen:Option<i64>,
+    quote:Option<String>,
+}
 fn read_token(db:&Connection,mint:String,asof:i64,rowid:i64,remaining:&mut usize)->Result<TokenActivity>{
-    let (monitoring,registered,registration,source,launch,last_seen,quote):(String,i64,i64,Option<String>,Option<i64>,Option<i64>,Option<String>)=
+    let Registration{monitoring,registered,registration,source,launch,last_seen,quote}=
         db.query_row("SELECT r.monitoring_state,r.registered_at_ms,r.registration_cursor,t.identity_source,t.launch_at,t.last_seen,t.quote FROM lifecycle_registry r LEFT JOIN token t ON t.mint=r.mint WHERE r.mint=?1",[&mint],
-        |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
+        |r|Ok(Registration{monitoring:r.get(0)?,registered:r.get(1)?,registration:r.get(2)?,source:r.get(3)?,launch:r.get(4)?,last_seen:r.get(5)?,quote:r.get(6)?}))?;
     let last:Option<i64>=db.query_row("SELECT max(chain_at) FROM trade WHERE mint=?1 AND chain_at<=?2 AND rowid<=?3",params![mint,asof,rowid],|r|r.get(0))?;
     let mut stmt=db.prepare_cached("SELECT chain_at,wallet,side,quote_symbol,pair,price_kind,price_quote,usd,quote_raw,base_raw FROM trade
         WHERE mint=?1 AND chain_at>?2 AND chain_at<=?3 AND rowid<=?4 ORDER BY chain_at,slot,receipt_id,ordinal,key LIMIT ?5")?;
