@@ -37,6 +37,11 @@ fn manifest(db:&Connection,source_path:PathBuf)->Result<Manifest>{
     parse_hash(&first_source_hash)?;if let Some(h)=&initial_hash{parse_hash(h)?;}
     Ok(Manifest{format:LIVE_FORMAT.into(),source_path,source_app_id:0x4d525533,initial_after,initial_hash,first_source_id,first_source_hash})
 }
+const LOCATOR_MIGRATION:&str=r#"
+CREATE TABLE packed_frame(first_id INTEGER PRIMARY KEY REFERENCES segment(first_id),name TEXT NOT NULL,
+ offset INTEGER NOT NULL,length INTEGER NOT NULL);
+PRAGMA user_version=2;
+"#;
 fn open_locator(directory:&Path)->Result<Connection>{
     let p=directory.join(LOCATOR);
     let existed=crate::safe_file(&p)?;
@@ -44,12 +49,14 @@ fn open_locator(directory:&Path)->Result<Connection>{
     let mut db=Connection::open(&p)?;
     db.busy_timeout(Duration::from_secs(5))?;
     if !existed{let tx=db.transaction()?;tx.execute_batch(LOCATOR_SCHEMA)?;tx.commit()?;}
-    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP
-        &&db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==1,"foreign locator schema")?;
+    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP,"foreign locator schema")?;
+    let version:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
+    if version==1{let tx=db.transaction()?;tx.execute_batch(LOCATOR_MIGRATION)?;tx.commit()?;}
+    else{require(version==2,"foreign locator schema")?;}
     let mode:String=db.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0))?;require(mode=="wal","locator WAL unavailable")?;
     // The locator is not evidence. It is published only after archive fsync
     // and is checked/reconstructed against the entire chain before startup.
-    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=4096;")?;
+    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=0;")?;
     Ok(db)
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -61,6 +68,10 @@ fn pointer(s:&Segment,previous_hash:[u8;32],events:u64)->Pointer{
     Pointer{first:s.info.first_id,last:s.info.last_id,previous:s.info.previous_id,previous_hash:hex::encode(previous_hash),
         digest:hex::encode(s.digest),events,stored:s.info.stored_bytes}
 }
+fn packed_location(db:&Connection,first:u64)->Result<Option<pack::Location>>{
+    Ok(db.prepare_cached("SELECT name,offset,length FROM packed_frame WHERE first_id=?1")?
+        .query_row([first],|r|Ok(pack::Location{name:r.get(0)?,offset:r.get(1)?,length:r.get(2)?})).optional()?)
+}
 fn index_segment(tx:&Transaction<'_>,s:&Segment,previous_hash:[u8;32],events:u64)->Result<()>{
     require(s.info.first_id==s.info.previous_id.checked_add(1).ok_or_else(||invalid("ID overflow"))?
         &&s.info.last_id-s.info.first_id+1==s.records.len() as u64,"noncontiguous live segment")?;
@@ -68,6 +79,7 @@ fn index_segment(tx:&Transaction<'_>,s:&Segment,previous_hash:[u8;32],events:u64
     let old=tx.query_row("SELECT first_id,last_id,previous_id,previous_hash,digest,events,stored_bytes FROM segment WHERE first_id=?1",[p.first],pointer_row).optional()?;
     if let Some(old)=old{
         require(old==p,"locator segment mismatch")?;
+        require(packed_location(tx,p.first)?==s.packed,"packed locator mismatch")?;
         let mut q=tx.prepare_cached("SELECT id,sha256,segment_first FROM location WHERE id BETWEEN ?1 AND ?2 ORDER BY id")?;
         let mut rows=q.query(params![p.first,p.last])?;
         for r in &s.records{
@@ -77,6 +89,7 @@ fn index_segment(tx:&Transaction<'_>,s:&Segment,previous_hash:[u8;32],events:u64
         require(rows.next()?.is_none(),"extra locator receipt")?;
     }else{
         tx.execute("INSERT INTO segment VALUES(?1,?2,?3,?4,?5,?6,?7)",params![p.first,p.last,p.previous,p.previous_hash,p.digest,p.events,p.stored])?;
+        if let Some(loc)=&s.packed{tx.execute("INSERT INTO packed_frame VALUES(?1,?2,?3,?4)",params![p.first,loc.name,loc.offset,loc.length])?;}
         let mut q=tx.prepare_cached("INSERT INTO location VALUES(?1,?2,?3)")?;
         for r in &s.records{q.execute(params![r.id,hex::encode(r.sha),p.first])?;}
     }
@@ -88,18 +101,36 @@ fn decoded_events(s:&Segment)->Result<u64>{
 fn check_catalog(db:&Connection,scan:&Scan)->Result<()>{
     let n:u64=db.query_row("SELECT count(*) FROM location",[],|r|r.get(0))?;
     let segments:u64=db.query_row("SELECT count(*) FROM segment",[],|r|r.get(0))?;
-    require(n==scan.records&&segments==scan.segments,"locator contains extra/missing objects")?;
+    let packed:u64=db.query_row("SELECT count(*) FROM packed_frame",[],|r|r.get(0))?;
+    require(n==scan.records&&segments==scan.segments&&packed==scan.packed_frames,"locator contains extra/missing objects")?;
     let bad:u64=db.query_row("SELECT count(*) FROM pragma_foreign_key_check",[],|r|r.get(0))?;
     require(bad==0,"locator foreign key failure")
+}
+// A negative lookup can skip a random read on the frozen 14GiB legacy
+// database. Positives always use exact SQLite uniqueness checks. Both filters
+// are populated from all stored hashes before serving; never authoritative.
+const BLOOM_WORDS:usize=2*1024*1024;
+struct Bloom{bits:Vec<u64>}
+impl Bloom{
+    fn new()->Self{Self{bits:vec![0;BLOOM_WORDS]}}
+    fn indexes(h:&[u8;32])->impl Iterator<Item=usize>{
+        let a=u64::from_be_bytes(h[..8].try_into().expect("hash"));
+        let b=u64::from_be_bytes(h[8..16].try_into().expect("hash"))|1;
+        (0..5).map(move|i|a.wrapping_add(b.wrapping_mul(i)) as usize%(BLOOM_WORDS*64))
+    }
+    fn insert(&mut self,h:&[u8;32]){for i in Self::indexes(h){self.bits[i/64]|=1_u64<<(i%64);}}
+    fn maybe(&self,h:&[u8;32])->bool{Self::indexes(h).all(|i|self.bits[i/64]&(1_u64<<(i%64))!=0)}
 }
 pub(crate) struct Writer{
     archive:Archive,legacy:Connection,locator:Connection,_lock:File,
     base_receipts:u64,base_events:u64,events:u64,bytes:u64,
+    packs:pack::Writer,pack_files:u64,packed_frames:u64,partial_tail_bytes:u64,
+    legacy_filter:Bloom,live_filter:Bloom,profile:crate::ArchiveProfile,
 }
 impl Writer{
     pub(crate) fn open(directory:&Path)->std::result::Result<Self,StorageError>{Self::open_inner(directory).map_err(convert)}
     fn open_inner(directory:&Path)->Result<Self>{
-        let directory=directory.canonicalize()?;
+        let started=Instant::now();let directory=directory.canonicalize()?;
         let lock_path=directory.join("meme-rust-writer.lock");crate::safe_file(&lock_path)?;
         let lock=OpenOptions::new().read(true).write(true).create(true).truncate(false).open(lock_path)?;
         fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|StorageError::Locked)?;
@@ -114,44 +145,63 @@ impl Writer{
         // A fully published, checksum-valid contiguous orphan tail is original
         // live evidence (not a historical copy) and may be adopted.
         let mut previous_hash=ZERO;let mut events=0_u64;
-        let tx=locator.transaction()?;
+        let mut live_filter=Bloom::new();let mut legacy_filter=Bloom::new();
+        {let mut q=legacy.prepare("SELECT sha256 FROM receipts ORDER BY sha256")?;let mut rows=q.query([])?;
+         while let Some(r)=rows.next()?{legacy_filter.insert(&parse_hash(&r.get::<_,String>(0)?)?);}}
+        // Repair each missing frame incrementally; if interrupted, the next
+        // restart checks the committed prefix and resumes idempotently.
+        let mut repaired=0_u64;let mut checked=0_u64;
         let scan=archive.scan(true,|s|{
             let n=decoded_events(s)?;
-            index_segment(&tx,s,previous_hash,n)?;
+            for r in &s.records{live_filter.insert(&r.sha);}
+            let exists:bool=locator.query_row("SELECT EXISTS(SELECT 1 FROM segment WHERE first_id=?1)",[s.info.first_id],|r|r.get(0))?;
+            if exists{checked+=1;}
+            // Do not expose an orphan to readers before head adoption. No
+            // readers exist until Store::open_archive returns successfully.
+            let tx=locator.transaction()?;
+            index_segment(&tx,s,previous_hash,n)?;tx.commit()?;
+            if !exists{repaired+=1;}
             events+=n;previous_hash=s.digest;Ok(())
         })?;
-        check_catalog(&tx,&scan)?;
+        check_catalog(&locator,&scan)?;
         if scan.uncommitted_segments>0{archive.advance_head(Head::from_scan(&scan))?;}
-        tx.commit()?;
         let (base_receipts,base_events)=crate::counts(&legacy)?;
-        Ok(Self{archive,legacy,locator,_lock:lock,base_receipts,base_events,events,bytes:scan.stored_bytes})
+        let packs=pack::Writer::open(&archive.root)?;
+        let profile=crate::ArchiveProfile{startup_ms:started.elapsed().as_secs_f64()*1000.0,startup_checked_frames:checked,startup_repaired_frames:repaired,..Default::default()};
+        Ok(Self{archive,legacy,locator,_lock:lock,base_receipts,base_events,events,bytes:scan.stored_bytes,
+            packs,pack_files:scan.pack_files,packed_frames:scan.packed_frames,partial_tail_bytes:scan.partial_tail_bytes,legacy_filter,live_filter,profile})
     }
     pub(crate) fn counts(&self)->(u64,u64){(self.base_receipts+self.archive.head.records,self.base_events+self.events)}
     pub(crate) fn metrics(&self,m:&mut Metrics){
         m.archive_receipts=self.archive.head.records;m.archive_segments=self.archive.head.segments;
         m.archive_bytes=self.bytes;m.legacy_high_water=self.archive.manifest.initial_after;
         m.archive_high_water=self.archive.head.last_id;
+        m.archive_pack_files=self.pack_files;m.archive_packed_frames=self.packed_frames;m.archive_partial_tail_bytes=self.partial_tail_bytes;m.archive_profile=self.profile.clone();
     }
     pub(crate) fn write(&mut self,batch:Vec<Prepared>)->std::result::Result<(Commit,f64,f64),StorageError>{
         self.write_inner(batch).map_err(convert)
     }
     fn write_inner(&mut self,batch:Vec<Prepared>)->Result<(Commit,f64,f64)>{
-        let mut result=Commit::default();let mut seen=HashSet::new();let mut items=Vec::new();
+        let dedup_time=Instant::now();let mut result=Commit::default();let mut seen=HashSet::new();let mut items=Vec::new();
         let mut id=self.archive.head.last_id;
         let mut lookup=self.locator.prepare_cached("SELECT id FROM location WHERE sha256=?1")?;
         let mut old=self.legacy.prepare_cached("SELECT id FROM receipts WHERE sha256=?1")?;
         for p in batch{
-            if !seen.insert(p.hash.clone())||lookup.query_row([&p.hash],|r|r.get::<_,u64>(0)).optional()?.is_some()
-                ||old.query_row([&p.hash],|r|r.get::<_,u64>(0)).optional()?.is_some(){
+            let sha=parse_hash(&p.hash)?;
+            let duplicate=if !seen.insert(p.hash.clone()){true}else{
+                let in_live=if self.live_filter.maybe(&sha){self.profile.live_exact_lookups+=1;lookup.query_row([&p.hash],|r|r.get::<_,u64>(0)).optional()?.is_some()}else{self.profile.live_negative_skips+=1;false};
+                if in_live{true}else if self.legacy_filter.maybe(&sha){self.profile.legacy_exact_lookups+=1;old.query_row([&p.hash],|r|r.get::<_,u64>(0)).optional()?.is_some()}else{self.profile.legacy_negative_skips+=1;false}
+            };
+            if duplicate{
                 result.duplicate_receipts+=1;continue;
             }
             id=id.checked_add(1).filter(|n|*n<=i64::MAX as u64).ok_or_else(||invalid("receipt ID overflow"))?;
             let n=p.events.len() as u64;
             result.inserted_receipts+=1;result.inserted_events+=n;
             result.malformed_receipts+=u64::from(p.status=="MALFORMED");result.rejected_events+=p.rejected as u64;
-            items.push((Record{id,sha:parse_hash(&p.hash)?,raw:p.raw},n));
+            items.push((Record{id,sha,raw:p.raw},n));
         }
-        drop(lookup);drop(old);
+        drop(lookup);drop(old);self.profile.dedup.record(dedup_time);
         let mut archive_ms=0.0;let mut locator_ms=0.0;
         let mut iter=items.into_iter().peekable();
         while iter.peek().is_some(){
@@ -162,18 +212,28 @@ impl Writer{
             }
             require(!records.is_empty(),"live segment bound")?;
             let time=Instant::now();let previous=self.archive.head.last_id;let prev_hash=parse_hash(&self.archive.head.plain_sha256)?;
+            let stage=Instant::now();
             let body=encode_body(previous,prev_hash,&records)?;let data=encode_file(&body)?;
-            let name=filename(records[0].id,records.last().expect("nonempty").id);
-            atomic_create(&self.archive.root,&name,&data)?;
-            let segment=read_segment(&self.archive.root.join(&name),previous,prev_hash)?;
+            self.profile.encode.record(stage);
+            let stage=Instant::now();
+            let (loc,created)=self.packs.append_profiled(&self.archive.root,records[0].id,&data)?;
+            self.profile.append_sync.record(stage);
+            self.pack_files+=u64::from(created);
+            let stage=Instant::now();
+            let segment=pack::read(&self.archive.root,&loc,previous,prev_hash)?;
             require(segment.records.len()==records.len()&&segment.records.iter().zip(&records).all(|(a,b)|a.id==b.id&&a.sha==b.sha&&a.raw==b.raw),"live archive readback mismatch")?;
+            self.profile.readback.record(stage);
+            let stage=Instant::now();
             self.archive.advance_head(Head{last_id:segment.info.last_id,plain_sha256:hex::encode(segment.digest),
                 records:self.archive.head.records+records.len() as u64,segments:self.archive.head.segments+1})?;
+            self.profile.head_sync.record(stage);
             archive_ms+=time.elapsed().as_secs_f64()*1000.0;
             let time=Instant::now();let tx=self.locator.transaction()?;
-            index_segment(&tx,&segment,prev_hash,events)?;tx.commit()?;
+            index_segment(&tx,&segment,prev_hash,events)?;
+            self.profile.locator_insert.record(time);let stage=Instant::now();tx.commit()?;self.profile.locator_commit.record(stage);
             locator_ms+=time.elapsed().as_secs_f64()*1000.0;
-            self.events+=events;self.bytes+=segment.info.stored_bytes;
+            for r in &segment.records{self.live_filter.insert(&r.sha);}
+            self.events+=events;self.bytes+=segment.info.stored_bytes;self.packed_frames+=1;
         }
         // All records are durable before the caller receives acknowledgement.
         // Any error after a partial batch fails the writer; restart reconciles
@@ -230,7 +290,7 @@ impl Reader{
             let path=directory.join(LOCATOR);regular(&path)?;
             let c=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
             c.busy_timeout(Duration::from_secs(5))?;c.execute_batch("PRAGMA query_only=ON;")?;
-            require(c.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==1,"foreign locator")?;
+            require(c.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&c.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==2,"foreign locator")?;
             Some(c)
         }else{None};
         Ok(Self{legacy,locator,root,boundary,cache:RefCell::new(None)})
@@ -250,7 +310,9 @@ impl Reader{
                 [cursor],pointer_row).optional()?.ok_or_else(||invalid("published locator range missing"))?;
             require(p.first<=cursor as u64+1&&p.last>cursor as u64,"locator replay discontinuity")?;
             if cache.as_ref().is_none_or(|s|s.info.first_id!=p.first){
-                let s=read_segment(&self.root.join(filename(p.first,p.last)),p.previous,parse_hash(&p.previous_hash)?)?;
+                let previous_hash=parse_hash(&p.previous_hash)?;
+                let s=if let Some(loc)=packed_location(locator,p.first)?{pack::read(&self.root,&loc,p.previous,previous_hash)?}
+                    else{read_segment(&self.root.join(filename(p.first,p.last)),p.previous,previous_hash)?};
                 require(hex::encode(s.digest)==p.digest,"locator segment hash mismatch")?;*cache=Some(s);
             }
             let s=cache.as_ref().expect("segment loaded");
@@ -303,7 +365,7 @@ pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
     let path=directory.join(LOCATOR);regular(&path)?;
     let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
-    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==1,"foreign locator")?;
+    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP&&db.pragma_query_value(None,"user_version",|r|r.get::<_,i64>(0))?==2,"foreign locator")?;
     let started=Instant::now();let mut previous=ZERO;let mut events=0_u64;
     let scan=archive.scan(false,|s|{
         let n=decoded_events(s)?;
@@ -319,6 +381,7 @@ pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
         "legacyHighWater":initial.initial_after,"archiveHighWater":scan.last_id,
         "archiveReceipts":scan.records,"archiveSegments":scan.segments,"archiveBytes":scan.stored_bytes,
         "decodedEvents":events,"pendingFiles":scan.pending_files,"uncommittedSegments":scan.uncommitted_segments,
+        "packFiles":scan.pack_files,"packedFrames":scan.packed_frames,"partialTailBytes":scan.partial_tail_bytes,
         "elapsedSeconds":started.elapsed().as_secs_f64(),
         "fullLegacyHashScanPerformed":false,"liveProviderCoverageVerified":false}))
 }
@@ -340,6 +403,7 @@ mod tests{
         let next=reader.receipts_after(1).unwrap();assert_eq!(next.iter().map(|r|r.id).collect::<Vec<_>>(),vec![2,3]);
         assert_eq!(reader.id_by_hash(&hex::encode(hash(b"new"))).unwrap(),Some(2));
         assert!(writer.verify().unwrap().passed);
+        assert!(writer.packed_frames>0);assert_eq!(writer.pack_files,1);
         assert_eq!(reader.legacy.high_water().unwrap(),1);
         drop(reader);drop(writer);
         let mut writer=Writer::open(dir.path()).unwrap();

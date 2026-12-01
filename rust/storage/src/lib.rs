@@ -180,6 +180,24 @@ impl Commit {
         self.rejected_events += other.rejected_events;
     }
 }
+#[derive(Clone,Debug,Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ArchiveStage{pub samples:u64,pub total_ms:f64,pub max_ms:f64,pub buckets:[u64;11]}
+impl ArchiveStage{
+    pub(crate) fn record(&mut self,start:Instant){
+        let ms=start.elapsed().as_secs_f64()*1000.0;
+        let i=[1.0,5.0,10.0,25.0,50.0,100.0,250.0,500.0,1000.0,5000.0].iter().position(|b|ms<=*b).unwrap_or(10);
+        self.samples+=1;self.total_ms+=ms;self.max_ms=self.max_ms.max(ms);self.buckets[i]+=1;
+    }
+}
+#[derive(Clone,Debug,Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct ArchiveProfile{
+    pub startup_ms:f64,pub startup_checked_frames:u64,pub startup_repaired_frames:u64,
+    pub legacy_exact_lookups:u64,pub legacy_negative_skips:u64,pub live_exact_lookups:u64,pub live_negative_skips:u64,
+    pub dedup:ArchiveStage,pub encode:ArchiveStage,pub append_sync:ArchiveStage,pub readback:ArchiveStage,
+    pub head_sync:ArchiveStage,pub locator_insert:ArchiveStage,pub locator_commit:ArchiveStage,
+}
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Metrics {
@@ -213,6 +231,8 @@ pub struct Metrics {
     pub max_checkpoint_ms: f64,
     pub archive_receipts:u64,pub archive_segments:u64,pub archive_bytes:u64,pub legacy_high_water:u64,pub archive_high_water:u64,
     pub total_archive_publish_ms:f64,pub max_archive_publish_ms:f64,pub total_locator_write_ms:f64,
+    pub archive_pack_files:u64,pub archive_packed_frames:u64,pub archive_partial_tail_bytes:u64,pub archive_profile:ArchiveProfile,
+    pub locator_checkpoint_runs:u64,pub locator_checkpoint_errors:u64,pub locator_checkpoint_busy:u64,pub locator_wal_bytes:u64,pub locator_max_checkpoint_ms:f64,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -304,7 +324,17 @@ impl Store {
                 let mut writer=match archive::live::Writer::open(&opts.directory){Ok(w)=>w,Err(e)=>{let _=ready_tx.send(Err(e));return Ok(());}};
                 {let mut m=writer_metrics.lock().unwrap_or_else(|p|p.into_inner());let (r,e)=writer.counts();m.committed_receipts=r;m.committed_events=e;m.healthy=true;writer.metrics(&mut m);}
                 if ready_tx.send(Ok(())).is_err(){return Ok(());}
-                let result=writer_loop(&mut writer,rx,enrichment_rx,&writer_metrics);
+                let finished=AtomicBool::new(false);
+                let result=thread::scope(|scope|{
+                    // RAII stop also handles an unexpected writer unwind.
+                    struct Stop<'a>(&'a AtomicBool);
+                    impl Drop for Stop<'_>{fn drop(&mut self){self.0.store(true,Ordering::Release);}}
+                    let guard=Stop(&finished);
+                    let checkpoint=scope.spawn(||locator_checkpoint_loop(&opts.directory,&writer_metrics,&finished));
+                    let result=writer_loop(&mut writer,rx,enrichment_rx,&writer_metrics);
+                    drop(guard);checkpoint.join().map_err(|_|StorageError::Panicked)?;
+                    result
+                });
                 let mut m=writer_metrics.lock().unwrap_or_else(|p|p.into_inner());m.healthy=false;if result.is_err(){m.error=Some("ARCHIVE_WRITER_FAILED");}
                 return result;
             }
@@ -499,6 +529,25 @@ fn checkpoint_loop(directory:&Path,metrics:&Mutex<Metrics>,stop:&AtomicBool){
             Ok((busy,log,done))=>{m.wal_frames=log;m.checkpointed_frames=done;if busy!=0{m.checkpoint_busy+=1;}},
             Err(_)=>m.checkpoint_errors+=1,
         }
+    }
+}
+// Passive locator checkpoints are no longer triggered inside a live batch.
+// Derived WAL only; the raw archive remains independently fsynced.
+fn locator_checkpoint_loop(directory:&Path,metrics:&Mutex<Metrics>,stop:&AtomicBool){
+    let path=directory.join(archive::live::LOCATOR);
+    let Ok(conn)=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)else{metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_checkpoint_errors+=1;return;};
+    if conn.execute_batch("PRAGMA busy_timeout=250; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;").is_err(){metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_checkpoint_errors+=1;return;}
+    let wal=directory.join(format!("{}-wal",archive::live::LOCATOR));
+    while !stop.load(Ordering::Acquire){
+        for _ in 0..10{if stop.load(Ordering::Acquire){return;}thread::sleep(Duration::from_millis(100));}
+        let size=fs::metadata(&wal).map(|m|m.len()).unwrap_or(0);
+        metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_wal_bytes=size;
+        if size<8*1024*1024{continue;}
+        let start=Instant::now();
+        let result=conn.query_row("PRAGMA wal_checkpoint(PASSIVE)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)));
+        let mut m=metrics.lock().unwrap_or_else(|p|p.into_inner());
+        m.locator_checkpoint_runs+=1;m.locator_max_checkpoint_ms=m.locator_max_checkpoint_ms.max(start.elapsed().as_secs_f64()*1000.0);
+        match result{Ok((busy,log,done))=>{if busy!=0||log>done{m.locator_checkpoint_busy+=1;}},Err(_)=>m.locator_checkpoint_errors+=1}
     }
 }
 trait Backend{

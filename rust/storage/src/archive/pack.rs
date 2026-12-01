@@ -74,9 +74,12 @@ impl Writer{
         }
         Ok(Self{active:None,generation})
     }
-    pub fn append(&mut self,root:&Path,first:u64,data:&[u8])->Result<Location>{
+    #[cfg(test)]
+    pub fn append(&mut self,root:&Path,first:u64,data:&[u8])->Result<Location>{Ok(self.append_profiled(root,first,data)?.0)}
+    pub fn append_profiled(&mut self,root:&Path,first:u64,data:&[u8])->Result<(Location,bool)>{
         let len=data.len() as u64;require((FILE_HEADER as u64..=MAX_FRAME).contains(&len),"pack append bounds")?;
-        if self.active.as_ref().is_none_or(|a|a.frames>=TARGET_FRAMES||a.bytes+PREFIX+len>TARGET_BYTES){
+        let created=self.active.as_ref().is_none_or(|a|a.frames>=TARGET_FRAMES||a.bytes+PREFIX+len>TARGET_BYTES);
+        if created{
             self.generation=self.generation.checked_add(1).ok_or_else(||invalid("pack generation overflow"))?;
             let name=name(first,self.generation);
             let mut bytes=Vec::with_capacity(HEADER as usize);bytes.extend_from_slice(PACK_MAGIC);
@@ -93,7 +96,7 @@ impl Writer{
         a.file.write_all(FRAME_MAGIC)?;a.file.write_all(&len.to_be_bytes())?;a.file.write_all(data)?;
         a.file.sync_all()?;
         a.bytes+=PREFIX+len;a.frames+=1;
-        Ok(Location{name:a.name.clone(),offset,length:len})
+        Ok((Location{name:a.name.clone(),offset,length:len},created))
     }
 }
 #[cfg(test)]
