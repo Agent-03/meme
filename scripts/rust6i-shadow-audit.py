@@ -50,8 +50,9 @@ def audit(db,sh):
           coalesce(sum(CASE WHEN side='buy' THEN usd ELSE 0 END),0),coalesce(sum(CASE WHEN side='sell' THEN usd ELSE 0 END),0),
           count(CASE WHEN usd<1 THEN 1 END) FROM trade WHERE mint=? AND chain_at>? AND chain_at<=? AND rowid<=?""",(at,mint,at-300000,at,rowid)).fetchone()
         prior=db.execute("SELECT count(*) FROM trade WHERE mint=? AND chain_at>? AND chain_at<=? AND rowid<=?",(mint,at-600000,at-300000,rowid)).fetchone()[0]
-        returning=db.execute("""SELECT count(*) FROM (SELECT DISTINCT wallet FROM trade WHERE mint=?1 AND chain_at>?2 AND chain_at<=?3 AND rowid<=?5
-          INTERSECT SELECT DISTINCT wallet FROM trade WHERE mint=?1 AND chain_at>?4 AND chain_at<=?2 AND rowid<=?5)""",(mint,at-300000,at,at-600000,rowid)).fetchone()[0]
+        returning=db.execute("""SELECT count(*) FROM (SELECT DISTINCT wallet FROM trade WHERE mint=:mint AND chain_at>:boundary AND chain_at<=:at AND rowid<=:watermark
+          INTERSECT SELECT DISTINCT wallet FROM trade WHERE mint=:mint AND chain_at>:prior AND chain_at<=:boundary AND rowid<=:watermark)""",
+          {"mint":mint,"boundary":at-300000,"at":at,"prior":at-600000,"watermark":rowid}).fetchone()[0]
         last=db.execute("SELECT max(chain_at) FROM trade WHERE mint=? AND chain_at<=? AND rowid<=?",(mint,at,rowid)).fetchone()[0]
         check((f["trades5m"],f["wallets5m"],f["buyers5m"],f["unpriced5m"],f["activeSeconds5m"],f["dustTrades5m"])==(v[0],v[1],v[2],v[4],v[5],v[8]),"activityCounts",mint)
         check(close(f["pricedVolume5m"],v[3]) and close(f["buyUsd5m"],v[6]) and close(f["sellUsd5m"],v[7]),"volume",mint)
