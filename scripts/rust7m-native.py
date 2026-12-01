@@ -43,7 +43,7 @@ def main():
     items,s=a.read_report(args.research);m=json.loads(args.mayhem.read_text())
     if m["phase"]!="RUST.7M.1-2" or not m["passed"] or (m["projectionCursor"],m["asOfMs"],m["tradeRowsCompared"])!=(s["projectionCursor"],s["asOfMs"],s["tradeRows"]):raise ValueError("snapshot mismatch")
     witnesses=m["zeroFeeTransitionWitnesses"]
-    if not witnesses:raise ValueError("no transition witnesses")
+    if not witnesses or len(witnesses)>200000 or len({w["eventKey"] for w in witnesses})!=len(witnesses):raise ValueError("invalid transition witness population")
     with contextlib.closing(sqlite3.connect(a.uri(args.directory/"meme-token-v1.sqlite"),uri=True,timeout=5)) as db:
         db.execute("ATTACH DATABASE ? AS live",(a.uri(args.directory/"meme-live-locator-v1.sqlite"),))
         db.execute("ATTACH DATABASE ? AS legacy",(a.uri(args.directory/"meme-rust-v1.sqlite"),))
@@ -51,7 +51,7 @@ def main():
         if not a.verify(db,items,s)["passed"]:raise ValueError("reserve source audit failed")
         signatures={}
         for w in witnesses:
-            r=db.execute("SELECT signature,receipt_id,mint,slot,wallet FROM trade WHERE key=?",(w["eventKey"],)).fetchone()
+            r=db.execute("SELECT e.signature,t.receipt_id,t.mint,t.slot,t.wallet FROM trade t JOIN event e ON e.key=t.key WHERE t.key=?",(w["eventKey"],)).fetchone()
             if r is None or tuple(r[1:])!=(w["receiptId"],w["mint"],w["slot"],w["user"]):raise ValueError("trade witness mismatch")
             signatures[w["eventKey"]]=r[0]
         after=min(w["receiptId"] for w in witnesses)-1;through=max(w["receiptId"] for w in witnesses)
