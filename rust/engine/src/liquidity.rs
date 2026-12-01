@@ -1,4 +1,5 @@
 //! Production observed liquidity intelligence. No order construction or execution.
+mod deterioration;
 use rusqlite::{params,OptionalExtension};
 use serde::Deserialize;
 use serde_json::{json,Value};
@@ -132,7 +133,7 @@ fn booster(rows:&[Trade])->Value{
         "associationWindowMs":30_000,"launchAssociationVerified":false,"causalityVerified":false,
         "scope":"OBSERVED_TEMPORAL_ASSOCIATIONS_ONLY"})
 }
-fn series(rows:&[Trade],asof:i64)->Value{
+fn series(rows:&[Trade],asof:i64,launch:Option<&deterioration::Launch>)->Value{
     let last=rows.last().expect("nonempty group");
     let mut bot=Flow::default();let mut other=Flow::default();let mut unknown=Flow::default();
     let mut peak=None::<u64>;let mut low=None::<u64>;let mut first=None::<u64>;let mut missing=0;
@@ -163,18 +164,31 @@ fn series(rows:&[Trade],asof:i64)->Value{
         "agentFlow":bot.view(),"otherObservedFlow":other.view(),"unclassifiedFlow":unknown.view(),
         "mayhemBooster":if last.kind==CURVE{Some(booster(rows))}else{None},
         "flowQuoteSemantics":"CANONICAL_OBSERVED_AMOUNTS_NOT_NORMALIZED_AMM_EXACT_INPUT",
+        "deterioration":deterioration::view(rows,asof,launch),
         "firstQuoteBoundRaw":dec(first),"peakQuoteBoundRaw":dec(peak),"minimumQuoteBoundRaw":dec(low),
         "quoteBoundDepletionFromObservedPeakBps":depletion,
         "buyFeeWitness":buy.as_ref().map(|(v,_)|v),"sellFeeWitness":sell.as_ref().map(|(v,_)|v),
         "scenarios":scenarios,"feeScheduleVerified":false,"spendableQuoteVerified":false,"executionReady":false})
 }
 pub fn read(directory:&Path,q:Query)->Result<Option<Value>>{
+    read_at(directory,q,None)
+}
+/// Retrospective read-only snapshot; the current canonical cursor bounds all rows.
+pub fn read_at(directory:&Path,q:Query,historical_at:Option<i64>)->Result<Option<Value>>{
     let started=Instant::now();let mut db=crate::lifecycle::open_read(directory)?;let tx=db.transaction()?;
     let (cursor,hash):(i64,Option<String>)=tx.query_row("SELECT cursor,hash FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
     let registered=tx.query_row("SELECT mint FROM lifecycle_registry WHERE mint=?1",[&q.mint],|r|r.get::<_,String>(0)).optional()?;
     if registered.is_none(){return Ok(None);}
     let rowid:i64=tx.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get(0))?;
-    let asof=crate::tokens::now();
+    let now=crate::tokens::now();
+    let asof=historical_at.unwrap_or(now);
+    if asof<WINDOW||asof>now{return Err("invalid historical observation time".into());}
+    let launch={
+        let mut st=tx.prepare("SELECT DISTINCT e.key,e.receipt_id,e.slot,e.chain_at,e.received FROM lifecycle_history h JOIN event e ON e.key=h.evidence_event_key WHERE h.mint=?1 AND h.evidence_kind='NATIVE_CREATE_EVENT' AND e.program='pumpfun' AND e.name='CreateEvent' AND e.state='IDENTITY' AND h.source_cursor<=?2 AND e.receipt_id<=?2 AND e.received<=?3 AND e.chain_at<=?3 ORDER BY e.chain_at,e.slot,e.receipt_id,e.key LIMIT 2")?;
+        let mut rr=st.query(params![q.mint,cursor,asof])?;
+        let first=rr.next()?.map(|r|Ok::<_,rusqlite::Error>(deterioration::Launch{key:r.get(0)?,receipt:r.get(1)?,slot:r.get(2)?,chain:r.get(3)?,received:r.get(4)?})).transpose()?;
+        if rr.next()?.is_some(){None}else{first}
+    };
     let mut groups=BTreeMap::<(String,String,String),Vec<Trade>>::new();let mut n=0;
     {
         let mut stmt=tx.prepare("SELECT t.key,t.pair,t.quote_symbol,t.price_kind,t.side,t.wallet,t.chain_at,t.received,t.slot,t.receipt_id,t.base_raw,t.quote_raw,e.body FROM trade t JOIN event e ON e.key=t.key WHERE t.mint=?1 AND t.chain_at>?2 AND t.chain_at<=?3 AND t.received<=?3 AND t.rowid<=?4 AND t.receipt_id<=?5 ORDER BY t.chain_at,t.slot,t.receipt_id,t.ordinal,t.key LIMIT ?6")?;
@@ -188,10 +202,10 @@ pub fn read(directory:&Path,q:Query)->Result<Option<Value>>{
             groups.entry((t.pair.clone(),t.quote.clone(),t.kind.clone())).or_default().push(t);
         }
     }
-    let markets:Vec<_>=groups.values().map(|v|series(v,asof)).collect();tx.commit()?;
+    let markets:Vec<_>=groups.values().map(|v|series(v,asof,launch.as_ref())).collect();tx.commit()?;
     Ok(Some(json!({"phase":"RUST.7-PRODUCTION","scope":"OBSERVED_LIQUIDITY_INTELLIGENCE","mint":q.mint,"asOfMs":asof,
         "projectionCursor":cursor,"checkpointHash":hash,"canonicalRowid":rowid,"windowMs":WINDOW,"rowsRead":n,"rowBudget":LIMIT,
-        "observationState":if n==0{"NO_RECENT_TRADE_EVIDENCE"}else{"OBSERVED"},
+        "retrospective":historical_at.is_some(),"observationState":if n==0{"NO_RECENT_TRADE_EVIDENCE"}else{"OBSERVED"},
         "series":markets,"queryMs":started.elapsed().as_secs_f64()*1000.0,"coverageComplete":false,"executionReady":false,
         "reserveAdjustmentVerified":false,"feeScheduleVerified":false,"orderingVerified":false})))
 }
