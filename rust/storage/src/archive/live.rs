@@ -552,11 +552,42 @@ mod tests{
         assert_eq!(reader.receipts_after(0).unwrap().iter().map(|r|r.id).collect::<Vec<_>>(),vec![1,2]);
         assert!(w.verify().unwrap().passed);drop(reader);drop(w);
         checkpoint_live(dir.path()).unwrap();
-        // Loss of derived locator invalidates prefix optimization, not evidence.
-        fs::remove_file(dir.path().join(LOCATOR)).unwrap();
+        // Model complete loss of the derived locator, including WAL/SHM
+        // sidecars that may remain after a read-only verification connection.
+        // Move the fixture files together; never delete production evidence.
+        let quarantine=dir.path().join("fixture-locator-backup");
+        fs::create_dir(&quarantine).unwrap();
+        fs::rename(dir.path().join(LOCATOR),quarantine.join(LOCATOR)).unwrap();
+        for suffix in ["-wal","-shm","-journal"]{
+            let name=format!("{LOCATOR}{suffix}");
+            match fs::rename(dir.path().join(&name),quarantine.join(&name)){
+                Ok(())=>{},
+                Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+                Err(e)=>panic!("fixture sidecar move failed: {e}"),
+            }
+        }
         let w=Writer::open(dir.path()).unwrap();assert_eq!(w.counts().0,2);
         assert_eq!(w.profile.startup_reused_frames,0);assert_eq!(w.profile.startup_repaired_frames,2);
         assert!(w.verify().unwrap().passed);
+    }
+    #[test]
+    fn orphan_locator_sidecar_is_refused_without_touching_evidence(){
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        let mut w=Writer::open(dir.path()).unwrap();
+        w.write(vec![Prepared::from_raw(b"committed evidence".to_vec()).unwrap()]).unwrap();
+        let head=w.archive.head.clone();drop(w);
+        // Quarantine only the main locator to model an ambiguous partial loss.
+        fs::rename(dir.path().join(LOCATOR),dir.path().join("fixture-locator-backup.sqlite")).unwrap();
+        let wal=dir.path().join(format!("{LOCATOR}-wal"));
+        if !wal.exists(){fs::write(&wal,b"fixture orphan sidecar").unwrap();}
+        let before=fs::read(&wal).unwrap();
+        let err=match Writer::open(dir.path()){Ok(_)=>panic!("orphan sidecar accepted"),Err(e)=>e};
+        assert!(err.to_string().contains("orphan locator sidecar"));
+        assert_eq!(fs::read(&wal).unwrap(),before);
+        assert!(!dir.path().join(LOCATOR).exists());
+        let archive=Archive::open(&dir.path().join(DIRECTORY),None).unwrap();
+        assert_eq!(archive.head,head);
+        assert_eq!(archive.scan(false,|_|Ok(())).unwrap().records,1);
     }
     #[test]
     fn complete_packed_orphan_with_partial_suffix_is_adopted(){
