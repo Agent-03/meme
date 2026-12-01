@@ -30,7 +30,7 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::new(config.live.as_ref()), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }

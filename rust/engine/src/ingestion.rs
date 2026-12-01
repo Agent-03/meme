@@ -154,7 +154,8 @@ pub struct Snapshot {
 #[derive(Clone)]
 pub struct Monitor(Arc<Mutex<Snapshot>>,crate::hot_memory::Monitor);
 impl Monitor {
-    pub fn new(settings: Option<&Settings>) -> Self {
+    pub fn new(settings: Option<&Settings>) -> Self {Self::with_hot_limits(settings,crate::hot_memory::Limits::default())}
+    pub fn with_hot_limits(settings:Option<&Settings>,limits:crate::hot_memory::Limits)->Self{
         Self(Arc::new(Mutex::new(Snapshot {
             enabled:settings.is_some(), mode:settings.map_or("DISABLED",|s|s.mode.label()),
             connection_state:if settings.is_some() {"STARTING"} else {"DISABLED"}, connected:false,
@@ -170,7 +171,7 @@ impl Monitor {
             rpc_requests:0,rpc_success:0,rpc_errors:0,rpc_rate_limited:0,oracle_receipts:0,oracle_rejected:0,
             sol:None,usdc:None,sol_fresh:false,usdc_fresh:false,collection_ready:false,coverage_complete:false,
             bandwidth_policy:"UNLIMITED_LOCAL",
-        })),crate::hot_memory::Monitor::new(settings.is_some()))
+        })),crate::hot_memory::Monitor::with_limits(settings.is_some(),limits))
     }
     pub fn hot_memory(&self)->crate::hot_memory::Monitor{self.1.clone()}
     fn update(&self, f: impl FnOnce(&mut Snapshot)) { f(&mut self.0.lock().unwrap_or_else(|p|p.into_inner())); }

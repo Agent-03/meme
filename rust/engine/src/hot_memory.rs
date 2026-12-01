@@ -6,13 +6,75 @@ use rusqlite::{Connection,OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest,Sha256};
-use std::{collections::{HashMap,HashSet},sync::{Arc,Mutex},time::Instant};
+use std::{collections::{BTreeSet,HashMap,HashSet},ops::Deref,sync::{Arc,Mutex},time::Instant};
 
 const RETAIN:i64=330_000;
-const MAX_TRADES:usize=100_000;
-const MAX_CANDIDATES:usize=50_000;
-const MAX_IDENTITIES:usize=20_000;
-const MAX_ORACLES:usize=4096;
+#[derive(Clone,Copy,Debug,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Limits{
+    pub signatures:usize,pub candidates:usize,pub canonical:usize,pub identities:usize,pub pools:usize,pub oracles:usize,
+}
+impl Default for Limits{
+    fn default()->Self{Self{signatures:500_000,candidates:200_000,canonical:250_000,identities:50_000,pools:50_000,oracles:16_384}}
+}
+#[derive(Clone,Debug,Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct CapacityCounts{
+    pub signatures:u64,pub candidates:u64,pub canonical:u64,pub identities:u64,pub pools:u64,pub oracles:u64,pub pool_scope:u64,
+}
+#[derive(Clone,Debug,Default,Serialize)]
+#[serde(rename_all="camelCase")]
+pub struct Occupancy{
+    pub signatures:usize,pub candidates:usize,pub canonical:usize,pub identities:usize,pub pools:usize,pub oracles:usize,pub pool_scope:usize,
+}
+impl Occupancy{
+    fn observe(&mut self,n:&Self){
+        self.signatures=self.signatures.max(n.signatures);self.candidates=self.candidates.max(n.candidates);
+        self.canonical=self.canonical.max(n.canonical);self.identities=self.identities.max(n.identities);
+        self.pools=self.pools.max(n.pools);self.oracles=self.oracles.max(n.oracles);self.pool_scope=self.pool_scope.max(n.pool_scope);
+    }
+}
+#[derive(Clone,Copy)]
+enum Capacity{Signatures,Candidates,Canonical,Identities,Pools,Oracles,PoolScope}
+trait Timed{
+    fn time(&self)->i64;
+    fn group(&self)->Option<&str>{None}
+}
+// Exactly one expiry witness per live key (including replacements). No stale
+// heap entries and no full-map scan on the high-throughput expiry path.
+struct TimedMap<V>{data:HashMap<String,V>,expiry:BTreeSet<(i64,String)>,groups:HashMap<String,HashSet<String>>,peak:usize}
+impl<V> Default for TimedMap<V>{fn default()->Self{Self{data:HashMap::new(),expiry:BTreeSet::new(),groups:HashMap::new(),peak:0}}}
+impl<V> Deref for TimedMap<V>{type Target=HashMap<String,V>;fn deref(&self)->&Self::Target{&self.data}}
+impl<V:Timed> TimedMap<V>{
+    fn insert(&mut self,key:String,value:V)->Option<V>{
+        let old=self.remove(&key);
+        self.expiry.insert((value.time(),key.clone()));
+        if let Some(group)=value.group(){self.groups.entry(group.to_owned()).or_default().insert(key.clone());}
+        self.data.insert(key,value);self.peak=self.peak.max(self.data.len());old
+    }
+    fn remove(&mut self,key:&str)->Option<V>{
+        let old=self.data.remove(key)?;
+        self.expiry.remove(&(old.time(),key.to_owned()));
+        if let Some(group)=old.group(){
+            if let Some(keys)=self.groups.get_mut(group){keys.remove(key);if keys.is_empty(){self.groups.remove(group);}}
+        }
+        Some(old)
+    }
+    fn expire(&mut self,before:i64)->usize{
+        let mut n=0;
+        while let Some((at,key))=self.expiry.first(){
+            if *at>=before{break;}
+            let key=key.clone();self.remove(&key);n+=1;
+        }
+        n
+    }
+    fn group_values<'a>(&'a self,group:&str)->impl Iterator<Item=&'a V>+'a{
+        self.groups.get(group).into_iter().flatten().filter_map(|key|self.data.get(key))
+    }
+}
+impl Timed for (i64,i64){fn time(&self)->i64{self.1}}
+impl Timed for Candidate{fn time(&self)->i64{self.chain}fn group(&self)->Option<&str>{Some(self.mint.as_deref().unwrap_or(&self.pair))}}
+impl Timed for Fact{fn time(&self)->i64{self.chain}fn group(&self)->Option<&str>{Some(&self.mint)}}
 const RECONCILE_PAGE:usize=8192;
 const CHECK_PAGE:usize=2048;
 const LATENCY_BOUNDS:[i64;10]=[10,25,50,100,250,500,1000,2000,5000,10000];
@@ -44,7 +106,11 @@ pub struct Status{
     pub ambiguous_receipts:u64,pub invalid_candidates:u64,pub unsupported_quotes:u64,pub signature_conflicts:u64,
     pub rejected_by_index:u64,pub canonical_trades:usize,pub provisional_candidates:usize,pub unresolved_candidates:usize,pub unresolved_by_reason:HashMap<&'static str,usize>,pub targeted_identity_hits:u64,pub targeted_pool_hits:u64,
     pub provisional_trades:usize,pub raw_durable_unindexed_trades:usize,pub uncommitted_trades:usize,pub tracked_identities:usize,pub tracked_pools:usize,
-    pub capacity_evictions:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
+    pub capacity_evictions:u64,pub capacity_by_structure:CapacityCounts,pub occupancy:Occupancy,pub peak_occupancy:Occupancy,
+    pub limits:Limits,pub estimated_index_bytes:usize,pub rss_bytes:Option<u64>,pub peak_rss_bytes:Option<u64>,
+    pub expired_signatures:u64,pub expired_candidates:u64,pub expired_canonical:u64,pub canonical_seed_truncated:bool,
+    pub canonical_reseed_required:bool,pub canonical_reseed_attempts:u64,pub canonical_without_candidate:u64,pub canonical_reseed_insertions:u64,
+    pub index_cardinality_consistent:bool,pub memory_revision:&'static str,
     pub last_observed_at_ms:Option<i64>,pub last_reconciled_at_ms:Option<i64>,pub max_observe_ms:f64,pub max_reconcile_ms:f64,pub max_receipt_to_memory_ms:i64,pub last_receipt_to_memory_ms:Option<i64>,
     pub receipt_to_memory_latency_buckets:[u64;11],pub chain_to_memory_latency_buckets:[u64;11],
     pub source_latency:HashMap<&'static str,SourceLatency>,
@@ -57,17 +123,18 @@ pub struct SourceLatency{
 }
 #[derive(Default)]
 struct Memory{
-    status:Status,canonical:HashMap<String,Fact>,candidates:HashMap<String,Candidate>,
+    status:Status,limits:Limits,canonical:TimedMap<Fact>,candidates:TimedMap<Candidate>,
     identities:HashMap<String,Identity>,pools:HashMap<String,Pool>,
     // Only relevant rolling-window signature witnesses; canonical projection
     // independently owns the persistent signature/slot authority.
-    signatures:HashMap<String,(i64,i64)>,prices:Vec<Price>,pool_scope:HashMap<String,i64>,last_prune:i64,check_offset:usize,
+    signatures:TimedMap<(i64,i64)>,prices:Vec<Price>,pool_scope:HashMap<String,i64>,last_prune:i64,check_offset:usize,
 }
 #[derive(Clone,Default)]
 pub struct Monitor(Arc<Mutex<Memory>>);
 impl Monitor{
-    pub fn new(enabled:bool)->Self{
-        let memory=Memory{status:Status{enabled,healthy:enabled,retained_window_ms:RETAIN,max_canonical_trades:MAX_TRADES,max_candidates:MAX_CANDIDATES,max_identities:MAX_IDENTITIES,..Status::default()},..Memory::default()};
+    pub fn new(enabled:bool)->Self{Self::with_limits(enabled,Limits::default())}
+    pub fn with_limits(enabled:bool,limits:Limits)->Self{
+        let memory=Memory{limits,status:Status{enabled,healthy:enabled,retained_window_ms:RETAIN,max_canonical_trades:limits.canonical,max_candidates:limits.candidates,max_identities:limits.identities,limits,memory_revision:"MEM.1-8",..Status::default()},..Memory::default()};
         Self(Arc::new(Mutex::new(memory)))
     }
     pub fn enabled(&self)->bool{self.0.lock().unwrap_or_else(|p|p.into_inner()).status.enabled}
@@ -83,8 +150,10 @@ impl Monitor{
         else{m.status.healthy=false;m.status.last_error=Some("HOT_MEMORY_ACK_ORDER");}
     }
     pub fn observe<'a>(&self,items:impl IntoIterator<Item=(&'a Prepared,Option<Price>)>)->u64{
-        let started=Instant::now();let at=tokens::now();
-        let mut m=self.0.lock().unwrap_or_else(|p|p.into_inner());
+        self.observe_at(items,tokens::now(),true)
+    }
+    fn observe_at<'a>(&self,items:impl IntoIterator<Item=(&'a Prepared,Option<Price>)>,at:i64,live_clock:bool)->u64{
+        let started=Instant::now();let mut m=self.0.lock().unwrap_or_else(|p|p.into_inner());
         m.status.observed_batches+=1;let batch=m.status.observed_batches;
         prune(&mut m,at);
         for (prepared,price) in items{
@@ -99,8 +168,9 @@ impl Monitor{
             if m.signatures.get(observation.signature).is_some_and(|(slot,_)|*slot!=observation.slot){
                 m.status.signature_conflicts+=1;continue;
             }
-            if m.signatures.len()>=MAX_CANDIDATES&&!m.signatures.contains_key(observation.signature){m.status.capacity_evictions+=1;continue;}
-            m.signatures.insert(observation.signature.to_owned(),(observation.slot,observation.received_at));
+            if m.signatures.len()>=m.limits.signatures&&!m.signatures.contains_key(observation.signature){capacity_loss(&mut m,Capacity::Signatures);continue;}
+            let received=m.signatures.get(observation.signature).map_or(observation.received_at,|(_,old)|(*old).max(observation.received_at));
+            m.signatures.insert(observation.signature.to_owned(),(observation.slot,received));
             let Some(events)=report["events"].as_array()else{continue;};
             let mut occurrences=HashMap::<(&str,&str),u64>::new();
             for (ordinal,event) in events.iter().enumerate(){
@@ -115,14 +185,14 @@ impl Monitor{
                 if m.canonical.contains_key(&key)||m.candidates.contains_key(&key){m.status.duplicate_candidates+=1;continue;}
                 let Some(mut candidate)=candidate(program,name,f)else{m.status.invalid_candidates+=1;continue;};
                 if candidate.quote.as_ref().is_some_and(|q|ident::quote(q).is_none()){m.status.unsupported_quotes+=1;continue;}
-                if m.candidates.len()>=MAX_CANDIDATES{m.status.capacity_evictions+=1;continue;}
+                if m.candidates.len()>=m.limits.candidates{capacity_loss(&mut m,Capacity::Candidates);continue;}
                 candidate.key=key.clone();candidate.signature=observation.signature.to_owned();candidate.receipt_hash=observation.sha256.to_owned();candidate.slot=observation.slot;
                 candidate.chain=chain;candidate.received=observation.received_at;candidate.batch=batch;candidate.ordinal=ordinal as i64;
                 if let Some(mint)=&candidate.mint{if let Some(i)=m.identities.get_mut(mint){i.last_seen=i.last_seen.max(chain);}}
                 if let Some(p)=m.pools.get_mut(&candidate.pair){p.last_seen=p.last_seen.max(chain);}
                 m.candidates.insert(key,candidate);m.status.observed_candidates+=1;
                 m.status.last_observed_at_ms=Some(at);
-                let observed=tokens::now();let age=observed.saturating_sub(observation.received_at);
+                let observed=if live_clock{tokens::now()}else{at};let age=observed.saturating_sub(observation.received_at);
                 m.status.last_receipt_to_memory_ms=Some(age);m.status.max_receipt_to_memory_ms=m.status.max_receipt_to_memory_ms.max(age);
                 m.status.receipt_to_memory_latency_buckets[latency_bucket(age)]+=1;
                 m.status.chain_to_memory_latency_buckets[latency_bucket(observed.saturating_sub(chain))]+=1;
@@ -134,6 +204,7 @@ impl Monitor{
                 latency.event_to_memory_buckets[latency_bucket(observed.saturating_sub(chain))]+=1;
             }
         }
+        refresh_peaks(&mut m);
         m.status.max_observe_ms=m.status.max_observe_ms.max(started.elapsed().as_secs_f64()*1000.0);
         batch
     }
@@ -152,8 +223,14 @@ impl Monitor{
         let (status,mut facts,candidates,identities,pools,prices)={
             let m=self.0.lock().unwrap_or_else(|p|p.into_inner());
             let status=status_at(&m,at);
-            let facts:Vec<Fact>=m.canonical.values().filter(|f|f.chain>=at-300_000&&f.chain<=at&&mint.is_none_or(|k|k==f.mint)).cloned().collect();
-            let candidates:Vec<Candidate>=if canonical_only{vec![]}else{m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)).cloned().collect()};
+            let visible=|f:&&Fact|f.chain>=at-300_000&&f.chain<=at;
+            let facts:Vec<Fact>=if let Some(k)=mint{m.canonical.group_values(k).filter(visible).cloned().collect()}else{m.canonical.values().filter(visible).cloned().collect()};
+            let visible_candidate=|c:&&Candidate|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key);
+            let candidates:Vec<Candidate>=if canonical_only{vec![]}else if let Some(k)=mint{
+                let mut groups=HashSet::from([k]);
+                groups.extend(m.pools.iter().filter(|(_,p)|p.mint==k).map(|(address,_)|address.as_str()));
+                groups.into_iter().flat_map(|g|m.candidates.group_values(g)).filter(visible_candidate).cloned().collect()
+            }else{m.candidates.values().filter(visible_candidate).cloned().collect()};
             (status,facts,candidates,m.identities.clone(),m.pools.clone(),m.prices.clone())
         };
         facts.extend(candidates.iter().filter_map(|c|resolve(&identities,&pools,&prices,c)).filter(|f|mint.is_none_or(|k|k==f.mint)));
@@ -174,7 +251,7 @@ fn pos(f:&Value,k:&str)->Option<u64>{amt(f,k).filter(|n|*n>0)}
 fn add_price(m:&mut Memory,p:Price){
     if !["SOL","USDC"].contains(&p.symbol)||!p.usd.is_finite()||p.usd<=0.0||p.published>p.received||p.received-p.published>120_000{return;}
     if m.prices.iter().any(|o|o.symbol==p.symbol&&o.published==p.published&&o.received==p.received){return;}
-    if m.prices.len()>=MAX_ORACLES{m.prices.remove(0);m.status.capacity_evictions+=1;}
+    if m.prices.len()>=m.limits.oracles{capacity_loss(m,Capacity::Oracles);return;}
     m.prices.push(p);
 }
 fn insert_identity(m:&mut Memory,mut i:Identity){
@@ -184,11 +261,11 @@ fn insert_identity(m:&mut Memory,mut i:Identity){
         i.completed=old.completed.or(i.completed);
         i.last_seen=i.last_seen.max(old.last_seen);
         i.name=i.name.or_else(||old.name.clone());i.symbol=i.symbol.or_else(||old.symbol.clone());i.image=old.image.clone();
-    }else if m.identities.len()>=MAX_IDENTITIES{m.status.capacity_evictions+=1;return;}
+    }else if m.identities.len()>=m.limits.identities{capacity_loss(m,Capacity::Identities);return;}
     m.identities.insert(i.mint.clone(),i);
 }
 fn insert_pool(m:&mut Memory,address:String,p:Pool){
-    if m.pools.len()>=MAX_IDENTITIES&&!m.pools.contains_key(&address){m.status.capacity_evictions+=1;return;}
+    if m.pools.len()>=m.limits.pools&&!m.pools.contains_key(&address){capacity_loss(m,Capacity::Pools);return;}
     m.pools.entry(address).and_modify(|old|{if old.mint==p.mint&&ident::same_quote(&old.quote,&p.quote){old.last_seen=old.last_seen.max(p.last_seen);}}).or_insert(p);
 }
 fn apply_identity(m:&mut Memory,program:&str,name:&str,f:&Value,slot:i64,chain:i64)->bool{
@@ -257,16 +334,43 @@ fn resolve(identities:&HashMap<String,Identity>,pools:&HashMap<String,Pool>,pric
 fn prune(m:&mut Memory,at:i64){
     if at-m.last_prune<1000{return;}
     m.last_prune=at;
-    let before=m.candidates.len();m.candidates.retain(|_,c|c.chain>=at-RETAIN);m.status.expired_candidates+=(before-m.candidates.len()) as u64;
-    let before=m.canonical.len();m.canonical.retain(|_,f|f.chain>=at-RETAIN);m.status.expired_canonical+=(before-m.canonical.len()) as u64;
-    m.signatures.retain(|_,(_,received)|*received>=at-RETAIN);
+    m.status.expired_candidates+=m.candidates.expire(at-RETAIN) as u64;
+    m.status.expired_canonical+=m.canonical.expire(at-RETAIN) as u64;
+    m.status.expired_signatures+=m.signatures.expire(at-RETAIN) as u64;
     m.prices.retain(|p|p.received>=at-RETAIN-120_000);
     m.identities.retain(|_,i|i.last_seen>=at-3_600_000);
     m.pools.retain(|_,p|p.last_seen>=at-3_600_000);
     m.pool_scope.retain(|_,until|*until>at);
 }
+fn capacity_loss(m:&mut Memory,kind:Capacity){
+    m.status.capacity_evictions+=1;
+    let c=&mut m.status.capacity_by_structure;
+    match kind{Capacity::Signatures=>c.signatures+=1,Capacity::Candidates=>c.candidates+=1,Capacity::Canonical=>c.canonical+=1,
+        Capacity::Identities=>c.identities+=1,Capacity::Pools=>c.pools+=1,Capacity::Oracles=>c.oracles+=1,Capacity::PoolScope=>c.pool_scope+=1}
+}
+fn occupancy(m:&Memory)->Occupancy{Occupancy{signatures:m.signatures.len(),candidates:m.candidates.len(),canonical:m.canonical.len(),identities:m.identities.len(),pools:m.pools.len(),oracles:m.prices.len(),pool_scope:m.pool_scope.len()}}
+fn refresh_peaks(m:&mut Memory){let n=occupancy(m);m.status.peak_occupancy.observe(&n);
+    m.status.peak_occupancy.signatures=m.signatures.peak;m.status.peak_occupancy.candidates=m.candidates.peak;m.status.peak_occupancy.canonical=m.canonical.peak;
+}
+// Structural lower-bound estimate, not heap allocator accounting; excludes
+// String allocations, tree nodes, temporary copies and hash table overhead.
+fn estimated_index_bytes(m:&Memory)->usize{
+    use std::mem::size_of;
+    m.signatures.capacity()*size_of::<(String,(i64,i64))>()+m.candidates.capacity()*size_of::<(String,Candidate)>()
+        +m.canonical.capacity()*size_of::<(String,Fact)>()+m.identities.capacity()*size_of::<(String,Identity)>()
+        +m.pools.capacity()*size_of::<(String,Pool)>()+m.pool_scope.capacity()*size_of::<(String,i64)>()
+        +m.prices.capacity()*size_of::<Price>()
+}
+fn process_memory()->(Option<u64>,Option<u64>){
+    let Ok(s)=std::fs::read_to_string("/proc/self/status")else{return (None,None);};
+    let kb=|key:&str|s.lines().find_map(|line|line.strip_prefix(key)?.split_whitespace().next()?.parse::<u64>().ok()).and_then(|n|n.checked_mul(1024));
+    (kb("VmRSS:"),kb("VmHWM:"))
+}
 fn status_at(m:&Memory,at:i64)->Status{
     let mut status=m.status.clone();
+    status.occupancy=occupancy(m);status.estimated_index_bytes=estimated_index_bytes(m);
+    status.index_cardinality_consistent=m.signatures.len()==m.signatures.expiry.len()&&m.candidates.len()==m.candidates.expiry.len()&&m.canonical.len()==m.canonical.expiry.len();
+    (status.rss_bytes,status.peak_rss_bytes)=process_memory();
     status.canonical_trades=m.canonical.values().filter(|f|f.chain>=at-300_000&&f.chain<=at).count();
     status.provisional_candidates=m.candidates.values().filter(|c|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key)).count();
     // Count resolution eligibility without constructing every Fact or looking up
@@ -392,10 +496,10 @@ pub struct View{status:Status,as_of_ms:i64,total:usize,tokens:Vec<TokenView>,can
 // recovered events get new trade rowids even when chain time is older.
 pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index_cursor:i64)->std::result::Result<(),Box<dyn std::error::Error+Send+Sync>>{
     let started=Instant::now();let at=tokens::now();
-    let (seeded,previous,mut checks,check_offset)={
+    let (seeded,previous,mut checks,check_offset,limits,reseed)={
         let m=monitor.0.lock().unwrap_or_else(|p|p.into_inner());
         let mut keys:Vec<_>=m.candidates.values().filter(|c|c.batch<=m.status.durable_through_batch).map(|c|(c.key.clone(),c.signature.clone(),c.slot,c.receipt_hash.clone())).collect();
-        keys.sort_unstable();(m.status.seeded,m.status.canonical_rowid,keys,m.check_offset)
+        keys.sort_unstable();(m.status.seeded&&!m.status.canonical_reseed_required,m.status.canonical_rowid,keys,m.check_offset,m.limits,m.status.canonical_reseed_required)
     };
     let high:i64=db.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get(0))?;
     let mut truncated=false;
@@ -408,8 +512,8 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
             "SELECT rowid,key,mint,pair,quote_symbol,wallet,side,slot,chain_at,received,base_raw,quote_raw,price_quote,quote_reserve,usd,receipt_id,ordinal,price_kind FROM trade WHERE chain_at>=?1 AND rowid<=?2 ORDER BY chain_at DESC LIMIT ?3"
         };
         let mut q=db.prepare_cached(sql)?;
-        let mut rows=q.query(rusqlite::params![if seeded{previous}else{at-RETAIN},high,if seeded{RECONCILE_PAGE+1}else{MAX_TRADES+1}])?;
-        let cap=if seeded{RECONCILE_PAGE}else{MAX_TRADES};let mut count=0;
+        let mut rows=q.query(rusqlite::params![if seeded{previous}else{at-RETAIN},high,if seeded{RECONCILE_PAGE+1}else{limits.canonical+1}])?;
+        let cap=if seeded{RECONCILE_PAGE}else{limits.canonical};let mut count=0;
         while let Some(r)=rows.next()?{
             if count>=cap{truncated=true;break;}
             count+=1;next=r.get(0)?;
@@ -422,10 +526,10 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
                 chain,received:r.get(9)?,base,amount,mark:r.get(12)?,is_curve:r.get::<_,String>(17)?=="CURVE_RESERVE_MARK",reserve:r.get(13)?,usd:r.get(14)?,batch:None,receipt:Some(r.get(15)?),ordinal:r.get(16)?});
         }
     }
-    if !seeded||!truncated{next=high;}
+    if !truncated{next=high;}
     let mut identities={
         let mut q=db.prepare_cached("SELECT mint,curve,quote,identity_slot,launch_at,complete_slot,supply,mint_supply,supply_read_at,last_seen,name,symbol,image FROM token WHERE curve IS NOT NULL AND quote IS NOT NULL AND last_seen>=?1 ORDER BY last_seen DESC LIMIT ?2")?;
-        let rows=q.query_map(rusqlite::params![at-3_600_000,MAX_IDENTITIES],|r|{
+        let rows=q.query_map(rusqlite::params![at-3_600_000,limits.identities+1],|r|{
             let launch_supply:Option<String>=r.get(6)?;
             let current:Option<String>=r.get(7)?;let read:Option<i64>=r.get(8)?;
             let supply_source=if launch_supply.is_some(){"LAUNCH_OR_CURVE_SUPPLY"}else{"CURRENT_MINT_TOTAL_SUPPLY"};
@@ -436,7 +540,7 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
     };
     let mut pools={
         let mut q=db.prepare_cached("SELECT p.address,p.mint,p.quote,t.last_seen FROM pool p JOIN token t ON t.mint=p.mint WHERE t.last_seen>=?1 ORDER BY t.last_seen DESC LIMIT ?2")?;
-        let rows=q.query_map(rusqlite::params![at-3_600_000,MAX_IDENTITIES],|r|Ok((r.get::<_,String>(0)?,Pool{mint:r.get(1)?,quote:r.get(2)?,last_seen:r.get(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
+        let rows=q.query_map(rusqlite::params![at-3_600_000,limits.pools+1],|r|Ok((r.get::<_,String>(0)?,Pool{mint:r.get(1)?,quote:r.get(2)?,last_seen:r.get(3)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     // Direct verified lookup for reactivated tokens, independent of last_seen.
     let mut demands:Vec<_>=monitor.recovery_demands().into_iter().collect();
@@ -475,7 +579,7 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
     }
     let prices={
         let mut q=db.prepare_cached("SELECT symbol,published,received,price FROM oracle WHERE received>=?1 ORDER BY received DESC LIMIT ?2")?;
-        let rows=q.query_map(rusqlite::params![at-RETAIN-120_000,MAX_ORACLES],|r|{
+        let rows=q.query_map(rusqlite::params![at-RETAIN-120_000,limits.oracles+1],|r|{
             let symbol=if r.get::<_,String>(0)?=="SOL"{"SOL"}else{"USDC"};
             Ok(Price{symbol,published:r.get(1)?,received:r.get(2)?,usd:r.get(3)?})
         })?.collect::<rusqlite::Result<Vec<_>>>()?;rows
@@ -497,25 +601,35 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
     }
     let mut m=monitor.0.lock().unwrap_or_else(|p|p.into_inner());
     prune(&mut m,at);
+    if reseed{m.status.canonical_reseed_attempts+=1;}
+    let mut canonical_loss=!seeded&&truncated;
+    if canonical_loss{capacity_loss(&mut m,Capacity::Canonical);}
     for mut i in identities{
         // Canonical identity takes precedence over a provisional observation.
         if let Some(old)=m.identities.get(&i.mint){i.last_seen=i.last_seen.max(old.last_seen);}
-        if m.identities.len()<MAX_IDENTITIES||m.identities.contains_key(&i.mint){m.identities.insert(i.mint.clone(),i);}else{m.status.capacity_evictions+=1;}
+        if m.identities.len()<m.limits.identities||m.identities.contains_key(&i.mint){m.identities.insert(i.mint.clone(),i);}else{capacity_loss(&mut m,Capacity::Identities);}
     }
     for (address,p) in pools{m.pool_scope.remove(&address);insert_pool(&mut m,address,p);}
-    for (address,until) in scope{if !m.pools.contains_key(&address)&&(m.pool_scope.len()<MAX_IDENTITIES||m.pool_scope.contains_key(&address)){m.pool_scope.insert(address,until);}}
+    for (address,until) in scope{if !m.pools.contains_key(&address){
+        if m.pool_scope.len()<m.limits.pools||m.pool_scope.contains_key(&address){m.pool_scope.insert(address,until);}else{capacity_loss(&mut m,Capacity::PoolScope);}
+    }}
     for p in prices{add_price(&mut m,p);}
     for f in facts{
-        m.candidates.remove(&f.key);
-        if m.canonical.len()>=MAX_TRADES&&!m.canonical.contains_key(&f.key){m.status.capacity_evictions+=1;continue;}
+        let exists=m.canonical.contains_key(&f.key);
+        if m.canonical.len()>=limits.canonical&&!exists{capacity_loss(&mut m,Capacity::Canonical);canonical_loss=true;continue;}
+        let candidate=m.candidates.remove(&f.key);
+        if !exists&&candidate.is_none(){m.status.canonical_without_candidate+=1;if reseed{m.status.canonical_reseed_insertions+=1;}}
         m.canonical.insert(f.key.clone(),f);
     }
     for key in terminal{if m.candidates.remove(&key).is_some(){m.status.rejected_by_index+=1;}}
     m.check_offset=m.check_offset.wrapping_add(checks.len());
-    m.status.canonical_rowid=next;m.status.canonical_high_rowid=high;m.status.index_cursor=index_cursor;
-    if !seeded{m.status.canonical_seed_truncated=truncated;}
+    if !canonical_loss{m.status.canonical_rowid=next;}
+    m.status.canonical_high_rowid=high;m.status.index_cursor=index_cursor;
+    m.status.canonical_reseed_required=canonical_loss;
+    if !seeded{m.status.canonical_seed_truncated=truncated||canonical_loss;}
+    refresh_peaks(&mut m);
     m.status.targeted_identity_hits+=targeted_identity_hits;m.status.targeted_pool_hits+=targeted_pool_hits;
-    m.status.seeded=true;m.status.last_reconciled_at_ms=Some(at);
+    m.status.seeded=!canonical_loss;m.status.last_reconciled_at_ms=Some(at);
     m.status.max_reconcile_ms=m.status.max_reconcile_ms.max(started.elapsed().as_secs_f64()*1000.0);
     Ok(())
 }
@@ -601,6 +715,22 @@ mod tests{
         let v=m.view(10,Some(&mint),false);
         assert_eq!(v.tokens[0].windows["5m"].buys,1);assert_eq!(v.tokens[0].latest_evidence,"CANONICAL_INDEXED");
         assert_eq!(m.status().provisional_candidates,0);
+    }
+    #[test]
+    fn indexed_expiry_replacement_and_groups(){
+        let mut map=TimedMap::default();
+        map.insert("a".into(),fact("a",true,"w",1,None,None));
+        map.insert("b".into(),fact("b",true,"w",2,None,None));
+        map.insert("a".into(),fact("a",true,"w",4,None,None));
+        assert_eq!(map.expiry.len(),2);assert_eq!(map.expire(3),1);
+        assert_eq!(map.group_values("mint").count(),1);assert_eq!(map.expire(4),0);
+        assert_eq!(map.expire(5),1);assert!(map.groups.is_empty());assert_eq!(map.peak,2);
+    }
+    #[test]
+    fn capacity_counters_are_independent(){
+        let mut m=Memory{limits:Limits{signatures:1,candidates:1,canonical:1,identities:1,pools:1,oracles:1},..Default::default()};
+        for k in [Capacity::Signatures,Capacity::Candidates,Capacity::Canonical,Capacity::Identities,Capacity::Pools,Capacity::Oracles,Capacity::PoolScope]{capacity_loss(&mut m,k);}
+        assert_eq!(m.status.capacity_evictions,7);assert_eq!(m.status.capacity_by_structure.signatures,1);assert_eq!(m.status.capacity_by_structure.pool_scope,1);
     }
     #[test]
     fn expired_memory_does_not_delete_persistent_evidence(){

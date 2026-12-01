@@ -19,6 +19,7 @@ pub struct Config {
     pub storage_directory: PathBuf,
     pub storage_queue_batches: usize,
     pub live: Option<crate::ingestion::Settings>,
+    pub hot_limits: crate::hot_memory::Limits,
 }
 
 fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
@@ -29,9 +30,10 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
             .ok_or(ConfigError::Invalid(key)),
     }
 }
-const KEYS: [&str; 11] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
+const KEYS: [&str; 17] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
     "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES", "RUST_LIVE_ENABLED", "RUST_HELIUS_MODE",
-    "HELIUS_API_KEY", "RUST_RPC_PER_MINUTE", "RUST_RPC_SAMPLE_EVERY"];
+    "HELIUS_API_KEY", "RUST_RPC_PER_MINUTE", "RUST_RPC_SAMPLE_EVERY",
+    "RUST_HOT_SIGNATURES","RUST_HOT_CANDIDATES","RUST_HOT_CANONICAL","RUST_HOT_IDENTITIES","RUST_HOT_POOLS","RUST_HOT_ORACLES"];
 // Parse only settings used by this phase; unrelated legacy lines and secrets
 // cannot cause a syntax error. No interpolation, execution, or logging.
 fn parse_local_env(content: &str) -> Result<HashMap<String, String>, ConfigError> {
@@ -121,7 +123,16 @@ impl Config {
                 sample_every: number(map, "RUST_RPC_SAMPLE_EVERY", 512, 1, 1_000_000)?,
             })
         } else { None };
-        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches, live })
+        let d=crate::hot_memory::Limits::default();
+        let hot_limits=crate::hot_memory::Limits{
+            signatures:number(map,"RUST_HOT_SIGNATURES",d.signatures,1_000,2_000_000)?,
+            candidates:number(map,"RUST_HOT_CANDIDATES",d.candidates,1_000,1_000_000)?,
+            canonical:number(map,"RUST_HOT_CANONICAL",d.canonical,1_000,1_000_000)?,
+            identities:number(map,"RUST_HOT_IDENTITIES",d.identities,100,200_000)?,
+            pools:number(map,"RUST_HOT_POOLS",d.pools,100,200_000)?,
+            oracles:number(map,"RUST_HOT_ORACLES",d.oracles,100,65_536)?,
+        };
+        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches, live, hot_limits })
     }
 }
 #[cfg(test)]
@@ -132,6 +143,7 @@ mod tests {
         let c = Config::from_map(&HashMap::new(), 8).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8788");
         assert_eq!((c.async_workers, c.compute_workers), (4, 4));
+        assert_eq!((c.hot_limits.signatures,c.hot_limits.candidates,c.hot_limits.canonical),(500_000,200_000,250_000));
     }
     #[test]
     fn invalid_config_fails_without_echoing_values() {
