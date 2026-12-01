@@ -13,7 +13,8 @@ pub(super) struct Launch{
 impl Launch{
     pub fn view(&self)->Value{json!({"eventKey":self.key,"receiptId":self.receipt,"slot":self.slot,"chainAtMs":self.chain,"receivedAtMs":self.received})}
 }
-fn ordered(a:&Trade,b:&Trade)->bool{a.slot<b.slot&&a.chain<b.chain&&a.received<=b.received&&a.receipt<=b.receipt}
+fn ordered(a:&Trade,b:&Trade)->bool{a.slot<b.slot&&a.chain<=b.chain&&a.received<=b.received&&a.receipt<=b.receipt}
+fn timed(a:&Trade,b:&Trade)->bool{ordered(a,b)&&a.chain<b.chain}
 fn delta(a:u64,b:u64)->i128{i128::from(b)-i128::from(a)}
 fn rate(a:u64,b:u64,ms:i64)->i128{delta(a,b)*1000/i128::from(ms)}
 fn mark(a:Reserves,b:Reserves)->i8{
@@ -42,13 +43,13 @@ fn window(rows:&[Trade],states:&[Option<Reserves>],asof:i64,w:i64)->Value{
     }
     let mut changes=Value::Null;
     if let (Some(first),Some(last),Some(Some(a)),Some(Some(b)))=(rows.first(),rows.last(),rs.first(),rs.last()){
-        if ordered(first,last){
+        if timed(first,last){
             let elapsed=last.chain-first.chain;
             let slope=rate(a.rq,b.rq,elapsed);
             let target=first.chain+elapsed/2;
             // A missing or unordered midpoint is unknown, not zero acceleration.
             let middle=rows.partition_point(|t|t.chain<target);
-            let acceleration=rows.get(middle).zip(rs.get(middle).copied().flatten()).filter(|(t,_)|ordered(first,t)&&ordered(t,last))
+            let acceleration=rows.get(middle).zip(rs.get(middle).copied().flatten()).filter(|(t,_)|timed(first,t)&&timed(t,last))
                 .map(|(t,r)|{
                     let left=rate(a.rq,r.rq,t.chain-first.chain);
                     let right=rate(r.rq,b.rq,last.chain-t.chain);
@@ -79,6 +80,7 @@ fn window(rows:&[Trade],states:&[Option<Reserves>],asof:i64,w:i64)->Value{
     }
     json!({"windowMs":w,"observations":rows.len(),"missingReserveObservations":rs.iter().filter(|r|r.is_none()).count(),
         "nonStrictAdjacentPairs":rows.windows(2).filter(|p|!ordered(&p[0],&p[1])).count(),
+        "zeroDurationAdjacentPairs":rows.windows(2).filter(|p|p[0].chain==p[1].chain).count(),
         "first":rows.first().map(|t|sample(t,rs[0])),"last":rows.last().map(|t|sample(t,rs[rs.len()-1])),
         "lastObservationAgeMs":rows.last().map(|t|asof-t.chain),
         "peakQuoteBoundRaw":peak.map(|x|x.to_string()),"minimumQuoteBoundRaw":trough.map(|x|x.to_string()),
