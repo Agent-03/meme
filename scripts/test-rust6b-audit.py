@@ -37,6 +37,7 @@ class ActivityAudit(unittest.TestCase):
             CREATE TABLE trade(mint TEXT,chain_at INTEGER,usd REAL,wallet TEXT);""")
             now=int(audit.time.time()*1000)
             db.executemany("INSERT INTO trade VALUES(?,?,?,?)",[("a",now-1000,5.0,"x"),("a",now-2000,None,"y"),("b",now-7200000,10.0,"z")])
+            db.commit()
             r=audit.research(db)
             self.assertEqual(r["counts"]["registryTokens"],3)
             self.assertEqual(r["counts"]["noCanonicalTradeObserved"],1)
