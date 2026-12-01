@@ -162,20 +162,6 @@ fn prefer_metadata(jobs:Vec<Job>,limit:usize,plan:Option<&MetadataPreference>)->
     let room=limit-out.len();
     out.extend(normal.into_iter().chain(cool).take(room));out
 }
-#[cfg(test)]
-mod preference_tests{
-    use super::*;
-    fn job(key:&str,priority:i64)->Job{Job{kind:"metadata".into(),key:key.into(),uri:None,priority}}
-    #[test]fn cooled_fairness_and_new_trade_override(){
-        let p=MetadataPreference{revision:"RUST.6R-METADATA-1".into(),source_directory:"/test".into(),as_of_ms:600000,
-            source_cursor:5,coverage_gaps:0,eligible:true,cooled:HashMap::from([("a".into(),100),("b".into(),100),("c".into(),100)])};
-        let j=vec![job("a",100),job("b",100),job("c",101),job("d",200)];
-        let out=prefer_metadata(j.clone(),2,Some(&p));
-        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["c","a"]);
-        let out=prefer_metadata(j,2,None);
-        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["a","b"]);
-    }
-}
 
 async fn metadata_lane(store:Handle,monitor:Monitor,intake:IntakeMonitor,mut stop:watch::Receiver<bool>,directory:std::path::PathBuf){
     let mut recent=HashMap::<String,i64>::new();
@@ -209,4 +195,19 @@ fn under_pressure(intake:&IntakeMonitor,store:&Handle)->bool{
 }
 pub async fn run(settings:Settings,store:Handle,monitor:Monitor,intake:IntakeMonitor,stop:watch::Receiver<bool>,directory:std::path::PathBuf){
     tokio::join!(account_lane(settings,store.clone(),monitor.clone(),intake.clone(),stop.clone()),metadata_lane(store,monitor,intake,stop,directory));
+}
+
+#[cfg(test)]
+mod preference_tests{
+    use super::*;
+    fn job(key:&str,priority:i64)->Job{Job{kind:"metadata".into(),key:key.into(),uri:None,priority}}
+    #[test]fn cooled_fairness_and_new_trade_override(){
+        let p=MetadataPreference{revision:"RUST.6R-METADATA-1".into(),source_directory:"/test".into(),as_of_ms:600000,
+            source_cursor:5,coverage_gaps:0,eligible:true,cooled:HashMap::from([("a".into(),100),("b".into(),100),("c".into(),100)])};
+        let j=vec![job("a",100),job("b",100),job("c",101),job("d",200)];
+        let out=prefer_metadata(j.clone(),2,Some(&p));
+        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["c","a"]);
+        let out=prefer_metadata(j,2,None);
+        assert_eq!(out.iter().map(|j|j.key.as_str()).collect::<Vec<_>>(),vec!["a","b"]);
+    }
 }
