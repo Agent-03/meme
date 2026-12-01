@@ -535,7 +535,7 @@ async fn decode_stage(mut rx:mpsc::Receiver<Item>,tx:mpsc::Sender<PendingGroup>,
     while let Some(first)=rx.recv().await{
         let pressure=rx.len();
         // Catch bursts with larger commits; light traffic keeps short latency.
-        let (target,delay)=if pressure>=128{(MAX_BATCH_RECORDS,75)}else if pressure>=32{(128,50)}else{(128,25)};
+        let (target,delay)=if pressure>=128{(MAX_BATCH_RECORDS,10)}else if pressure>=32{(MAX_BATCH_RECORDS,20)}else{(128,25)};
         let mut group=vec![first];
         let deadline=Instant::now()+Duration::from_millis(delay);
         let mut bytes=group[0].raw.len();

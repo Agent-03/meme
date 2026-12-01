@@ -56,7 +56,7 @@ fn open_locator(directory:&Path)->Result<Connection>{
     let mode:String=db.query_row("PRAGMA journal_mode=WAL",[],|r|r.get(0))?;require(mode=="wal","locator WAL unavailable")?;
     // The locator is not evidence. It is published only after archive fsync
     // and is checked/reconstructed against the entire chain before startup.
-    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=65536;")?;
+    db.execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA wal_autocheckpoint=32768; PRAGMA journal_size_limit=67108864;")?;
     Ok(db)
 }
 #[derive(Clone,Debug,PartialEq,Eq)]
@@ -408,7 +408,8 @@ impl Reader{
         let high=self.high_water()?;
         let mut cursor=cursor;let mut out=Vec::new();let mut weight=0_usize;
         let mut cache=self.cache.borrow_mut();
-        while out.len()<512&&cursor<high{
+        const REPLAY_RECORDS:usize=1024;
+        while out.len()<REPLAY_RECORDS&&cursor<high{
             let p=locator.query_row("SELECT s.first_id,s.last_id,s.previous_id,s.previous_hash,s.digest,s.events,s.stored_bytes
                 FROM location l JOIN segment s ON s.first_id=l.segment_first WHERE l.id>?1 ORDER BY l.id LIMIT 1",
                 [cursor],pointer_row).optional()?.ok_or_else(||invalid("published locator range missing"))?;
@@ -421,7 +422,7 @@ impl Reader{
             }
             let s=cache.as_ref().expect("segment loaded");
             let after=cursor;
-            for r in s.records.iter().filter(|r|r.id>after as u64).take(512-out.len()){
+            for r in s.records.iter().filter(|r|r.id>after as u64).take(REPLAY_RECORDS-out.len()){
                 require(r.id==cursor as u64+1&&r.id<=high as u64,"archive receipt discontinuity")?;
                 let p=Prepared::from_raw(r.raw.clone())?;
                 require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
