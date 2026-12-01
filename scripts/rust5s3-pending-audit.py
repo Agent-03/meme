@@ -78,7 +78,7 @@ def main():
     start=time.monotonic()
     with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as db:
         db.execute("PRAGMA query_only=ON")
-        if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535 or db.execute("PRAGMA user_version").fetchone()[0]!=4:
+        if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535 or db.execute("PRAGMA user_version").fetchone()[0] not in (4,5):
             p.error("foreign projection schema")
         db.execute("BEGIN")
         result=audit(db,int(time.time()*1000));db.rollback()

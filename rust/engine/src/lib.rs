@@ -3,6 +3,7 @@ pub mod config;
 pub mod ingestion;
 pub mod tokens;
 pub mod hot_memory;
+pub mod lifecycle;
 mod token_identity;
 pub mod token_recovery;
 
@@ -23,6 +24,7 @@ struct Inner {
     ingestion: ingestion::Monitor,
     tokens: Option<tokens::Monitor>,
     storage: Option<meme_storage::Handle>,
+    storage_directory: std::path::PathBuf,
 }
 impl EngineState {
     pub fn new(config: &Config, storage: Option<meme_storage::Handle>) -> Result<Self, rayon::ThreadPoolBuildError> {
@@ -30,7 +32,7 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage,storage_directory:config.storage_directory.clone() }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }
@@ -127,6 +129,31 @@ async fn storage_status(State(s): State<EngineState>) -> (StatusCode, Json<serde
         None => (StatusCode::SERVICE_UNAVAILABLE, Json(serde_json::json!({"error":"STORAGE_NOT_OPEN"}))),
     }
 }
+
+async fn lifecycle_read(s:EngineState,route:lifecycle::Route,q:lifecycle::Query)->(StatusCode,Json<serde_json::Value>){
+    if !lifecycle::valid_query(&q)||matches!(route,lifecycle::Route::History)&&q.mint.is_none(){
+        return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_LIFECYCLE_QUERY"})));
+    }
+    if !s.tokens().is_some_and(|m|m.status().healthy){
+        return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIFECYCLE_INDEX_NOT_READY"})));
+    }
+    let directory=s.inner.storage_directory.clone();
+    match tokio::task::spawn_blocking(move||lifecycle::read(&directory,route,q)).await{
+        Ok(Ok(Some(v)))=>(StatusCode::OK,Json(v)),
+        Ok(Ok(None))=>(StatusCode::NOT_FOUND,Json(serde_json::json!({"error":"TOKEN_NOT_REGISTERED"}))),
+        _=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIFECYCLE_READ_FAILED"}))),
+    }
+}
+async fn lifecycle_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){
+    lifecycle_read(s,lifecycle::Route::Status,lifecycle::Query::default()).await
+}
+async fn lifecycle_registry(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<lifecycle::Query>)->(StatusCode,Json<serde_json::Value>){
+    lifecycle_read(s,lifecycle::Route::Registry,q).await
+}
+async fn lifecycle_history(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<lifecycle::Query>)->(StatusCode,Json<serde_json::Value>){
+    lifecycle_read(s,lifecycle::Route::History,q).await
+}
+
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
         "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
@@ -145,6 +172,9 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/token-intelligence", get(token_status))
         .route("/api/mi/hot-memory",get(hot_status))
         .route("/api/mi/hot-tokens",get(hot_tokens))
+        .route("/api/mi/lifecycle/status",get(lifecycle_status))
+        .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
+        .route("/api/mi/lifecycle/history",get(lifecycle_history))
         .fallback(not_implemented)
         .with_state(state)
 }
@@ -174,6 +204,9 @@ mod tests {
         for (uri, expected) in [("/health/ready", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/health", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/tokens", StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/mi/lifecycle/status", StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/mi/lifecycle/registry", StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/mi/lifecycle/history", StatusCode::BAD_REQUEST),
             ("/api/mi/live", StatusCode::NOT_FOUND),
             ("/api/mi/wallets", StatusCode::NOT_FOUND)] {
             let response = app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();

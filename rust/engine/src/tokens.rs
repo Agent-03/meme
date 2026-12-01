@@ -171,7 +171,7 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
     if exists{
-        if id!=APP||!(1..=4).contains(&v){return Err(sql_err("foreign token index"));}
+        if id!=APP||!(1..=5).contains(&v){return Err(sql_err("foreign token index"));}
     }else{
         let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO checkpoint VALUES(1,0,NULL,?1)",[source_path.to_string_lossy().as_ref()])?;tx.commit()?;
@@ -188,6 +188,7 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     if v==1||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_2)?;tx.commit()?;}
     if v<3||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_3)?;tx.commit()?;}
     if v<4||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_4)?;tx.commit()?;}
+    if v<5||!exists{let tx=db.transaction()?;crate::lifecycle::migrate(&tx,now())?;tx.commit()?;}
     Ok((source,db))
 }
 #[derive(Debug)]
@@ -244,7 +245,8 @@ fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
                 launch_at=COALESCE(token.launch_at,excluded.launch_at),identity_source='NATIVE_CREATE_EVENT',last_seen=max(token.last_seen,excluded.last_seen)",
                 params![mint,curve,pk(f,"creator"),q,supply.to_string(),field(f,"name"),field(f,"symbol"),uri,r.slot,r.chain])?;
             recover(tx,"mint",mint,None,r.chain)?;queue_image(tx,mint,uri.as_deref())?;drain(tx,&format!("mint:{mint}"))?;
-            save_state(tx,&r.key,"IDENTITY",None)
+            save_state(tx,&r.key,"IDENTITY",None)?;
+            crate::lifecycle::record(tx,mint,crate::lifecycle::Evidence{receipt:r.receipt,event_key:Some(&r.key),kind:"NATIVE_CREATE_EVENT",received:r.received,slot:r.slot})
         }
         ("pumpfun","CompleteEvent"|"CompletePumpAmmMigrationEvent")=>{
             let (Some(mint),Some(curve),Some(q))=(pk(f,"mint"),pk(f,"bonding_curve"),pk(f,"quote_mint"))else{return save_state(tx,&r.key,"INVALID",None);};
@@ -255,14 +257,16 @@ fn apply(tx:&Transaction<'_>,r:&Row)->Result<()>{
                 ON CONFLICT(mint) DO UPDATE SET complete_slot=min(COALESCE(token.complete_slot,excluded.complete_slot),excluded.complete_slot),
                 pool=COALESCE(excluded.pool,token.pool),last_seen=max(token.last_seen,excluded.last_seen)",params![mint,curve,q,r.slot,pool,r.chain])?;
             if let Some(p)=pool{put_pool(tx,p,mint,q,r.slot)?;}
-            recover(tx,"mint",mint,None,r.chain)?;save_state(tx,&r.key,"LIFECYCLE",None)
+            recover(tx,"mint",mint,None,r.chain)?;save_state(tx,&r.key,"LIFECYCLE",None)?;
+            crate::lifecycle::record(tx,mint,crate::lifecycle::Evidence{receipt:r.receipt,event_key:Some(&r.key),kind:if r.name=="CompleteEvent"{"NATIVE_COMPLETE_EVENT"}else{"NATIVE_MIGRATION_EVENT"},received:r.received,slot:r.slot})
         }
         ("pumpswap","CreatePoolEvent")=>{
             let (Some(mint),Some(q),Some(pool))=(pk(f,"base_mint"),pk(f,"quote_mint"),pk(f,"pool"))else{return save_state(tx,&r.key,"INVALID",None);};
             if ident::canonical_pool(mint,q).as_deref()!=Some(pool)||f["base_mint_decimals"].as_u64()!=Some(6)||ident::quote(q).is_none_or(|(_,d)|f["quote_mint_decimals"].as_u64()!=Some(u64::from(d))){
                 return save_state(tx,&r.key,"INVALID",None);
             }
-            put_pool(tx,pool,mint,q,r.slot)?;save_state(tx,&r.key,"POOL",None)
+            put_pool(tx,pool,mint,q,r.slot)?;save_state(tx,&r.key,"POOL",None)?;
+            crate::lifecycle::record(tx,mint,crate::lifecycle::Evidence{receipt:r.receipt,event_key:Some(&r.key),kind:"CANONICAL_POOL_EVENT",received:r.received,slot:r.slot})
         }
         ("pumpfun","TradeEvent")|("pumpswap","BuyEvent"|"SellEvent")=>apply_trade(tx,r),
         _=>save_state(tx,&r.key,"IGNORED",None),
@@ -305,7 +309,7 @@ fn apply_trade(tx:&Transaction<'_>,r:&Row)->Result<()>{
     tx.prepare_cached("UPDATE recovery SET priority=?2 WHERE key=?1 AND kind IN ('pool','vaults') AND priority<?2")?.execute(params![pair,r.chain])?;
     save_state(tx,&r.key,"TRADE",None)
 }
-fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
+fn apply_special(tx:&Transaction<'_>,raw:&Value,receipt:i64)->Result<()>{
     let at=raw["at"].as_i64().unwrap_or(0);if at<=0{return Ok(());}
     match raw["type"].as_str(){
         Some("native_oracle_account")=>{
@@ -332,6 +336,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
             if kind=="pool"&&accounts.len()==1{
                 if let Some((mint,q))=ident::decode_pool(key,&accounts[0]){
                     put_pool(tx,key,&mint,&q,slot)?;bump(tx,"poolsRecovered",1)?;
+                    crate::lifecycle::record(tx,&mint,crate::lifecycle::Evidence{receipt,event_key:None,kind:"VERIFIED_POOL_ACCOUNT",received:at,slot})?;
                     if let Some(p)=ident::pool_account(key,&accounts[0]){let priority:i64=tx.query_row("SELECT max(COALESCE((SELECT last_seen FROM token WHERE mint=?1),0),COALESCE((SELECT max(chain_at) FROM event WHERE dependency=?2 AND state='PENDING'),0))",params![mint,format!("pool:{key}")],|r|r.get(0))?;
                         recover(tx,"vaults",key,Some(&format!("{},{}",p.base_vault,p.quote_vault)),priority.max(at-120_000))?;}
                 }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"poolAccountRejected",1)?;let reason=ident::pool_scope_reason(key,&accounts[0]);
@@ -373,6 +378,7 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value)->Result<()>{
                     let pools=stmt.query_map([key],|r|r.get::<_,String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
                     for p in pools{drain(tx,&format!("pool:{p}"))?;}
                     bump(tx,"mintsRecovered",1)?;
+                    crate::lifecycle::record(tx,key,crate::lifecycle::Evidence{receipt,event_key:None,kind:"VERIFIED_MINT_ACCOUNT",received:at,slot})?;
                 }else{bump(tx,"accountRecoveryRejected",1)?;bump(tx,"mintAccountRejected",1)?;tx.execute("UPDATE recovery SET last_reason='MINT_ACCOUNT_UNVERIFIED' WHERE kind='mint' AND key=?1",[key])?;}
             }else if kind=="vaults"&&accounts.len()==3{
                 if let Some(p)=ident::pool_account(key,&accounts[0]){
@@ -409,7 +415,7 @@ fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut 
     let stage=Instant::now();let tx=db.transaction()?;
     for rec in &receipts {
         if rec.events==0{
-            if let Some(raw)=&rec.raw{apply_special(&tx,&serde_json::from_slice(raw)?)?;}
+            if let Some(raw)=&rec.raw{apply_special(&tx,&serde_json::from_slice(raw)?,rec.id)?;}
             continue;
         }
         let (Some(sig),Some(slot),Some(raw),Some(report))=(&rec.signature,rec.slot.as_ref().and_then(|s|s.parse::<i64>().ok()),&rec.raw,&rec.report)else{bump(&tx,"missingReceiptIdentity",1)?;continue;};
@@ -622,6 +628,7 @@ mod tests{
         source.execute_batch("CREATE TABLE receipts(id INTEGER PRIMARY KEY,sha256 TEXT,signature TEXT,slot TEXT,kind TEXT,raw BLOB,report_json TEXT,event_count INTEGER);").unwrap();
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
         db.execute("INSERT INTO checkpoint VALUES(1,0,NULL,'fixture')",[]).unwrap();
+        let tx=db.transaction().unwrap();crate::lifecycle::migrate(&tx,100_000).unwrap();tx.commit().unwrap();
         // These are deterministic projection fixtures, not simulated market research.
         let mint=bs58::encode([2_u8;32]).into_string();
         let wallet=bs58::encode([3_u8;32]).into_string();
@@ -647,6 +654,9 @@ mod tests{
         assert_eq!((w.buys,w.unique_buyers,w.unpriced_trades),(2,1,2));
         let duplicates:u64=db.query_row("SELECT n FROM counters WHERE name='duplicateEventOccurrences'",[],|r|r.get(0)).unwrap();assert_eq!(duplicates,2);
         let checkpoint:i64=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0)).unwrap();assert_eq!(checkpoint,4);
+        assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_registry",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_history",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        assert_eq!(db.query_row("SELECT source_cursor FROM lifecycle_history",[],|r|r.get::<_,i64>(0)).unwrap(),1);
     }
     #[test]fn recovery_retry_backoff_is_persistent_and_bounded(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
