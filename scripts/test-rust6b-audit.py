@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import sqlite3
 spec=importlib.util.spec_from_file_location("audit",Path(__file__).with_name("rust6b-audit.py"))
 audit=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(audit)
@@ -28,6 +29,23 @@ class ActivityAudit(unittest.TestCase):
         w=audit.reference([row(1001),row(2000,kind="AMM_EXECUTION_PRICE")],2000,1000)
         self.assertFalse(w["price"]["seriesComparable"])
         self.assertIsNone(w["price"]["logReturnStddev"])
+    def test_population_retains_zero_trade_tokens(self):
+        db=sqlite3.connect(":memory:")
+        try:
+            db.executescript("""CREATE TABLE checkpoint(id INTEGER,cursor INTEGER);INSERT INTO checkpoint VALUES(1,10);
+            CREATE TABLE lifecycle_registry(mint TEXT);INSERT INTO lifecycle_registry VALUES('a'),('b'),('c');
+            CREATE TABLE trade(mint TEXT,chain_at INTEGER,usd REAL,wallet TEXT);""")
+            now=int(audit.time.time()*1000)
+            db.executemany("INSERT INTO trade VALUES(?,?,?,?)",[("a",now-1000,5.0,"x"),("a",now-2000,None,"y"),("b",now-7200000,10.0,"z")])
+            r=audit.research(db)
+            self.assertEqual(r["counts"]["registryTokens"],3)
+            self.assertEqual(r["counts"]["noCanonicalTradeObserved"],1)
+            self.assertEqual(r["counts"]["noTradeObservedLast1hWithHistory"],1)
+            self.assertEqual(r["distributions"]["trades5mAll"]["n"],3)
+            self.assertEqual(r["distributions"]["trades5mObservedActiveOnly"]["n"],1)
+            self.assertEqual(r["distributions"]["fullyPricedVolume5mActiveOnly"]["n"],0)
+        finally:
+            db.close()
     def test_quantiles(self):
         self.assertIsNone(audit.quantiles([])["median"])
         self.assertEqual(audit.quantiles([0,1,2,3])["median"],1)

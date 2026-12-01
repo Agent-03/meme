@@ -191,6 +191,26 @@ mod tests{
         let empty=window(&[],2000,1000);assert_eq!(empty.volume_usd,Some(0.0));assert_eq!(empty.price.first_mark,None);
     }
     #[test]
+    fn canonical_silence_is_not_registry_last_seen_and_budget_is_exact(){
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE lifecycle_registry(mint TEXT PRIMARY KEY,monitoring_state TEXT,registered_at_ms INTEGER,registration_cursor INTEGER);
+            CREATE TABLE token(mint TEXT PRIMARY KEY,identity_source TEXT,launch_at INTEGER,last_seen INTEGER,quote TEXT);
+            CREATE TABLE trade(key TEXT,mint TEXT,chain_at INTEGER,wallet TEXT,side TEXT,quote_symbol TEXT,pair TEXT,price_kind TEXT,price_quote REAL,usd REAL,quote_raw TEXT,base_raw TEXT,slot INTEGER,receipt_id INTEGER,ordinal INTEGER);
+            INSERT INTO lifecycle_registry VALUES('a','UNCLASSIFIED',100,1),('b','UNCLASSIFIED',100,1);
+            INSERT INTO token VALUES('a','NATIVE_CREATE_EVENT',100,8000000,'11111111111111111111111111111111');
+            INSERT INTO trade VALUES('k','a',1000000,'w','buy','SOL','p','CURVE_RESERVE_MARK',1.0,2.0,'3','2',1,1,0);
+            INSERT INTO trade VALUES('late','a',7999000,'w','buy','SOL','p','CURVE_RESERVE_MARK',1.0,2.0,'3','2',2,1,0);").unwrap();
+        let mut budget=1;
+        let a=read_token(&db,"a".into(),8000000,1,&mut budget).unwrap();
+        assert_eq!(a.last_observed_trade_at_ms,Some(1000000));assert_eq!(a.last_canonical_seen_at_ms,Some(8000000));
+        assert_eq!(a.observed_trade_silence_ms,Some(7000000));assert_eq!(a.observation_state,"NO_TRADES_OBSERVED_1H");
+        assert_eq!(a.windows["1h"].trades,0);assert_eq!(budget,0);assert!(!a.retirement_eligible);
+        let b=read_token(&db,"b".into(),8000000,2,&mut budget).unwrap();
+        assert_eq!(b.last_observed_trade_at_ms,None);assert_eq!(b.observed_trade_silence_ms,None);
+        assert_eq!(b.observation_state,"NO_CANONICAL_TRADE_OBSERVED");
+        assert!(read_token(&db,"a".into(),8000000,2,&mut budget).is_err());
+    }
+    #[test]
     fn mixed_price_marks_and_volatility(){
         let mut rows=[trade(1001,"a",true,Some(1.0),1.0),trade(1500,"a",true,Some(1.0),2.0),trade(2000,"a",true,Some(1.0),1.0)];
         let w=window(&rows,2000,1000);assert!((w.price.log_return_stddev.unwrap()-2_f64.sqrt()*2_f64.ln()).abs()<1e-12);

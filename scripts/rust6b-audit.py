@@ -220,7 +220,27 @@ def main():
                 reports.append(compare(db,data));query_times.append(data["queryMs"])
             except (OSError,ValueError,KeyError,sqlite3.Error) as exc:
                 errors.append({"mint":mint,"error":str(exc)})
+        # Verify keyset listing independently of individual token lookups.
+        page_checks=[]
+        try:
+            def page(after=None):
+                query={"limit":3}
+                if after is not None:
+                    query["after"]=after
+                with urllib.request.urlopen(BASE+"?"+urllib.parse.urlencode(query),timeout=30) as response:
+                    return json.load(response)
+            first=page()
+            keys=[t["mint"] for t in first["tokens"]]
+            page_checks.append(bool(keys) and keys==sorted(set(keys)) and len(keys)<=3)
+            if first["nextAfter"] is not None:
+                second=page(first["nextAfter"])
+                more=[t["mint"] for t in second["tokens"]]
+                page_checks.append(first["nextAfter"]==keys[-1] and bool(more) and more==sorted(set(more)) and all(k>keys[-1] for k in more))
+        except (OSError,ValueError,KeyError) as exc:
+            errors.append({"scope":"pagination","error":str(exc)})
+            page_checks.append(False)
         checks={"liveResponsesAvailable":not errors and bool(reports),
+            "keysetPagination":bool(page_checks) and all(page_checks),
             "recentCohortPresent":bool(cohorts["recent"]),"allWindowParity":bool(reports) and all(r["passed"] for r in reports),
             "allNineWindowsCompared":bool(reports) and all(r["windowsCompared"]==9 for r in reports)}
         retrospective=research(db) if a.research else None
