@@ -648,7 +648,7 @@ pub fn reconcile(source:&impl EvidenceRead,db:&Connection,monitor:&Monitor,index
     if !seeded{m.status.canonical_seed_truncated=truncated||canonical_loss;}
     refresh_peaks(&mut m);
     m.status.targeted_identity_hits+=targeted_identity_hits;m.status.targeted_pool_hits+=targeted_pool_hits;
-    m.status.seeded=!canonical_loss;m.status.last_reconciled_at_ms=Some(at);
+    m.status.seeded = !canonical_loss;m.status.last_reconciled_at_ms=Some(at);
     m.status.max_reconcile_ms=m.status.max_reconcile_ms.max(started.elapsed().as_secs_f64()*1000.0);
     Ok(())
 }
