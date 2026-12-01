@@ -238,10 +238,14 @@ impl Archive{
         });Ok((paths,pending))
     }
     fn scan(&self,allow_uncommitted_tail:bool,mut visit:impl FnMut(&Segment)->Result<()>)->Result<Scan>{
+        self.scan_suffix(allow_uncommitted_tail,Scan{last_id:self.manifest.initial_after,..Scan::default()},0,&mut visit)
+    }
+    fn scan_suffix(&self,allow_uncommitted_tail:bool,mut scan:Scan,skip:usize,visit:&mut impl FnMut(&Segment)->Result<()>)->Result<Scan>{
         let (paths,pending)=self.segments()?;
-        let mut scan=Scan{last_id:self.manifest.initial_after,pending_files:pending,..Scan::default()};
-        let mut found_head=self.head==Head::initial(self.manifest.initial_after);
-        for path in paths{
+        require(skip<=paths.len(),"verified prefix path count")?;
+        scan.pending_files=pending;
+        let mut found_head=Head::from_scan(&scan)==self.head;
+        for path in paths.into_iter().skip(skip){
             let mut consume=|segment:Segment,scan:&mut Scan|->Result<()>{
                 visit(&segment)?;
                 scan.last_id=segment.info.last_id;scan.last_hash=segment.digest;
@@ -267,7 +271,7 @@ impl Archive{
         self.head=head;Ok(())
     }
 }
-#[derive(Default,Serialize)]
+#[derive(Clone,Default,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Scan{
     last_id:u64,#[serde(skip)]last_hash:[u8;32],records:u64,raw_bytes:u64,stored_bytes:u64,segments:u64,pending_files:usize,uncommitted_segments:u64,pack_files:u64,packed_frames:u64,partial_tail_bytes:u64,

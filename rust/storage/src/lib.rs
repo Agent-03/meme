@@ -193,7 +193,7 @@ impl ArchiveStage{
 #[derive(Clone,Debug,Default,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct ArchiveProfile{
-    pub startup_ms:f64,pub startup_checked_frames:u64,pub startup_repaired_frames:u64,
+    pub startup_ms:f64,pub startup_checked_frames:u64,pub startup_repaired_frames:u64,pub startup_reused_frames:u64,
     pub legacy_exact_lookups:u64,pub legacy_negative_skips:u64,pub live_exact_lookups:u64,pub live_negative_skips:u64,
     pub dedup:ArchiveStage,pub encode:ArchiveStage,pub append_sync:ArchiveStage,pub readback:ArchiveStage,
     pub head_sync:ArchiveStage,pub locator_insert:ArchiveStage,pub locator_commit:ArchiveStage,

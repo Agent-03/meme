@@ -121,6 +121,90 @@ impl Bloom{
     fn insert(&mut self,h:&[u8;32]){for i in Self::indexes(h){self.bits[i/64]|=1_u64<<(i%64);}}
     fn maybe(&self,h:&[u8;32])->bool{Self::indexes(h).all(|i|self.bits[i/64]&(1_u64<<(i%64))!=0)}
 }
+// The verified prefix is produced ONLY by a full offline scan. On a
+// subsequent startup it avoids decompression and decoder replay of the sealed
+// prefix, but never skips compressed-byte checksum verification. The mutable
+// locator is independently hashed. A lost locator falls back to full replay.
+const PREFIX_FILE:&str="meme-live-verified-prefix-v1.json";
+const PREFIX_LIMIT:u64=64*1024*1024;
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct PrefixFile{name:String,bytes:u64,sha256:String}
+#[derive(Clone,Serialize,Deserialize)]
+#[serde(rename_all="camelCase",deny_unknown_fields)]
+struct Prefix{
+    format:String,decoder:String,manifest:Manifest,head:Head,events:u64,raw_bytes:u64,stored_bytes:u64,
+    pack_files:u64,packed_frames:u64,partial_tail_bytes:u64,catalog_sha256:String,files:Vec<PrefixFile>,
+}
+fn decoder_id()->String{
+    let mut h=Sha256::new();
+    h.update(b"MEME-PREFIX-1");
+    h.update(include_bytes!("../../../decoder/src/lib.rs"));
+    h.update(include_bytes!("../../../decoder/schema.json"));
+    h.update(include_bytes!("../lib.rs"));
+    hex::encode(h.finalize())
+}
+fn file_witness(path:&Path)->Result<PrefixFile>{
+    regular(path)?;let mut f=File::open(path)?;let bytes=f.metadata()?.len();let mut digest=Sha256::new();
+    let mut buf=[0_u8;64*1024];let mut read=0_u64;
+    loop{let n=f.read(&mut buf)?;if n==0{break;}digest.update(&buf[..n]);read+=n as u64;}
+    require(read==bytes&&f.metadata()?.len()==bytes,"prefix file changed during verification")?;
+    Ok(PrefixFile{name:path.file_name().ok_or_else(||invalid("prefix filename"))?.to_string_lossy().into_owned(),bytes,sha256:hex::encode(digest.finalize())})
+}
+fn digest_row(digest:&mut Sha256,row:&impl Serialize)->Result<()>{
+    let bytes=serde_json::to_vec(row)?;digest.update((bytes.len() as u64).to_be_bytes());digest.update(bytes);Ok(())
+}
+fn catalog_digest(db:&Connection,head:&Head)->Result<Option<String>>{
+    let mut digest=Sha256::new();digest.update(b"MEME-CATALOG-1");
+    let mut segments=0_u64;let mut records=0_u64;
+    {
+        let mut q=db.prepare("SELECT s.first_id,s.last_id,s.previous_id,s.previous_hash,s.digest,s.events,s.stored_bytes,f.name,f.offset,f.length FROM segment s LEFT JOIN packed_frame f ON f.first_id=s.first_id WHERE s.first_id<=?1 ORDER BY s.first_id")?;
+        let mut rows=q.query([head.last_id])?;
+        while let Some(r)=rows.next()?{
+            let p=pointer_row(r)?;let loc=(r.get::<_,Option<String>>(7)?,r.get::<_,Option<u64>>(8)?,r.get::<_,Option<u64>>(9)?);
+            digest_row(&mut digest,&(p.first,p.last,p.previous,p.previous_hash,p.digest,p.events,p.stored,loc))?;
+            segments+=1;
+        }
+    }
+    {
+        let mut q=db.prepare("SELECT id,sha256,segment_first FROM location WHERE id<=?1 ORDER BY id")?;
+        let mut rows=q.query([head.last_id])?;
+        while let Some(r)=rows.next()?{
+            digest_row(&mut digest,&(r.get::<_,u64>(0)?,r.get::<_,String>(1)?,r.get::<_,u64>(2)?))?;
+            records+=1;
+        }
+    }
+    if records!=head.records||segments!=head.segments{return Ok(None);}
+    Ok(Some(hex::encode(digest.finalize())))
+}
+fn load_prefix(directory:&Path,archive:&Archive,db:&Connection)->Result<Option<Prefix>>{
+    let path=directory.join(PREFIX_FILE);
+    if !crate::safe_file(&path)?{return Ok(None);}
+    require(fs::metadata(&path)?.len()<=PREFIX_LIMIT,"prefix file too large")?;
+    let p:Prefix=serde_json::from_slice(&fs::read(path)?)?;
+    require(p.format=="MEME-VERIFIED-PREFIX-1"&&p.manifest==archive.manifest,"foreign verified prefix")?;
+    require(p.head.last_id<=archive.head.last_id&&p.head.segments<=archive.head.segments&&p.head.records<=archive.head.records,"verified prefix ahead of committed head")?;
+    if p.decoder!=decoder_id(){return Ok(None);}
+    let (paths,_)=archive.segments()?;
+    require(p.files.len()<=paths.len(),"verified prefix files missing")?;
+    for (expected,path) in p.files.iter().zip(&paths){
+        let actual=file_witness(path)?;
+        require(actual.name==expected.name&&actual.bytes==expected.bytes&&actual.sha256==expected.sha256,"verified prefix file mismatch")?;
+    }
+    if catalog_digest(db,&p.head)?.as_deref()!=Some(p.catalog_sha256.as_str()){return Ok(None);}
+    Ok(Some(p))
+}
+fn save_prefix(directory:&Path,archive:&Archive,db:&Connection,scan:&Scan,events:u64)->Result<()>{
+    let (paths,_)=archive.segments()?;
+    let files=paths.iter().map(|p|file_witness(p)).collect::<Result<Vec<_>>>()?;
+    let head=Head::from_scan(scan);require(head==archive.head,"prefix not at committed head")?;
+    let catalog_sha256=catalog_digest(db,&head)?.ok_or_else(||invalid("prefix catalog counts"))?;
+    let p=Prefix{format:"MEME-VERIFIED-PREFIX-1".into(),decoder:decoder_id(),manifest:archive.manifest.clone(),head,events,
+        raw_bytes:scan.raw_bytes,stored_bytes:scan.stored_bytes,pack_files:scan.pack_files,packed_frames:scan.packed_frames,
+        partial_tail_bytes:scan.partial_tail_bytes,catalog_sha256,files};
+    let bytes=serde_json::to_vec(&p)?;require(bytes.len() as u64<=PREFIX_LIMIT,"prefix manifest bound")?;
+    atomic_publish(directory,PREFIX_FILE,&bytes,crate::safe_file(&directory.join(PREFIX_FILE))?)
+}
 pub(crate) struct Writer{
     archive:Archive,legacy:Connection,locator:Connection,_lock:File,
     base_receipts:u64,base_events:u64,events:u64,bytes:u64,
@@ -151,7 +235,18 @@ impl Writer{
         // Repair each missing frame incrementally; if interrupted, the next
         // restart checks the committed prefix and resumes idempotently.
         let mut repaired=0_u64;let mut checked=0_u64;
-        let scan=archive.scan(true,|s|{
+        let prefix=load_prefix(&directory,&archive,&locator)?;
+        let mut start=Scan{last_id:initial.initial_after,..Scan::default()};let mut skip=0;let mut reused=0;
+        if let Some(p)=prefix{
+            start.last_id=p.head.last_id;start.last_hash=parse_hash(&p.head.plain_sha256)?;
+            start.records=p.head.records;start.segments=p.head.segments;start.raw_bytes=p.raw_bytes;start.stored_bytes=p.stored_bytes;
+            start.pack_files=p.pack_files;start.packed_frames=p.packed_frames;start.partial_tail_bytes=p.partial_tail_bytes;
+            previous_hash=start.last_hash;events=p.events;skip=p.files.len();reused=start.segments;
+            let mut q=locator.prepare("SELECT sha256 FROM location WHERE id<=?1")?;
+            let mut rows=q.query([start.last_id])?;
+            while let Some(r)=rows.next()?{live_filter.insert(&parse_hash(&r.get::<_,String>(0)?)?);}
+        }
+        let scan=archive.scan_suffix(true,start,skip,&mut |s|{
             let n=decoded_events(s)?;
             for r in &s.records{live_filter.insert(&r.sha);}
             let exists:bool=locator.query_row("SELECT EXISTS(SELECT 1 FROM segment WHERE first_id=?1)",[s.info.first_id],|r|r.get(0))?;
@@ -164,10 +259,17 @@ impl Writer{
             events+=n;previous_hash=s.digest;Ok(())
         })?;
         check_catalog(&locator,&scan)?;
-        if scan.uncommitted_segments>0{archive.advance_head(Head::from_scan(&scan))?;}
+        if scan.uncommitted_segments>0{
+            // Complete orphan frames might have survived a process kill before
+            // their original sync returned. Re-sync all evidence files before
+            // advancing the durable root of trust.
+            let (paths,_)=archive.segments()?;
+            for path in paths{File::open(path)?.sync_all()?;}
+            sync_dir(&archive.root)?;archive.advance_head(Head::from_scan(&scan))?;
+        }
         let (base_receipts,base_events)=crate::counts(&legacy)?;
         let packs=pack::Writer::open(&archive.root)?;
-        let profile=crate::ArchiveProfile{startup_ms:started.elapsed().as_secs_f64()*1000.0,startup_checked_frames:checked,startup_repaired_frames:repaired,..Default::default()};
+        let profile=crate::ArchiveProfile{startup_ms:started.elapsed().as_secs_f64()*1000.0,startup_checked_frames:checked,startup_repaired_frames:repaired,startup_reused_frames:reused,..Default::default()};
         Ok(Self{archive,legacy,locator,_lock:lock,base_receipts,base_events,events,bytes:scan.stored_bytes,
             packs,pack_files:scan.pack_files,packed_frames:scan.packed_frames,partial_tail_bytes:scan.partial_tail_bytes,legacy_filter,live_filter,profile})
     }
@@ -356,7 +458,9 @@ impl EvidenceRead for Reader{
 /// Offline live-chain audit. Unlike historical export, new archive receipts
 /// have no original SQLite copy. Verify the chain, IDs, decoded event counts,
 /// compact locator and frozen historical boundary, without repairing anything.
-pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
+pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{verify_or_checkpoint(directory,false)}
+pub fn checkpoint_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{verify_or_checkpoint(directory,true)}
+fn verify_or_checkpoint(directory:&Path,checkpoint:bool)->Result<()>{
     let source=Source::open(directory)?;
     let initial=manifest(&source.db,source.path.clone())?;
     let root=directory.join(DIRECTORY);
@@ -377,13 +481,14 @@ pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
     })?;
     check_catalog(&db,&scan)?;
     require(scan.records>0,"no live archived receipts")?;
+    if checkpoint{save_prefix(directory,&archive,&db,&scan,events)?;}
     report(serde_json::json!({"scope":"LIVE_ARCHIVE_CHAIN_AND_LOCATOR","passed":true,
         "legacyHighWater":initial.initial_after,"archiveHighWater":scan.last_id,
         "archiveReceipts":scan.records,"archiveSegments":scan.segments,"archiveBytes":scan.stored_bytes,
         "decodedEvents":events,"pendingFiles":scan.pending_files,"uncommittedSegments":scan.uncommitted_segments,
         "packFiles":scan.pack_files,"packedFrames":scan.packed_frames,"partialTailBytes":scan.partial_tail_bytes,
         "elapsedSeconds":started.elapsed().as_secs_f64(),
-        "fullLegacyHashScanPerformed":false,"liveProviderCoverageVerified":false}))
+        "verifiedPrefixWritten":checkpoint,"fullLegacyHashScanPerformed":false,"liveProviderCoverageVerified":false}))
 }
 
 #[cfg(test)]
@@ -427,6 +532,29 @@ mod tests{
         assert_eq!(rows.len(),2);let native=rows.iter().find(|r|r.events==1).unwrap();assert_eq!(native.raw.as_deref(),Some(raw.as_slice()));
         assert!(h.verify().await.unwrap().passed);drop(reader);drop(h);store.close().unwrap();
         verify_live(dir.path()).unwrap();
+    }
+    #[test]
+    fn verified_prefix_reuses_sealed_files_and_replays_tail(){
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        let mut w=Writer::open(dir.path()).unwrap();
+        w.write(vec![Prepared::from_raw(b"first".to_vec()).unwrap()]).unwrap();drop(w);
+        checkpoint_live(dir.path()).unwrap();
+        let mut w=Writer::open(dir.path()).unwrap();assert_eq!(w.profile.startup_reused_frames,1);
+        w.write(vec![Prepared::from_raw(b"second".to_vec()).unwrap()]).unwrap();drop(w);
+        let w=Writer::open(dir.path()).unwrap();assert_eq!(w.profile.startup_reused_frames,1);assert_eq!(w.profile.startup_checked_frames,1);
+        assert_eq!(w.counts().0,2);assert!(w.verify().unwrap().passed);drop(w);
+        let (paths,_)=Archive::open(&dir.path().join(DIRECTORY),None).unwrap().segments().unwrap();
+        let mut f=OpenOptions::new().append(true).open(&paths[0]).unwrap();f.write_all(b"corrupt").unwrap();f.sync_all().unwrap();drop(f);
+        assert!(Writer::open(dir.path()).is_err());
+    }
+    #[test]
+    fn truncated_acknowledged_pack_fails_closed(){
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        let mut w=Writer::open(dir.path()).unwrap();
+        w.write(vec![Prepared::from_raw(b"one".to_vec()).unwrap()]).unwrap();
+        let (paths,_)=w.archive.segments().unwrap();drop(w);
+        let f=OpenOptions::new().write(true).open(&paths[0]).unwrap();f.set_len(f.metadata().unwrap().len()-1).unwrap();f.sync_all().unwrap();drop(f);
+        assert!(Writer::open(dir.path()).is_err());
     }
     #[test]
     fn published_orphan_and_missing_locator_are_recovered(){
