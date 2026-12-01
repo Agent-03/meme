@@ -44,13 +44,13 @@ def health():
     def get(path):
         with urllib.request.urlopen("http://127.0.0.1:8788"+path,timeout=5) as response:
             return json.load(response)
-    s=get("/api/mi/status");i=get("/api/mi/ingestion");h=get("/api/mi/hot-memory")
+    s=get("/api/mi/status");i=get("/api/mi/ingestion");h=get("/api/mi/hot-memory");idx=get("/api/mi/token-intelligence")
     return {"sampledAtMs":now(),"uptimeSeconds":s["uptimeSeconds"],"ready":s["collectionReady"] and s["tokenIndexHealthy"] and i["connected"] and h["healthy"] and h["seeded"],
-            "gaps":i["coverageGaps"],"lastGapAtMs":i.get("lastGapAtMs"),"capacityEvictions":h["capacityEvictions"],
+            "projectionLag":idx["lagReceipts"],"projectionSampleAtMs":idx["snapshotAtMs"],"gaps":i["coverageGaps"],"lastGapAtMs":i.get("lastGapAtMs"),"capacityEvictions":h["capacityEvictions"],
             "lastMarketAtMs":i.get("lastMarketAtMs"),"coverageComplete":False}
 
 def healthy_span(h,at,span):
-    return bool(h["ready"] and h["capacityEvictions"]==0 and h["uptimeSeconds"]*1000>=span
+    return bool(h["ready"] and h["capacityEvictions"]==0 and h["projectionLag"]<=5000 and 0<=at-h["projectionSampleAtMs"]<=5000 and h["uptimeSeconds"]*1000>=span
         and ((h["gaps"]==0 and h["lastGapAtMs"] is None) or (h["lastGapAtMs"] is not None and h["lastGapAtMs"]<=at-span))
         and h["lastMarketAtMs"] is not None and 0<=at-h["lastMarketAtMs"]<=5000
         and 0<=at-h["sampledAtMs"]<=10000)
@@ -155,7 +155,7 @@ def milestone_research(rows,supply,launch):
                 outcomes[str(horizon)]={"observedCollapse":collapse,"followupObservedAtOrBeyondHorizon":reached,
                     "minObservedFdv":min(future,default=None),"outcome":"COLLAPSE_OBSERVED" if collapse else "NO_COLLAPSE_OBSERVED_WITH_FOLLOWUP" if reached else "CENSORED"}
             result.append({"thresholdUsd":threshold,"pair":pair,"quote":quote,"priceKind":kind,"anchorFdvUsd":value,
-                "anchorReceipt":anchor["receipt_id"],"anchorEvent":anchor["key"],"anchorAtMs":anchor["chain_at"],
+                "launchSupplyRaw":str(supply),"anchorReceipt":anchor["receipt_id"],"anchorEvent":anchor["key"],"anchorAtMs":anchor["chain_at"],
                 "leftCensored":crossing==0 or marks[crossing-1][0]["chain_at"]==anchor["chain_at"],"outcomes":outcomes})
     return result
 
@@ -273,7 +273,7 @@ def decide(t,ranks,h,at,protected,old):
     if not old or not 0<at-prior.get("asOfMs",0)<=90000 or not healthy_span(h,at,2*WINDOW) or h["uptimeSeconds"]<prior.get("uptimeSeconds",0) or h["gaps"]!=prior.get("coverageGaps"):
         streak=1
     effective=tier
-    if int(tier[1])>int(previous[1]) and streak<3 and not hold:
+    if int(tier[1])>int(previous[1]) and streak<3 and not hold and reason not in ("UNCERTAIN_OBSERVATION","RISK_REVIEW"):
         effective=previous
     reactivated=bool(previous in ("P3","P4") and t["features"]["trades5m"]>0 and effective in ("P0","P1","P2"))
     lifecycle="QUARANTINE_REVIEW" if hold else "ACTIVE" if effective in ("P0","P1") else "OBSERVATION" if effective=="P2" else "COOLING" if effective=="P3" else "DORMANT_CANDIDATE"
@@ -404,7 +404,7 @@ def main():
             atomic(a.output_dir/"dashboard.html",dashboard(report,latest))
             print(json.dumps(report,allow_nan=False),flush=True)
             if i+1<a.samples:
-                time.sleep(max(0,a.interval-(time.monotonic()-start)))
+                time.sleep(max(1,a.interval-(time.monotonic()-start)))
     return 0
 if __name__=="__main__":
     raise SystemExit(main())
