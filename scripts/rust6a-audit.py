@@ -111,7 +111,7 @@ def main():
         db.execute("ATTACH DATABASE ? AS live",(checked_path(a.directory/"meme-live-locator-v1.sqlite"),))
         db.execute("PRAGMA query_only=ON")
         for name,app,version in (("main",0x4d525535,5),("legacy",0x4d525533,1),("live",0x4d524c31,2)):
-            if db.execute("PRAGMA "+name+".application_id").fetchone()[0]!=app or db.execute("PRAGMA "+name+".user_version").fetchone()[0]!=version:
+            if db.execute("PRAGMA "+name+".application_id").fetchone()[0]!=app or db.execute("PRAGMA "+name+".user_version").fetchone()[0] not in ((5,6) if name=="main" else (version,)):
                 p.error("foreign or unsupported "+name+" schema")
         db.execute("BEGIN")
         report=inventory(db)

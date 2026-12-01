@@ -119,7 +119,7 @@ pub(crate) fn open_read(directory:&Path)->Result<Connection>{
     db.busy_timeout(std::time::Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let version:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
-    if id!=APP||version!=5{return Err("lifecycle schema unavailable".into());}
+    if id!=APP||!(5..=6).contains(&version){return Err("lifecycle schema unavailable".into());}
     Ok(db)
 }
 #[derive(Clone,Copy)]

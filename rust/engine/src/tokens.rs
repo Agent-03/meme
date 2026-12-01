@@ -59,6 +59,15 @@ ALTER TABLE recovery ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE recovery ADD COLUMN last_reason TEXT;
 PRAGMA user_version=4;
 "#;
+const MIGRATION_6:&str=r#"
+CREATE TABLE risk_evidence_meta(id INTEGER PRIMARY KEY CHECK(id=1),baseline_cursor INTEGER NOT NULL,baseline_hash TEXT,initialized_at_ms INTEGER NOT NULL);
+INSERT INTO risk_evidence_meta SELECT 1,cursor,hash,0 FROM checkpoint WHERE id=1;
+CREATE TABLE vault_history(receipt_id INTEGER PRIMARY KEY,pool TEXT NOT NULL,mint TEXT NOT NULL,quote TEXT NOT NULL,
+ base_raw TEXT NOT NULL,quote_raw TEXT NOT NULL,slot INTEGER NOT NULL,received INTEGER NOT NULL);
+CREATE INDEX vault_history_pool_time ON vault_history(pool,received,slot,receipt_id);
+CREATE INDEX vault_history_time ON vault_history(received,mint);
+PRAGMA user_version=6;
+"#;
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 pub fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(i64::MAX as u128) as i64}
 #[derive(Clone,Debug,Serialize)]
@@ -171,7 +180,7 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
     let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
     if exists{
-        if id!=APP||!(1..=5).contains(&v){return Err(sql_err("foreign token index"));}
+        if id!=APP||!(1..=6).contains(&v){return Err(sql_err("foreign token index"));}
     }else{
         let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
         tx.execute("INSERT INTO checkpoint VALUES(1,0,NULL,?1)",[source_path.to_string_lossy().as_ref()])?;tx.commit()?;
@@ -189,6 +198,8 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     if v<3||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_3)?;tx.commit()?;}
     if v<4||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_4)?;tx.commit()?;}
     if v<5||!exists{let tx=db.transaction()?;crate::lifecycle::migrate(&tx,now())?;tx.commit()?;}
+    if v<6||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_6)?;
+        tx.execute("UPDATE risk_evidence_meta SET initialized_at_ms=?1 WHERE id=1",[now()])?;tx.commit()?;}
     Ok((source,db))
 }
 #[derive(Debug)]
@@ -387,6 +398,10 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value,receipt:i64)->Result<()>{
                         if let (Some(base),Some(quote))=(ident::vault_amount(&accounts[1],&p.mint,key),ident::vault_amount(&accounts[2],&p.quote,key)){
                             tx.execute("INSERT INTO vault_snapshot VALUES(?1,?2,?3,?4,?5) ON CONFLICT(pool) DO UPDATE SET base_raw=excluded.base_raw,quote_raw=excluded.quote_raw,slot=excluded.slot,received=excluded.received WHERE excluded.slot>=vault_snapshot.slot",
                                 params![key,base.to_string(),quote.to_string(),slot,at])?;
+                            // Keep validated account observations with their exact receipt provenance.
+                            // Older-slot reads remain evidence, not replacements for the latest vault snapshot.
+                            tx.prepare_cached("INSERT INTO vault_history(receipt_id,pool,mint,quote,base_raw,quote_raw,slot,received) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)")?
+                                .execute(params![receipt,key,p.mint,p.quote,base.to_string(),quote.to_string(),slot,at])?;
                             tx.execute("UPDATE recovery SET next_at=?2,attempts=0,last_reason=NULL WHERE kind='vaults' AND key=?1",params![key,at+25_000])?;bump(tx,"vaultSnapshots",1)?;
                         }else{bump(tx,"vaultAccountRejected",1)?;}
                     }
@@ -716,6 +731,16 @@ mod tests{
         assert_eq!(db.query_row("SELECT complete_slot FROM token WHERE mint=?1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),20);
         assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_history WHERE mint=?1",[&mint],|r|r.get::<_,i64>(0)).unwrap(),2);
         assert_eq!(db.query_row("SELECT count(*) FROM lifecycle_registry WHERE monitoring_state!='UNCLASSIFIED'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+    }
+    #[test]fn risk_evidence_migration_preserves_snapshot_and_checkpoint(){
+        let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();
+        db.execute_batch(MIGRATION_3).unwrap();db.execute_batch(MIGRATION_4).unwrap();
+        db.execute("INSERT INTO checkpoint VALUES(1,42,'hash','fixture')",[]).unwrap();
+        db.execute("INSERT INTO vault_snapshot VALUES('pool','1','2',3,4)",[]).unwrap();
+        db.execute_batch(MIGRATION_6).unwrap();
+        assert_eq!(db.query_row("SELECT baseline_cursor FROM risk_evidence_meta",[],|r|r.get::<_,i64>(0)).unwrap(),42);
+        assert_eq!(db.query_row("SELECT count(*) FROM vault_history",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(db.query_row("SELECT quote_raw FROM vault_snapshot",[],|r|r.get::<_,String>(0)).unwrap(),"2");
     }
     #[test]fn projection_schema_and_window_null_semantics(){
         let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();

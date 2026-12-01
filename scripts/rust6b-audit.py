@@ -21,7 +21,7 @@ def open_db(directory):
     db=sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)
     db.row_factory=sqlite3.Row
     db.execute("PRAGMA query_only=ON")
-    if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535 or db.execute("PRAGMA user_version").fetchone()[0]!=5:
+    if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535 or db.execute("PRAGMA user_version").fetchone()[0] not in (5,6):
         db.close()
         raise ValueError("unsupported canonical schema")
     return db
