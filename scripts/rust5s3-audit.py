@@ -175,6 +175,52 @@ def equivalent(a,b):
         return isinstance(a,(int,float)) and math.isclose(a,b,rel_tol=1e-9,abs_tol=1e-7)
     return a==b
 
+MEM_LIMITS={"signatures":500000,"candidates":200000,"canonical":250000,"identities":50000,"pools":50000,"oracles":16384}
+MEM_STRUCTURES=tuple(MEM_LIMITS)+("poolScope",)
+def full_window_counts(db,status):
+    at=status["asOfMs"];rowid=status["canonicalRowid"]
+    retained,visible=db.execute("SELECT count(*),coalesce(sum(chain_at>=?),0) FROM trade WHERE chain_at BETWEEN ? AND ? AND rowid<=?",
+                                (at-300000,at-330000,at,rowid)).fetchone()
+    actual={"retained":status["canonicalRetainedTrades"],"visible":status["canonicalTrades"]}
+    expected={"retained":retained,"visible":visible}
+    return {"asOfMs":at,"canonicalRowid":rowid,"expected":expected,"actual":actual,"passed":actual==expected}
+
+def memory_gates(valid,parities,seconds):
+    hot=[s["hot"] for s in valid]
+    if not hot or any(s.get("memoryRevision")!="MEM.1-8" for s in hot):
+        return {"memoryRevisionAvailable":False},{}
+    def bound(s,k):
+        return s["limits"]["pools" if k=="poolScope" else k]
+    counts=[r["fullWindowCounts"] for r in parities if "fullWindowCounts" in r]
+    checks={
+        "memoryRevisionAvailable":True,
+        "fiveMinuteDurationRequested":seconds>=300,
+        "configuredRetentionUnchanged":all(s["retainedWindowMs"]==330000 for s in hot),
+        "configuredCapacityAtLeastPlan":all(all(s["limits"][k]>=v for k,v in MEM_LIMITS.items()) for s in hot),
+        "allCapacityReasonsReconcile":all(set(s["capacityByStructure"])==set(MEM_STRUCTURES) and sum(s["capacityByStructure"].values())==s["capacityEvictions"] for s in hot),
+        "zeroCapacityLoss":all(s["capacityEvictions"]==0 for s in hot),
+        "occupancyWithinLimits":all(all(0<=s["occupancy"][k]<=s["peakOccupancy"][k]<=bound(s,k) for k in MEM_STRUCTURES) for s in hot),
+        "peakOccupancyMonotonic":all(all(b["peakOccupancy"][k]>=a["peakOccupancy"][k] for k in MEM_STRUCTURES) for a,b in zip(hot,hot[1:])),
+        "timeIndexCardinality":all(s["indexCardinalityConsistent"] for s in hot),
+        "noCanonicalReseedOutstanding":all(not s["canonicalReseedRequired"] for s in hot),
+        "fullCanonicalWindowCounts":bool(counts) and len(counts)==len(parities) and all(x["passed"] for x in counts),
+        "rssTelemetryAvailable":all(isinstance(s["rssBytes"],int) and s["rssBytes"]>0 and isinstance(s["peakRssBytes"],int) and s["peakRssBytes"]>0 for s in hot),
+    }
+    first,last=hot[0],hot[-1]
+    metrics={"limits":last["limits"],"finalOccupancy":last["occupancy"],"lifetimePeakOccupancy":last["peakOccupancy"],
+             "capacityByStructure":last["capacityByStructure"],"capacityEvictionsDelta":last["capacityEvictions"]-first["capacityEvictions"],
+             "fullWindowCountComparisons":len(counts),"fullWindowCountMismatches":sum(not x["passed"] for x in counts),
+             "maxSampledRssBytes":max((s["rssBytes"] or 0) for s in hot),
+             "lifetimePeakRssBytes":max((s["peakRssBytes"] or 0) for s in hot),
+             "maxSampledEstimatedIndexBytes":max(s["estimatedIndexBytes"] for s in hot),
+             "canonicalWithoutCandidateDelta":last["canonicalWithoutCandidate"]-first["canonicalWithoutCandidate"],
+             "canonicalReseedAttemptsDelta":last["canonicalReseedAttempts"]-first["canonicalReseedAttempts"],
+             "canonicalReseedInsertionsDelta":last["canonicalReseedInsertions"]-first["canonicalReseedInsertions"],
+             "expiredSignaturesDelta":last["expiredSignatures"]-first["expiredSignatures"],
+             "expiredCandidatesDelta":last["expiredCandidates"]-first["expiredCandidates"],
+             "expiredCanonicalDelta":last["expiredCanonical"]-first["expiredCanonical"]}
+    return checks,metrics
+
 def parity(db,view):
     status=view["status"];asof=view["asOfMs"];watermark=status["canonicalRowid"]
     checked=0;mismatches=[]
@@ -187,8 +233,11 @@ def parity(db,view):
             for k,v in want.items():
                 if not equivalent(actual.get(k),v):
                     mismatches.append({"mint":token["mint"],"window":label,"field":k,"expected":v,"actual":actual.get(k)})
-    return {"asOfMs":asof,"canonicalRowid":watermark,"tokensChecked":len(view["tokens"]),
+    report={"asOfMs":asof,"canonicalRowid":watermark,"tokensChecked":len(view["tokens"]),
             "windowsChecked":checked,"mismatches":mismatches,"passed":checked>0 and not mismatches}
+    if status.get("memoryRevision")=="MEM.1-8":
+        report["fullWindowCounts"]=full_window_counts(db,status)
+    return report
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
@@ -198,6 +247,7 @@ def main():
     p.add_argument("--tokens",type=int,default=10)
     p.add_argument("--require-hardening",action="store_true",help="exit nonzero unless archive hardening and operational gates pass")
     p.add_argument("--require-arch8",action="store_true",help="also require durable head journal and direct projection measurements")
+    p.add_argument("--require-mem",action="store_true",help="require five-minute MEM capacity acceptance plus all ARCH.8 gates")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.seconds<15 or not 1<=a.interval<a.seconds or not 1<=a.tokens<=30:
@@ -406,18 +456,22 @@ def main():
     archive_pass=archive_mode and bool(archive_checks) and all(archive_checks.values()) and all(checks.values())
     hardening_pass=archive_pass and operational and bool(hardening_checks) and all(hardening_checks.values())
     arch8_pass=hardening_pass and hardening_checks.get("durableHeadJournalActive",False) and archive_checks.get("directProjectionSamplesComplete",False)
+    memory_checks,memory_metrics=memory_gates(valid,parities,a.seconds)
+    mem_pass=arch8_pass and bool(memory_checks) and all(memory_checks.values())
     report={"phase":"RUST.5S.3R-ARCHIVE" if archive_mode else "RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
             "archiveChecks":archive_checks,"archiveMetrics":archive_metrics,"archiveCutoverPassed":archive_pass,
             "archiveOperationalGatePassed":archive_pass and operational,
             "archiveHardeningChecks":hardening_checks,"archiveHardeningMetrics":hardening_metrics,"archiveHardeningPassed":hardening_pass,
             "sustainedHardeningGatePassed":hardening_pass and a.seconds>=1800,
-            "arch8Passed":arch8_pass,
+            "arch8Passed":arch8_pass,"memoryChecks":memory_checks,"memoryMetrics":memory_metrics,"mem5mPassed":mem_pass,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as out:
         json.dump(report,out,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in report.items() if k not in ("samples","parity")},indent=2))
+    if a.require_mem:
+        return 0 if mem_pass else 1
     if a.require_arch8:
         return 0 if arch8_pass else 1
     if a.require_hardening:

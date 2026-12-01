@@ -232,23 +232,23 @@ impl Monitor{
         out
     }
     pub fn view(&self,limit:usize,mint:Option<&str>,canonical_only:bool)->View{
-        let at=tokens::now();
         // Copy bounded facts under the lock, aggregate outside it. No database
         // or network access in an HTTP hot-view request.
-        let (status,mut facts,candidates,identities,pools,prices)={
+        let (at,status,mut facts,candidates,identities,pools,prices)={
             let m=self.0.lock().unwrap_or_else(|p|p.into_inner());
-            let status=status_at(&m,at);
+            let at=tokens::now();let status=status_at(&m,at);
             let visible=|f:&&Fact|f.chain>=at-300_000&&f.chain<=at;
             let facts:Vec<Fact>=if let Some(k)=mint{m.canonical.group_values(k).filter(visible).cloned().collect()}else{m.canonical.values().filter(visible).cloned().collect()};
             let visible_candidate=|c:&&Candidate|c.chain>=at-300_000&&c.chain<=at&&!m.canonical.contains_key(&c.key);
             let candidates:Vec<Candidate>=if canonical_only{vec![]}else if let Some(k)=mint{
                 let mut groups=HashSet::from([k]);
                 groups.extend(m.pools.group_keys(k));
-                groups.into_iter().flat_map(|g|m.candidates.group_values(g)).filter(visible_candidate).cloned().collect()
+                let index=&m.candidates;
+                groups.into_iter().flat_map(move |g|index.group_values(g)).filter(visible_candidate).cloned().collect()
             }else{m.candidates.values().filter(visible_candidate).cloned().collect()};
             let identities=if let Some(k)=mint{m.identities.get(k).map(|i|(k.to_owned(),i.clone())).into_iter().collect()}else{m.identities.data.clone()};
             let pools=if let Some(k)=mint{m.pools.group_keys(k).filter_map(|key|m.pools.get(key).map(|p|(key.to_owned(),p.clone()))).collect()}else{m.pools.data.clone()};
-            (status,facts,candidates,identities,pools,m.prices.clone())
+            (at,status,facts,candidates,identities,pools,m.prices.clone())
         };
         facts.extend(candidates.iter().filter_map(|c|resolve(&identities,&pools,&prices,c)).filter(|f|mint.is_none_or(|k|k==f.mint)));
         facts.sort_unstable_by(|a,b|(a.slot,a.chain,a.received,a.receipt.unwrap_or(i64::MAX),a.batch,a.ordinal,&a.key).cmp(&(b.slot,b.chain,b.received,b.receipt.unwrap_or(i64::MAX),b.batch,b.ordinal,&b.key)));

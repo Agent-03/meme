@@ -18,3 +18,6 @@ After passing, stop old collector cleanly; verify backup and mount. Start same e
     curl -s http://127.0.0.1:8788/api/mi/token-intelligence | jq '{healthy,cursor,lagReceipts,projectionProgress}'
     python3 scripts/rust5s3-audit.py --seconds 100 --interval 5 --require-arch8 --output "/srv/meme-radar/research/archive8-100s-$(date +%Y%m%d-%H%M%S).json"
 After successful initial audit only, follow previous offline checkpoint-live, pending audit, verified restart, and 30-minute audit using --require-arch8. Do not assume cost, performance, or power-loss guarantees beyond verified scope.
+
+## RUST.5S.4
+See [RUST5S4-MEM.md](RUST5S4-MEM.md). Five-minute storage gates passed individually; memory capacity loss prompted independent capacity instrumentation, expanded limits, indexed expiration and replay acceptance. No token lifecycle changes.

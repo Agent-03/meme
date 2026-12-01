@@ -512,6 +512,11 @@ mod tests{
         let reader=Reader::open(dir.path()).unwrap();
         assert_eq!(reader.high_water().unwrap(),3);assert_eq!(reader.receipts_after(0).unwrap()[0].id,1);
         let next=reader.receipts_after(1).unwrap();assert_eq!(next.iter().map(|r|r.id).collect::<Vec<_>>(),vec![2,3]);
+        assert!(next.iter().all(|r|r.raw.is_none()));
+        let all=reader.raw_live_after(1).unwrap();
+        assert_eq!(reader.legacy_boundary(),1);
+        assert_eq!(all[0].raw.as_deref(),Some(b"new".as_slice()));
+        assert_eq!(all[1].raw.as_deref(),Some(b"\xff\n".as_slice()));
         assert_eq!(reader.id_by_hash(&hex::encode(hash(b"new"))).unwrap(),Some(2));
         assert!(writer.verify().unwrap().passed);
         assert!(writer.packed_frames>0);assert_eq!(writer.pack_files,1);
