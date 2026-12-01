@@ -14,7 +14,7 @@ def ro(path):
 
 def verify(db,report):
     at=report["asOfMs"];cursor=report["projectionCursor"];rid=report["canonicalRowid"]
-    errors=collections.Counter();examples=[];samples=0;outcomes=0;witnesses=0
+    errors=collections.Counter();examples=[];samples=0;outcomes=0;witnesses=0;recoveries=0;concentrations=0;recovery_counts=collections.Counter()
     def check(ok,k,mint=None):
         if not ok:
             errors[k]+=1
@@ -45,6 +45,7 @@ def verify(db,report):
         check(len(ep["priorLaunchWitnesses"])==min(20,len(prior)) and ep["priorLaunchWitnessesTruncated"]==(len(prior)>20),"priorWitnessCount",m)
         check(all(first.get(w["mint"]) in prior and first[w["mint"]][:2]==(w["event"],w["receiptId"]) for w in ep["priorLaunchWitnesses"]),"priorWitness",m)
         def capital(f,end):
+            nonlocal concentrations
             r=db.execute("""SELECT count(*),count(DISTINCT wallet),count(DISTINCT CASE WHEN side='sell' THEN wallet END),
                 count(CASE WHEN wallet=? AND side='sell' THEN 1 END),count(CASE WHEN wallet=? AND side='buy' THEN 1 END),
                 coalesce(sum(CASE WHEN wallet=? AND side='sell' THEN usd END),0),count(CASE WHEN wallet=? AND side='sell' AND usd IS NULL THEN 1 END)
@@ -54,6 +55,20 @@ def verify(db,report):
             for side,q,a in db.execute("SELECT side,quote_symbol,quote_raw FROM trade WHERE mint=? AND wallet=? AND chain_at>=? AND chain_at<=? AND received<=? AND rowid<=?",(m,c,l["chain_at"],end,end,rid)):
                 vals=raw.setdefault(q,[0,0]);vals[side=="sell"]+=int(a)
             check(f["creatorRawByQuote"]=={k:{"buyRaw":str(v[0]),"sellRaw":str(v[1]),"netSellRaw":str(v[1]-v[0])} for k,v in raw.items()},"rawCapital",m)
+            sales=db.execute("""SELECT wallet,coalesce(sum(usd),0),count(*)-count(usd)
+                FROM trade WHERE mint=? AND side='sell' AND chain_at>=? AND chain_at<=? AND received<=? AND rowid<=? GROUP BY wallet""",
+                (m,l["chain_at"],end,end,rid)).fetchall()
+            total=sum(v[1] for v in sales)
+            hhi=sum((v[1]/total)**2 for v in sales) if total>0 else None
+            share=max(v[1] for v in sales)/total if total>0 else None
+            same=db.execute("""SELECT coalesce(max(n),0) FROM (SELECT count(DISTINCT wallet) AS n FROM trade
+                WHERE mint=? AND side='sell' AND chain_at>=? AND chain_at<=? AND received<=? AND rowid<=? GROUP BY chain_at/1000)""",
+                (m,l["chain_at"],end,end,rid)).fetchone()[0]
+            check(close(f["pricedSellUsd"],total) and f["unpricedSells"]==sum(v[2] for v in sales)
+                and (f["sellWalletHhi"] is None if hhi is None else close(f["sellWalletHhi"],hhi))
+                and (f["largestWalletPricedSellShare"] is None if share is None else close(f["largestWalletPricedSellShare"],share))
+                and f["maxDistinctSameSecondSellers"]==same and not f["walletLinksVerified"],"sellConcentration",m)
+            concentrations+=1
         capital(ep["capital"],at)
         dd=ep["drawdown"];rr=ep["riskReview"];rc[rr["classification"]]+=1
         check(not rr["fraudConfirmed"] and not rr["retirementAuthorized"],"riskScope",m)
@@ -62,6 +77,25 @@ def verify(db,report):
             a=db.execute("SELECT mint,pair,quote_symbol,price_kind,chain_at,price_quote,receipt_id FROM trade WHERE key=? AND rowid<=?",(dd["peakEvent"],rid)).fetchone()
             b=db.execute("SELECT mint,pair,quote_symbol,price_kind,chain_at,price_quote,receipt_id FROM trade WHERE key=? AND rowid<=?",(dd["troughEvent"],rid)).fetchone()
             check(bool(a and b and a[:4]==b[:4] and a[0]==m and list(a[1:4])==dd["series"] and a[4]<b[4]<=at and close(dd["drop"],1-b[5]/a[5]) and a[6]==dd["peakReceipt"] and b[6]==dd["troughReceipt"]),"drawdownWitness",m)
+        rec=ep["recovery"]
+        if dd is None or dd["drop"]<.8:
+            check(rec is None,"recoveryEligibility",m)
+        else:
+            recoveries+=1
+            end=dd["troughAtMs"]+900000
+            params=(m,*dd["series"],dd["troughAtMs"],end,at,at,rid)
+            best=db.execute("""SELECT key,price_quote FROM trade WHERE mint=? AND pair=? AND quote_symbol=? AND price_kind=?
+                AND chain_at>? AND chain_at<=? AND chain_at<=? AND received<=? AND rowid<=?
+                ORDER BY price_quote DESC,chain_at,slot,receipt_id,ordinal,key LIMIT 1""",params).fetchone()
+            follow=bool(db.execute("""SELECT EXISTS(SELECT 1 FROM trade WHERE mint=? AND pair=? AND quote_symbol=? AND price_kind=?
+                AND chain_at>=? AND chain_at<=? AND received<=? AND rowid<=?)""",(m,*dd["series"],end,at,at,rid)).fetchone()[0])
+            half=bool(best and best[1]>=.5*dd["peak"]);double=bool(best and best[1]>=2*dd["trough"])
+            check(isinstance(rec,dict) and rec["bestEvent"]==(best[0] if best else None)
+                and (close(rec["bestMark"],best[1]) if best else rec["bestMark"] is None)
+                and rec["recoveredHalfPeakObserved"]==half and rec["doubledTroughObserved"]==double
+                and rec["followupAtOrBeyond15m"]==follow and rec["windowElapsed"]==(at>=end) and not rec["coverageComplete"],"recoveryOutcome",m)
+            recovery_counts["HALF_PEAK_RECOVERY_OBSERVED" if half else "NO_HALF_PEAK_WITH_FOLLOWUP" if follow else "CENSORED"]+=1
+            recovery_counts["DOUBLED_TROUGH_OBSERVED"]+=double
         for sample in ep["landmarks"]:
             samples+=1;end=sample["cutoffMs"]
             check(end==l["received"]+sample["landmarkMs"]<=at and sample["landmarkMs"] in (5000,15000,30000,60000),"landmarkClock",m)
@@ -107,10 +141,11 @@ def verify(db,report):
             check(bool(r and r[:4]==(w["receiptId"],w["slot"],"pumpswap","CreatePoolEvent") and f.get("pool")==d["pool"] and f.get("base_mint")==w["baseMintCandidate"] and f.get("quote_mint")==w["quoteMintCandidate"] and f.get("creator")==w["poolCreatorCandidate"]),"poolCreationWitness")
     return {"phase":"RUST.6R.10","passed":not errors and bool(seen) and samples>0 and outcomes>0,
         "launchesCompared":len(seen),"landmarksCompared":samples,"seriesOutcomesCompared":outcomes,"drawdownWitnessesCompared":witnesses,
+        "recoveryOutcomesCompared":recoveries,"recoveryCounts":dict(recovery_counts),"concentrationsCompared":concentrations,
         "liquidityReferencesCompared":n,"unmappedLiquidityReferencesCompared":unmapped_count,"unmappedNowMapped":later_mapped,
         "liquidityAttributionComplete":bool(liq.get("provided") and n>0 and unmapped_count==0),"mismatchCounts":dict(errors),"examples":examples,
         "coverageComplete":False,"enforcementReady":False,"fullOperationalAcceptance":False,
-        "limitations":["Does not verify maximum drawdown search, all concentration fields, recovery extrema, native invocation scope, or predictive utility.",
+        "limitations":["Does not verify maximum drawdown search, native invocation scope, or predictive utility; recovery extrema and priced sell concentration checked independently.",
             "Retrospective parity is not permission for automated retirement."]}
 
 def main():

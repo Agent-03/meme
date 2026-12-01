@@ -262,6 +262,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"))
     p.add_argument("--hours",type=int,default=1)
+    p.add_argument("--offline-latest",action="store_true",help="anchor research to latest canonical received market trade, not wall clock")
     p.add_argument("--liquidity-jsonl",type=Path);p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if not 1<=a.hours<=24 or a.output.exists() or a.output.resolve().is_relative_to(a.directory.resolve()):
@@ -273,7 +274,17 @@ def main():
         db.execute("PRAGMA query_only=ON")
         if db.execute("PRAGMA application_id").fetchone()[0]!=0x4d525535 or db.execute("PRAGMA user_version").fetchone()[0]!=6:
             raise ValueError("canonical schema v6 required")
-        db.execute("BEGIN");report=study(db,time.time_ns()//1000000,a.hours,a.liquidity_jsonl);db.rollback()
+        db.execute("BEGIN")
+        latest=db.execute("SELECT max(received) FROM trade").fetchone()[0]
+        if latest is None:raise ValueError("no canonical market trade")
+        wall=time.time_ns()//1000000
+        at=min(wall,latest) if a.offline_latest else wall
+        if a.liquidity_jsonl is not None and not a.liquidity_jsonl.is_file():
+            p.error("--liquidity-jsonl must name an existing replay file")
+        report=study(db,at,a.hours,a.liquidity_jsonl)
+        report.update(researchClock="LATEST_CANONICAL_TRADE_RECEIPT" if a.offline_latest else "WALL_CLOCK",
+            latestCanonicalTradeReceivedMs=latest,wallClockMs=wall,canonicalTradeAgeMs=max(0,wall-latest))
+        db.rollback()
     report["elapsedSeconds"]=time.monotonic()-started
     a.output.parent.mkdir(parents=True,exist_ok=True);atomic(a.output,report)
     print(json.dumps({k:v for k,v in report.items() if k not in ("episodes","liquidity")}|{"episodes":len(report["episodes"]),"liquidity":{k:v for k,v in report["liquidity"].items() if k not in ("events","unmappedWitnesses")}},indent=2))
