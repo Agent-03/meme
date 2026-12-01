@@ -236,24 +236,35 @@ impl Reader{
     }
     fn read_live(&self,cursor:i64)->Result<Vec<Receipt>>{
         let Some(locator)=&self.locator else{return Ok(vec![]);};
-        // Read a single bounded immutable segment at a time. Locator rows
-        // become visible only after the archive head is durable.
-        let p=locator.query_row("SELECT s.first_id,s.last_id,s.previous_id,s.previous_hash,s.digest,s.events,s.stored_bytes
-            FROM location l JOIN segment s ON s.first_id=l.segment_first WHERE l.id>?1 ORDER BY l.id LIMIT 1",
-            [cursor],pointer_row).optional()?;
-        let Some(p)=p else{return Ok(vec![]);};
+        require(cursor>=self.boundary&&cursor>=0,"invalid replay cursor")?;
+        // Anchor at a published locator watermark. Aggregate several small
+        // segments into one bounded projection transaction to avoid a second
+        // fsync per archive segment. Never hold a long locator read snapshot.
+        let high=self.high_water()?;
+        let mut cursor=cursor;let mut out=Vec::new();let mut weight=0_usize;
         let mut cache=self.cache.borrow_mut();
-        if cache.as_ref().is_none_or(|s|s.info.first_id!=p.first){
-            let s=read_segment(&self.root.join(filename(p.first,p.last)),p.previous,parse_hash(&p.previous_hash)?)?;
-            require(hex::encode(s.digest)==p.digest,"locator segment hash mismatch")?;*cache=Some(s);
-        }
-        let s=cache.as_ref().expect("segment loaded");
-        let mut out=Vec::new();
-        for r in s.records.iter().filter(|r|r.id>cursor as u64).take(512){
-            let p=Prepared::from_raw(r.raw.clone())?;
-            require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
-            let retain=!p.events.is_empty()||matches!(p.kind.as_str(),"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
-            out.push(Receipt{id:r.id as i64,hash:p.hash,signature:p.signature,slot:p.slot,kind:p.kind,raw:retain.then_some(p.raw),report:p.report,events:p.events.len() as i64});
+        while out.len()<512&&cursor<high{
+            let p=locator.query_row("SELECT s.first_id,s.last_id,s.previous_id,s.previous_hash,s.digest,s.events,s.stored_bytes
+                FROM location l JOIN segment s ON s.first_id=l.segment_first WHERE l.id>?1 ORDER BY l.id LIMIT 1",
+                [cursor],pointer_row).optional()?.ok_or_else(||invalid("published locator range missing"))?;
+            require(p.first<=cursor as u64+1&&p.last>cursor as u64,"locator replay discontinuity")?;
+            if cache.as_ref().is_none_or(|s|s.info.first_id!=p.first){
+                let s=read_segment(&self.root.join(filename(p.first,p.last)),p.previous,parse_hash(&p.previous_hash)?)?;
+                require(hex::encode(s.digest)==p.digest,"locator segment hash mismatch")?;*cache=Some(s);
+            }
+            let s=cache.as_ref().expect("segment loaded");
+            let after=cursor;
+            for r in s.records.iter().filter(|r|r.id>after as u64).take(512-out.len()){
+                require(r.id==cursor as u64+1&&r.id<=high as u64,"archive receipt discontinuity")?;
+                let p=Prepared::from_raw(r.raw.clone())?;
+                require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
+                if !out.is_empty()&&weight.saturating_add(p.weight())>crate::MAX_BATCH_BYTES{return Ok(out);}
+                weight+=p.weight();
+                let retain=!p.events.is_empty()||matches!(p.kind.as_str(),"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
+                cursor=r.id as i64;
+                out.push(Receipt{id:cursor,hash:p.hash,signature:p.signature,slot:p.slot,kind:p.kind,raw:retain.then_some(p.raw),report:p.report,events:p.events.len() as i64});
+            }
+            require(cursor>after,"empty archive replay range")?;
         }
         Ok(out)
     }
@@ -278,6 +289,37 @@ impl EvidenceRead for Reader{
         self.read_live(cursor).map_err(convert)
     }
 }
+
+/// Offline live-chain audit. Unlike historical export, new archive receipts
+/// have no original SQLite copy. Verify the chain, IDs, decoded event counts,
+/// compact locator and frozen historical boundary, without repairing anything.
+pub fn verify_live(directory:&Path)->std::result::Result<(),Box<dyn Error>>{
+    let source=Source::open(directory)?;
+    let initial=manifest(&source.db,source.path.clone())?;
+    let archive=Archive::open(&directory.join(DIRECTORY),Some(&initial))?;
+    let path=directory.join(LOCATOR);regular(&path)?;
+    let db=Connection::open_with_flags(path,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON;")?;
+    require(db.pragma_query_value(None,"application_id",|r|r.get::<_,i64>(0))?==LOCATOR_APP,"foreign locator")?;
+    let started=Instant::now();let mut previous=ZERO;let mut events=0_u64;
+    let scan=archive.scan(false,|s|{
+        let n=decoded_events(s)?;
+        require(db.query_row("SELECT EXISTS(SELECT 1 FROM segment WHERE first_id=?1)",[s.info.first_id],|r|r.get::<_,bool>(0))?,"missing locator segment")?;
+        let tx=db.unchecked_transaction()?;
+        index_segment(&tx,s,previous,n)?;
+        tx.rollback()?;
+        previous=s.digest;events+=n;Ok(())
+    })?;
+    check_catalog(&db,&scan)?;
+    require(scan.records>0,"no live archived receipts")?;
+    report(serde_json::json!({"scope":"LIVE_ARCHIVE_CHAIN_AND_LOCATOR","passed":true,
+        "legacyHighWater":initial.initial_after,"archiveHighWater":scan.last_id,
+        "archiveReceipts":scan.records,"archiveSegments":scan.segments,"archiveBytes":scan.stored_bytes,
+        "decodedEvents":events,"pendingFiles":scan.pending_files,"uncommittedSegments":scan.uncommitted_segments,
+        "elapsedSeconds":started.elapsed().as_secs_f64(),
+        "fullLegacyHashScanPerformed":false,"liveProviderCoverageVerified":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
@@ -301,6 +343,23 @@ mod tests{
         assert_eq!(writer.write(batch()).unwrap().0.duplicate_receipts,4);
         assert_eq!(writer.counts().0,3);drop(writer);
         assert!(crate::open_database(dir.path()).is_err());
+    }
+    #[tokio::test]
+    async fn engine_handle_ack_and_native_replay(){
+        use base64::{engine::general_purpose::STANDARD,Engine as _};
+        let dir=tempfile::tempdir().unwrap();let (db,lock)=crate::open_database(dir.path()).unwrap();drop(db);drop(lock);
+        let store=crate::Store::open_archive(crate::Options::new(dir.path())).unwrap();let h=store.handle();
+        let mut bytes=vec![95,114,97,156,212,46,152,8];bytes.extend([1_u8;96]);bytes.extend((-1_i64).to_le_bytes());bytes.extend([2_u8;32]);
+        let value=serde_json::json!({"type":"program_log","observedSuccess":true,"err":null,"logRetention":"FULL",
+            "logs":[format!("Program {} invoke [1]",meme_decoder::PUMPFUN),format!("Program data: {}",STANDARD.encode(bytes)),format!("Program {} success",meme_decoder::PUMPFUN)]});
+        let raw=serde_json::to_vec(&value).unwrap();
+        let (a,b)=tokio::join!(h.submit(vec![Prepared::from_raw(raw.clone()).unwrap()]),h.submit_enrichment(vec![Prepared::from_raw(b"fixture".to_vec()).unwrap()]));
+        assert_eq!(a.unwrap().inserted_events,1);assert_eq!(b.unwrap().inserted_receipts,1);
+        let status=h.status();assert_eq!(status.backend,"ZSTD_ARCHIVE_FIRST");assert_eq!(status.metrics.archive_receipts,2);
+        let reader=Reader::open(dir.path()).unwrap();let rows=reader.receipts_after(0).unwrap();
+        assert_eq!(rows.len(),2);let native=rows.iter().find(|r|r.events==1).unwrap();assert_eq!(native.raw.as_deref(),Some(raw.as_slice()));
+        assert!(h.verify().await.unwrap().passed);drop(reader);drop(h);store.close().unwrap();
+        verify_live(dir.path()).unwrap();
     }
     #[test]
     fn published_orphan_and_missing_locator_are_recovered(){
