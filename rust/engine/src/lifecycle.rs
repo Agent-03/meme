@@ -20,6 +20,7 @@ CREATE TABLE lifecycle_history(id INTEGER PRIMARY KEY,mint TEXT NOT NULL REFEREN
  CHECK((evidence_kind='BASELINE' AND evidence_event_key IS NULL AND evidence_received_at_ms IS NULL AND evidence_slot IS NULL)
  OR (evidence_kind!='BASELINE' AND evidence_received_at_ms IS NOT NULL AND evidence_slot IS NOT NULL)));
 CREATE INDEX lifecycle_history_mint ON lifecycle_history(mint,id DESC);
+CREATE INDEX lifecycle_history_event ON lifecycle_history(evidence_event_key,source_cursor) WHERE evidence_event_key IS NOT NULL;
 CREATE UNIQUE INDEX lifecycle_baseline_once ON lifecycle_history(mint) WHERE evidence_kind='BASELINE';
 CREATE UNIQUE INDEX lifecycle_evidence_once ON lifecycle_history(mint,source_cursor,evidence_kind,coalesce(evidence_event_key,'')) WHERE evidence_kind!='BASELINE';
 CREATE VIEW lifecycle_facts AS

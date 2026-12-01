@@ -67,6 +67,11 @@ def inventory(db):
                  WHEN 'NATIVE_MIGRATION_EVENT' THEN NOT (e.program='pumpfun' AND e.name='CompletePumpAmmMigrationEvent' AND e.state='LIFECYCLE' AND json_extract(e.body,'$.fields.mint')=h.mint)
                  WHEN 'CANONICAL_POOL_EVENT' THEN NOT (e.program='pumpswap' AND e.name='CreatePoolEvent' AND e.state='POOL' AND json_extract(e.body,'$.fields.base_mint')=h.mint)
                  ELSE 1 END IS NOT 0)"""),
+        "missingAcceptedEventHistory":scalar("""SELECT count(*) FROM event e WHERE e.receipt_id>? AND
+            ((e.state='IDENTITY' AND e.program='pumpfun' AND e.name='CreateEvent')
+             OR (e.state='LIFECYCLE' AND e.program='pumpfun' AND e.name IN ('CompleteEvent','CompletePumpAmmMigrationEvent'))
+             OR (e.state='POOL' AND e.program='pumpswap' AND e.name='CreatePoolEvent'))
+            AND NOT EXISTS(SELECT 1 FROM lifecycle_history h WHERE h.evidence_event_key=e.key AND h.source_cursor=e.receipt_id)""",(base,)),
         "unknownEvidenceKinds":scalar("""SELECT count(*) FROM lifecycle_history WHERE evidence_kind NOT IN
             ('BASELINE','NATIVE_CREATE_EVENT','NATIVE_COMPLETE_EVENT','NATIVE_MIGRATION_EVENT','CANONICAL_POOL_EVENT','VERIFIED_MINT_ACCOUNT','VERIFIED_POOL_ACCOUNT')
             OR (evidence_kind IN ('VERIFIED_MINT_ACCOUNT','VERIFIED_POOL_ACCOUNT') AND evidence_event_key IS NOT NULL)"""),
@@ -85,6 +90,7 @@ def inventory(db):
         "monitoringStillUnclassified":counts["unclassifiedViolations"]==0,
         "sourceReferencesExist":counts["receiptBoundaryViolations"]==counts["missingReceiptReferences"]==0,
         "acceptedEventEvidenceMatches":counts["eventEvidenceMismatches"]==counts["unknownEvidenceKinds"]==0,
+        "allPostBaselineAcceptedEventsRecorded":counts["missingAcceptedEventHistory"]==0,
     }
     kinds=dict(db.execute("SELECT evidence_kind,count(*) FROM lifecycle_history GROUP BY evidence_kind"))
     return {"checks":checks,"counts":counts,"historyByEvidenceKind":kinds,
