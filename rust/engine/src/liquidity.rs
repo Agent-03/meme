@@ -102,6 +102,36 @@ impl Flow{
     }
     fn view(&self)->Value{json!({"buys":self.buys,"sells":self.sells,"buyQuoteRaw":self.buy_quote.to_string(),"sellQuoteRaw":self.sell_quote.to_string(),"buyBaseRaw":self.buy_base.to_string(),"sellBaseRaw":self.sell_base.to_string()})}
 }
+// Observed temporal associations only, never an inferred intention or causal effect.
+fn booster(rows:&[Trade])->Value{
+    let mut prior:Option<(i64,Reserves)>=None;
+    let mut before_prior:Option<(i64,Reserves)>=None;
+    let mut last_agent_buy:Option<(i64,i64)>=None;
+    let mut after_decline=0_u64;let mut after_real_decline=0_u64;
+    let mut comparable=0_u64;let mut follow_buys=0_u64;
+    let mut follow_wallets=std::collections::BTreeSet::new();
+    for t in rows{
+        if agent(t)&&t.side=="buy"{
+            if let (Some((s0,r0)),Some((s1,r1)))=(before_prior,prior){
+                if s0<s1&&s1<t.slot{
+                    comparable+=1;
+                    if u128::from(r1.y)*u128::from(r0.x)<u128::from(r0.y)*u128::from(r1.x){after_decline+=1;}
+                    if r1.rq<r0.rq{after_real_decline+=1;}
+                }
+            }
+            last_agent_buy=Some((t.slot,t.chain));
+        }else if t.side=="buy"&&t.wallet!=AUTHORITY&&!t.wallet.is_empty()&&last_agent_buy.is_some_and(|(slot,chain)|slot<t.slot&&t.chain>=chain&&t.chain-chain<=30_000){
+            follow_buys+=1;follow_wallets.insert(t.wallet.as_str());
+        }
+        before_prior=prior;
+        prior=reserves(&t.fields,&t.kind).map(|r|(t.slot,r));
+    }
+    json!({"firstObservedTradeIsAgent":rows.first().is_some_and(agent),"agentBuysWithComparablePriorTrend":comparable,
+        "agentBuysAfterObservedMarkDecline":after_decline,"agentBuysAfterObservedRealQuoteDecline":after_real_decline,
+        "otherBuysWithin30sAfterAgentBuy":follow_buys,"distinctOtherBuyersWithin30sAfterAgentBuy":follow_wallets.len(),
+        "associationWindowMs":30_000,"launchAssociationVerified":false,"causalityVerified":false,
+        "scope":"OBSERVED_TEMPORAL_ASSOCIATIONS_ONLY"})
+}
 fn series(rows:&[Trade],asof:i64)->Value{
     let last=rows.last().expect("nonempty group");
     let mut bot=Flow::default();let mut other=Flow::default();let mut unknown=Flow::default();
@@ -131,6 +161,7 @@ fn series(rows:&[Trade],asof:i64)->Value{
         "reserves":state.map(Reserves::view),"grossSaleCapacityBaseRaw":dec(cap),
         "grossSaleCapacityQuoteRaw":dec(state.zip(cap).and_then(|(r,b)|gross(r,b,false))),
         "agentFlow":bot.view(),"otherObservedFlow":other.view(),"unclassifiedFlow":unknown.view(),
+        "mayhemBooster":if last.kind==CURVE{Some(booster(rows))}else{None},
         "flowQuoteSemantics":"CANONICAL_OBSERVED_AMOUNTS_NOT_NORMALIZED_AMM_EXACT_INPUT",
         "firstQuoteBoundRaw":dec(first),"peakQuoteBoundRaw":dec(peak),"minimumQuoteBoundRaw":dec(low),
         "quoteBoundDepletionFromObservedPeakBps":depletion,
