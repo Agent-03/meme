@@ -89,9 +89,26 @@ def verify(db,report):
         n+=1;e=v["event"];ref=db.execute("SELECT sha256 FROM live.location WHERE id=?",(v["receiptId"],)).fetchone()
         p=db.execute("SELECT mint,quote FROM pool WHERE address=?",(e["pool"],)).fetchone()
         check(ref is not None and ref[0]==v["receiptHash"] and v["receiptId"]<=cursor and p==(v["mint"],v["quoteMint"]) and not v["fraudConfirmed"],"liquidityReference",v["mint"])
+    unmapped=liq.get("unmappedWitnesses",[]);unmapped_count=0;later_mapped=0
+    if liq["provided"]:
+        check(len(unmapped)==liq["unmappedEvents"] and len(liq["events"])+len(unmapped)+liq["duplicateEvents"]==liq["summary"]["liquidityEvents"],"liquidityPopulation")
+        check(liq["allDecodedWithdrawals"]==sum(v["event"]["kind"]=="WITHDRAW" for v in liq["events"]+unmapped) and liq["allDecodedDeposits"]==sum(v["event"]["kind"]=="DEPOSIT" for v in liq["events"]+unmapped),"liquidityKindCounts")
+    for v in unmapped:
+        unmapped_count+=1;e=v["event"]
+        ref=db.execute("SELECT sha256 FROM live.location WHERE id=?",(v["receiptId"],)).fetchone()
+        check(ref is not None and ref[0]==v["receiptHash"] and liq["summary"]["after"]<v["receiptId"]<=liq["summary"]["through"]<=cursor and v["mint"] is None and v["quoteMint"] is None and v["mappingStatus"]=="UNMAPPED_AT_SNAPSHOT" and not v["fraudConfirmed"],"unmappedLiquidityReference")
+        later_mapped+=db.execute("SELECT EXISTS(SELECT 1 FROM pool WHERE address=?)",(e["pool"],)).fetchone()[0]
+    targets={v["event"]["pool"] for v in unmapped};diagnostics=liq.get("unmappedPoolDiagnostics",[])
+    check({v["pool"] for v in diagnostics}==targets and len(diagnostics)==len(targets),"unmappedPoolMembership")
+    for d in diagnostics:
+        for w in d["nativeCreationCandidates"]:
+            r=db.execute("SELECT receipt_id,slot,program,name,body FROM event WHERE key=? AND receipt_id<=?",(w["eventKey"],cursor)).fetchone()
+            f=json.loads(r[4])["fields"] if r else {}
+            check(bool(r and r[:4]==(w["receiptId"],w["slot"],"pumpswap","CreatePoolEvent") and f.get("pool")==d["pool"] and f.get("base_mint")==w["baseMintCandidate"] and f.get("quote_mint")==w["quoteMintCandidate"] and f.get("creator")==w["poolCreatorCandidate"]),"poolCreationWitness")
     return {"phase":"RUST.6R.10","passed":not errors and bool(seen) and samples>0 and outcomes>0,
         "launchesCompared":len(seen),"landmarksCompared":samples,"seriesOutcomesCompared":outcomes,"drawdownWitnessesCompared":witnesses,
-        "liquidityReferencesCompared":n,"mismatchCounts":dict(errors),"examples":examples,
+        "liquidityReferencesCompared":n,"unmappedLiquidityReferencesCompared":unmapped_count,"unmappedNowMapped":later_mapped,
+        "liquidityAttributionComplete":bool(liq.get("provided") and n>0 and unmapped_count==0),"mismatchCounts":dict(errors),"examples":examples,
         "coverageComplete":False,"enforcementReady":False,"fullOperationalAcceptance":False,
         "limitations":["Does not verify maximum drawdown search, all concentration fields, recovery extrema, native invocation scope, or predictive utility.",
             "Retrospective parity is not permission for automated retirement."]}

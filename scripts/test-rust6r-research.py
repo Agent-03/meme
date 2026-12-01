@@ -35,6 +35,15 @@ class ResearchTests(unittest.TestCase):
                 r=m.withdrawal_research(db,path,1)
                 self.assertEqual(r["mappedOpaqueTailEvents"],1)
                 self.assertEqual(len(r["events"]),1)
+                db.executescript("CREATE TABLE IF NOT EXISTS recovery(kind TEXT,key TEXT,last_reason TEXT);CREATE TABLE IF NOT EXISTS event(key TEXT,receipt_id INTEGER,slot INTEGER,state TEXT,body TEXT,program TEXT,name TEXT);")
+                db.execute("DELETE FROM pool")
+                db.execute("INSERT INTO recovery VALUES('pool',?,'POOL_OUTSIDE_CANONICAL_SCOPE')",(key,))
+                r=m.withdrawal_research(db,path,1)
+                self.assertEqual(r["unmappedEvents"],1)
+                self.assertEqual(r["unmappedWitnesses"][0]["receiptId"],1)
+                self.assertEqual(r["unmappedPoolDiagnostics"][0]["classification"],"OUTSIDE_CANONICAL_SCOPE_RECOVERY_REASON")
+                self.assertEqual(r["allDecodedWithdrawals"],int(kind=="WITHDRAW"))
+                db.execute("INSERT INTO pool VALUES(?,?,?)",(key,"mint","quote"))
                 e["opaqueTailHex"]="0000000000000000"
                 write()
                 with self.assertRaisesRegex(ValueError,"opaque liquidity extension mismatch"):

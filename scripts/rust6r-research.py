@@ -35,7 +35,7 @@ def comparable(r):
 def withdrawal_research(db,path,cursor):
     if path is None:
         return {"provided":False,"events":[],"coverageComplete":False}
-    seen={};events=[];unmapped=0;duplicates=0;summary=None;lines=0
+    seen={};events=[];unmapped=[];duplicates=0;summary=None;lines=0
     with path.open() as f:
         for line in f:
             if len(line)>65536 or lines>=MAX_ROWS:
@@ -83,16 +83,44 @@ def withdrawal_research(db,path,cursor):
                 duplicates+=1;continue
             seen[k]=v["slot"]
             p=db.execute("SELECT p.mint,p.quote,t.creator FROM pool p LEFT JOIN token t ON t.mint=p.mint WHERE p.address=?",(e["pool"],)).fetchone()
-            if p is None:unmapped+=1;continue
-            events.append({"receiptId":v["receiptId"],"receiptHash":v["receiptHash"],"signature":v["signature"],"ordinal":v["ordinal"],"slot":v["slot"],
-                "receivedAtMs":v["receivedAtMs"],"event":e,"mint":p["mint"],"quoteMint":p["quote"],
-                "exactCurrentCreatorMatch":None if p["creator"] is None else p["creator"]==e["user"],
-                "actorAttribution":"NATIVE_EVENT_USER","fraudConfirmed":False})
+            witness={"receiptId":v["receiptId"],"receiptHash":v["receiptHash"],"signature":v["signature"],"ordinal":v["ordinal"],"slot":v["slot"],
+                "receivedAtMs":v["receivedAtMs"],"event":e,"actorAttribution":"NATIVE_EVENT_USER","fraudConfirmed":False}
+            if p is None:
+                unmapped.append({**witness,"mint":None,"quoteMint":None,"mappingStatus":"UNMAPPED_AT_SNAPSHOT"})
+                continue
+            events.append({**witness,"mint":p["mint"],"quoteMint":p["quote"],
+                "exactCurrentCreatorMatch":None if p["creator"] is None else p["creator"]==e["user"]})
     if summary is None or summary["through"]>cursor or summary["liquidityEvents"]!=lines-1 or summary["scope"]!="PINNED_PROGRAM_LOGS_ONLY" or summary["through"]-summary["after"]!=sum(summary[k] for k in ("fullSuccessfulLogReceipts","excludedLogReceipts","otherReceiptKinds")):
         raise ValueError("incomplete replay summary")
-    if any(not summary["after"]<x["receiptId"]<=summary["through"] for x in events):
+    if any(not summary["after"]<x["receiptId"]<=summary["through"] for x in events+unmapped):
         raise ValueError("replay witness outside range")
-    return {"provided":True,"summary":summary,"events":events,"unmappedEvents":unmapped,"duplicateEvents":duplicates,
+    pool_diagnostics={}
+    targets={x["event"]["pool"] for x in unmapped}
+    if len(targets)>5000:
+        raise ValueError("unmapped pool diagnostic budget exceeded")
+    if targets:
+        # Read existing recovery classifications and native creation event
+        # candidates in ONE pass; do not promote these pools into canonical scope.
+        for pool in sorted(targets):
+            reason=db.execute("SELECT last_reason FROM recovery WHERE kind='pool' AND key=?",(pool,)).fetchone()
+            pool_diagnostics[pool]={"pool":pool,"recoveryReasonAtSnapshot":reason[0] if reason else None,
+                "nativeCreationCandidates":[],"creationCandidatesTruncated":False}
+        for r in db.execute("""SELECT key,receipt_id,slot,state,body FROM event
+            WHERE program='pumpswap' AND name='CreatePoolEvent' AND receipt_id<=?""",(cursor,)):
+            fields=json.loads(r["body"])["fields"];pool=fields.get("pool")
+            if pool not in targets:continue
+            entry=pool_diagnostics[pool]
+            if len(entry["nativeCreationCandidates"])>=20:
+                entry["creationCandidatesTruncated"]=True;continue
+            entry["nativeCreationCandidates"].append({"eventKey":r["key"],"receiptId":r["receipt_id"],"slot":r["slot"],"eventState":r["state"],
+                "baseMintCandidate":fields.get("base_mint"),"quoteMintCandidate":fields.get("quote_mint"),"poolCreatorCandidate":fields.get("creator"),
+                "poolIndex":fields.get("index"),"baseDecimals":fields.get("base_mint_decimals"),"quoteDecimals":fields.get("quote_mint_decimals")})
+        for entry in pool_diagnostics.values():
+            entry["classification"]="OUTSIDE_CANONICAL_SCOPE_RECOVERY_REASON" if entry["recoveryReasonAtSnapshot"]=="POOL_OUTSIDE_CANONICAL_SCOPE" else "NATIVE_CREATION_CANDIDATE" if entry["nativeCreationCandidates"] else "UNRESOLVED_POOL"
+    return {"provided":True,"summary":summary,"events":events,"unmappedWitnesses":unmapped,"unmappedEvents":len(unmapped),"duplicateEvents":duplicates,
+            "unmappedPoolDiagnostics":list(pool_diagnostics.values()),"unmappedPoolCount":len(targets),
+            "allDecodedWithdrawals":sum(x["event"]["kind"]=="WITHDRAW" for x in events+unmapped),
+            "allDecodedDeposits":sum(x["event"]["kind"]=="DEPOSIT" for x in events+unmapped),
             "mappedOpaqueTailEvents":sum(x["event"].get("layout")=="OBSERVED_OPAQUE_TAIL_8" for x in events),
             "withdrawals":sum(x["event"]["kind"]=="WITHDRAW" for x in events),
             "deposits":sum(x["event"]["kind"]=="DEPOSIT" for x in events),
@@ -248,5 +276,5 @@ def main():
         db.execute("BEGIN");report=study(db,time.time_ns()//1000000,a.hours,a.liquidity_jsonl);db.rollback()
     report["elapsedSeconds"]=time.monotonic()-started
     a.output.parent.mkdir(parents=True,exist_ok=True);atomic(a.output,report)
-    print(json.dumps({k:v for k,v in report.items() if k not in ("episodes","liquidity")}|{"episodes":len(report["episodes"]),"liquidity":{k:v for k,v in report["liquidity"].items() if k!="events"}},indent=2))
+    print(json.dumps({k:v for k,v in report.items() if k not in ("episodes","liquidity")}|{"episodes":len(report["episodes"]),"liquidity":{k:v for k,v in report["liquidity"].items() if k not in ("events","unmappedWitnesses")}},indent=2))
 if __name__=="__main__":main()
