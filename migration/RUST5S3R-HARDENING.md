@@ -35,3 +35,6 @@ checkpoint-live includes full archive verification; no need to also run verify-l
     python3 scripts/rust5s3-audit.py --seconds 1800 --interval 5 --require-hardening --output "/srv/meme-radar/research/archive-hardening-30m-$(date +%Y%m%d-%H%M%S).json"
 
 If any test, verification, or audit fails, remain in ARCH remediation; do not reset data or relax gates. Source schema, old receipt IDs, canonical index and existing frontend preserved. No provider changes or trading decisions. Rust build and live validation must be performed on AWS.
+
+## ARCH.8 residual latency remediation
+See [RUST5S3R-ARCH8.md](RUST5S3R-ARCH8.md). User reports EBS provisioned performance increase; software changes require AWS validation. New durable head journal and direct projection audit; do not downgrade after activation.

@@ -56,6 +56,36 @@ def archive_stage_delta(before,after):
     return {"samples":samples,"meanMs":elapsed/max(1,samples),"p95UpperMs":upper(.95),"p99UpperMs":upper(.99),
             "lifetimeMaxMs":after["maxMs"],"bucketUpperBoundsMs":ARCHIVE_STAGE_BOUNDS,"counts":counts}
 
+def direct_projection_sample(db,directory,boundary):
+    # Independent read-only persisted cursor, bracketed by two monotonically
+    # increasing locator watermarks. Each SELECT finishes its read transaction.
+    path=directory/"meme-live-locator-v1.sqlite"
+    if not path.is_file() or path.is_symlink():
+        raise ValueError("missing live locator")
+    with contextlib.closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True,timeout=5)) as locator:
+        locator.execute("PRAGMA query_only=ON")
+        if locator.execute("PRAGMA application_id").fetchone()[0]!=0x4d524c31:
+            raise ValueError("foreign locator")
+        def high():
+            return max(boundary,locator.execute("SELECT coalesce(max(id),0) FROM location").fetchone()[0])
+        before=high()
+        cursor,checkpoint_hash=db.execute("SELECT cursor,hash FROM checkpoint WHERE id=1").fetchone()
+        after=high()
+        if cursor>boundary:
+            found=locator.execute("SELECT sha256 FROM location WHERE id=?",(cursor,)).fetchone()
+            hash_matches=found is not None and found[0]==checkpoint_hash
+        else:
+            hash_matches=None
+    def file_bytes(name):
+        try:
+            return (directory/name).stat().st_size
+        except FileNotFoundError:
+            return 0
+    return {"cursor":cursor,"sourceBefore":before,"sourceAfter":after,"hashMatches":hash_matches,
+            "lagLower":max(0,before-cursor),"lagUpper":after-cursor,
+            "locatorWalBytes":file_bytes("meme-live-locator-v1.sqlite-wal"),
+            "projectionWalBytes":file_bytes("meme-token-v1.sqlite-wal")}
+
 def disk_sample(directory):
     # Linux device counters for the filesystem that actually holds evidence.
     # No process or provider assumptions; absent host telemetry remains null.
@@ -167,6 +197,7 @@ def main():
     p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"))
     p.add_argument("--tokens",type=int,default=10)
     p.add_argument("--require-hardening",action="store_true",help="exit nonzero unless archive hardening and operational gates pass")
+    p.add_argument("--require-arch8",action="store_true",help="also require durable head journal and direct projection measurements")
     p.add_argument("--output",type=Path,required=True)
     a=p.parse_args()
     if a.seconds<15 or not 1<=a.interval<a.seconds or not 1<=a.tokens<=30:
@@ -190,13 +221,16 @@ def main():
                 sample.update(runtimePhase=phase["phase"],uptimeSeconds=phase["uptimeSeconds"],hot=get("hot-memory"),ingestion=get("ingestion"))
                 if phase["phase"]=="RUST.5S.3R-ARCHIVE":
                     sample.update(storage=get("storage"),legacy=legacy_snapshot(a.directory),disk=disk_sample(a.directory))
+                    if sample["storage"].get("archiveHeadJournal"):
+                        sample["projectionDirect"]=direct_projection_sample(db,a.directory,sample["storage"]["legacyHighWater"])
+                        sample["projectionRuntime"]=get("token-intelligence")["projectionProgress"]
                 if not parities or sample["elapsedSeconds"]-parities[-1]["elapsedSeconds"]>=30 or sample["elapsedSeconds"]>=a.seconds:
                     view=get("hot-tokens?canonical=1&limit="+str(a.tokens))
                     result=parity(db,view)
                     result["elapsedSeconds"]=sample["elapsedSeconds"]
                     parities.append(result)
             except Exception as exc:
-                sample["error"]=type(exc).__name__
+                sample["error"]=type(exc).__name__;sample["errorDetail"]=str(exc)[:300]
             samples.append(sample)
             if time.monotonic()-start>=a.seconds:
                 break
@@ -286,6 +320,25 @@ def main():
                     "meanArchivePublishMsPerBatch":(ending["totalArchivePublishMs"]-beginning["totalArchivePublishMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
                     "meanLocatorWriteMsPerBatch":(ending["totalLocatorWriteMs"]-beginning["totalLocatorWriteMs"])/max(1,ending["batchesCommitted"]-beginning["batchesCommitted"]),
                     "legacyBefore":samples_archive[0]["legacy"],"legacyAfter":samples_archive[-1]["legacy"]}
+                direct=[s["projectionDirect"] for s in samples_archive if "projectionDirect" in s]
+                if direct:
+                    # The previous audit used a 2s dashboard snapshot against
+                    # a later storage sample. Use persisted watermarks instead,
+                    # keep the old lag as an explicitly separate metric.
+                    final=direct[-1]
+                    archive_checks.update(
+                        directProjectionSamplesComplete=len(direct)==len(samples_archive),
+                        projectionWithinPublishedBoundary=all(d["sourceBefore"]<=d["sourceAfter"] and d["lagUpper"]>=0 for d in direct),
+                        projectionCrossedCutover=final["cursor"]>boundary,
+                        projectionLagControlled=0<=final["lagUpper"]<=5000,
+                        directCheckpointHashesMatch=all(d["hashMatches"] is True for d in direct if d["cursor"]>boundary),
+                        directCursorMonotonic=all(q["cursor"]>=p["cursor"] for p,q in zip(direct,direct[1:])),
+                    )
+                    archive_metrics["dashboardLagReceipts"]=archive_metrics["finalProjectionLagReceipts"]
+                    archive_metrics["finalProjectionLagReceipts"]=final["lagUpper"]
+                    archive_metrics["finalDirectProjection"]=final
+                    archive_metrics["projectionLagSampleP95Upper"]=sorted(d["lagUpper"] for d in direct)[math.ceil(.95*len(direct))-1]
+                    archive_metrics["projectionLagSampleMaxUpper"]=max(d["lagUpper"] for d in direct)
                 if "archiveProfile" in beginning and "archiveProfile" in ending:
                     first_profile=beginning["archiveProfile"];last_profile=ending["archiveProfile"]
                     stage_names=("dedup","encode","appendSync","readback","headSync","locatorInsert","locatorCommit")
@@ -312,6 +365,27 @@ def main():
                         "locatorCheckpointBusyDelta":ending["locatorCheckpointBusy"]-beginning["locatorCheckpointBusy"],
                         "locatorWalMaxSampleBytes":max(s["storage"]["locatorWalBytes"] for s in samples_archive),
                         "locatorMaxCheckpointMs":ending["locatorMaxCheckpointMs"]}
+                    if direct:
+                        profiles=[s["projectionRuntime"] for s in samples_archive if "projectionRuntime" in s]
+                        p0,p1=profiles[0],profiles[-1]
+                        hardening_checks.update(
+                            durableHeadJournalActive=all(s["storage"].get("archiveHeadJournal") is True for s in samples_archive),
+                            locatorWalControlled=max(d["locatorWalBytes"] for d in direct)<256*1024*1024,
+                            projectionWalControlled=max(d["projectionWalBytes"] for d in direct)<256*1024*1024,
+                            projectionCheckpointHealthy=p1["checkpoint"]["errors"]==p0["checkpoint"]["errors"]==0,
+                            projectionWriterProgress=p1["writer"]["receiptsApplied"]>p0["writer"]["receiptsApplied"],
+                        )
+                        hardening_metrics.update(
+                            locatorWalMaxSampleBytes=max(d["locatorWalBytes"] for d in direct),
+                            projectionWalMaxSampleBytes=max(d["projectionWalBytes"] for d in direct),
+                            locatorPendingFramesMax=max(s["storage"].get("locatorPendingFrames",0) for s in samples_archive),
+                            locatorCheckpointStage=archive_stage_delta(beginning["locatorCheckpointDuration"],ending["locatorCheckpointDuration"]),
+                            projectionStages={k:archive_stage_delta(p0["writer"][k],p1["writer"][k]) for k in ("sourceRead","apply","commit","maintenance")},
+                            projectionCheckpointStage=archive_stage_delta(p0["checkpoint"]["duration"],p1["checkpoint"]["duration"]),
+                            projectionReceiptsPerSecond=(p1["writer"]["receiptsApplied"]-p0["writer"]["receiptsApplied"])/max(span,.001),
+                            projectionCheckpointRunsDelta=p1["checkpoint"]["runs"]-p0["checkpoint"]["runs"],
+                            projectionPendingFramesMax=max(s["projectionRuntime"]["checkpoint"]["pendingFrames"] for s in samples_archive if "projectionRuntime" in s),
+                        )
                     d0=samples_archive[0].get("disk");d1=samples_archive[-1].get("disk")
                     if d0 and d1 and d0["device"]==d1["device"] and all(d1[k]>=d0[k] for k in ("writeOps","writeSectors","writeMs","busyMs","weightedIoMs")):
                         writes=d1["writeOps"]-d0["writeOps"]
@@ -331,17 +405,21 @@ def main():
     operational=bool(checks) and all(checks.values()) and bool(metrics) and metrics["coverageGapsDelta"]==0 and metrics["reconnectsDelta"]==0 and metrics["subscriptionsStable"] and metrics["fullInputQueueSampleFraction"]<.05 and 0<=metrics["fullQueueWaitMsDelta"]<metrics["sampleSpanSeconds"]*50 and metrics["receiptLatencyGatePassed"] and metrics["sourceLatencySamplesReconcile"] and metrics["liveEventFreshness5sGatePassed"]
     archive_pass=archive_mode and bool(archive_checks) and all(archive_checks.values()) and all(checks.values())
     hardening_pass=archive_pass and operational and bool(hardening_checks) and all(hardening_checks.values())
+    arch8_pass=hardening_pass and hardening_checks.get("durableHeadJournalActive",False) and archive_checks.get("directProjectionSamplesComplete",False)
     report={"phase":"RUST.5S.3R-ARCHIVE" if archive_mode else "RUST.5S.3R","scope":"REAL_HOT_MEMORY_AND_CANONICAL_PARITY","checks":checks,"metrics":metrics,
             "archiveChecks":archive_checks,"archiveMetrics":archive_metrics,"archiveCutoverPassed":archive_pass,
             "archiveOperationalGatePassed":archive_pass and operational,
             "archiveHardeningChecks":hardening_checks,"archiveHardeningMetrics":hardening_metrics,"archiveHardeningPassed":hardening_pass,
             "sustainedHardeningGatePassed":hardening_pass and a.seconds>=1800,
+            "arch8Passed":arch8_pass,
             "reviewFlags":review,"hotMemoryPassed":all(checks.values()),"queueAndGapGatePassed":operational,"fullOperationalAcceptance":False,
             "samples":samples,"parity":parities}
     a.output.parent.mkdir(parents=True,exist_ok=True)
     with a.output.open("x") as out:
         json.dump(report,out,indent=2,allow_nan=False)
     print(json.dumps({k:v for k,v in report.items() if k not in ("samples","parity")},indent=2))
+    if a.require_arch8:
+        return 0 if arch8_pass else 1
     if a.require_hardening:
         return 0 if hardening_pass else 1
     return 0 if report["hotMemoryPassed"] and (not archive_mode or archive_pass) else 1

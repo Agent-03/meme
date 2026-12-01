@@ -233,6 +233,7 @@ pub struct Metrics {
     pub total_archive_publish_ms:f64,pub max_archive_publish_ms:f64,pub total_locator_write_ms:f64,
     pub archive_head_journal:bool,pub archive_pack_files:u64,pub archive_packed_frames:u64,pub archive_partial_tail_bytes:u64,pub archive_profile:ArchiveProfile,
     pub locator_checkpoint_runs:u64,pub locator_checkpoint_errors:u64,pub locator_checkpoint_busy:u64,pub locator_wal_bytes:u64,pub locator_max_checkpoint_ms:f64,
+    pub locator_log_frames:i64,pub locator_checkpointed_frames:i64,pub locator_pending_frames:i64,pub locator_checkpoint_duration:ArchiveStage,
 }
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -538,16 +539,30 @@ fn locator_checkpoint_loop(directory:&Path,metrics:&Mutex<Metrics>,stop:&AtomicB
     let Ok(conn)=Connection::open_with_flags(&path,OpenFlags::SQLITE_OPEN_READ_WRITE)else{metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_checkpoint_errors+=1;return;};
     if conn.execute_batch("PRAGMA busy_timeout=250; PRAGMA synchronous=NORMAL; PRAGMA wal_autocheckpoint=0;").is_err(){metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_checkpoint_errors+=1;return;}
     let wal=directory.join(format!("{}-wal",archive::live::LOCATOR));
+    let mut last_batches=0;let mut pending=0_i64;let mut last=Instant::now();
     while !stop.load(Ordering::Acquire){
-        for _ in 0..10{if stop.load(Ordering::Acquire){return;}thread::sleep(Duration::from_millis(100));}
+        thread::sleep(Duration::from_millis(250));
+        if stop.load(Ordering::Acquire){return;}
         let size=fs::metadata(&wal).map(|m|m.len()).unwrap_or(0);
-        metrics.lock().unwrap_or_else(|p|p.into_inner()).locator_wal_bytes=size;
-        if size<8*1024*1024{continue;}
-        let start=Instant::now();
+        let batches={let mut m=metrics.lock().unwrap_or_else(|p|p.into_inner());m.locator_wal_bytes=size;m.batches_committed};
+        // Small/reused WALs need no constant full sweeps. Under pressure,
+        // service outstanding frames earlier instead of a giant foreground
+        // autocheckpoint. Physical allocation is distinct from pending frames.
+        let interval=if size>=64*1024*1024{Duration::from_millis(500)}else{Duration::from_secs(1)};
+        if last.elapsed()<interval||size<8*1024*1024||(batches==last_batches&&pending==0){continue;}
+        last_batches=batches;last=Instant::now();let stage=Instant::now();
         let result=conn.query_row("PRAGMA wal_checkpoint(PASSIVE)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)));
         let mut m=metrics.lock().unwrap_or_else(|p|p.into_inner());
-        m.locator_checkpoint_runs+=1;m.locator_max_checkpoint_ms=m.locator_max_checkpoint_ms.max(start.elapsed().as_secs_f64()*1000.0);
-        match result{Ok((busy,log,done))=>{if busy!=0||log>done{m.locator_checkpoint_busy+=1;}},Err(_)=>m.locator_checkpoint_errors+=1}
+        m.locator_checkpoint_runs+=1;m.locator_checkpoint_duration.record(stage);
+        m.locator_max_checkpoint_ms=m.locator_checkpoint_duration.max_ms;
+        m.locator_wal_bytes=fs::metadata(&wal).map(|m|m.len()).unwrap_or(0);
+        match result{
+            Ok((busy,log,done))=>{
+                pending=(log-done).max(0);m.locator_log_frames=log;m.locator_checkpointed_frames=done;m.locator_pending_frames=pending;
+                if busy!=0||pending>0{m.locator_checkpoint_busy+=1;}
+            },
+            Err(_)=>{m.locator_checkpoint_errors+=1;pending=1;}
+        }
     }
 }
 trait Backend{

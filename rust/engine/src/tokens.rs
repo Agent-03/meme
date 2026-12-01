@@ -529,20 +529,20 @@ fn projection_checkpoint_loop(directory:&Path,monitor:&Monitor,finished:&AtomicB
     let db=Connection::open_with_flags(directory.join(INDEX),OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     db.execute_batch("PRAGMA busy_timeout=250; PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=0;")?;
     let path=directory.join(format!("{INDEX}-wal"));
-    let mut last_transactions=0;
+    let mut last_writes=0;let mut pending=0_i64;
     while !finished.load(Ordering::Acquire)&&!*stop.borrow(){
         for _ in 0..15{if finished.load(Ordering::Acquire)||*stop.borrow(){return Ok(());}std::thread::sleep(Duration::from_millis(100));}
         let bytes=std::fs::metadata(&path).map(|m|m.len()).unwrap_or(0);
-        let transactions={let mut p=monitor.1.lock().unwrap_or_else(|p|p.into_inner());p.checkpoint.wal_bytes=bytes;p.writer.transactions};
-        if bytes<8*1024*1024||transactions==last_transactions{continue;}
-        last_transactions=transactions;
+        let writes={let mut p=monitor.1.lock().unwrap_or_else(|p|p.into_inner());p.checkpoint.wal_bytes=bytes;p.writer.transactions+p.writer.maintenance.samples};
+        if bytes<8*1024*1024||(writes==last_writes&&pending==0){continue;}
+        last_writes=writes;
         let stage=Instant::now();
         let result=db.query_row("PRAGMA wal_checkpoint(PASSIVE)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)));
         let mut p=monitor.1.lock().unwrap_or_else(|p|p.into_inner());let m=&mut p.checkpoint;
         m.runs+=1;m.duration.record(stage);
         match result{
-            Ok((busy,log,done))=>{m.log_frames=log;m.checkpointed_frames=done;m.pending_frames=(log-done).max(0);if busy!=0||m.pending_frames>0{m.busy+=1;}},
-            Err(_)=>m.errors+=1,
+            Ok((busy,log,done))=>{m.log_frames=log;m.checkpointed_frames=done;m.pending_frames=(log-done).max(0);pending=m.pending_frames;if busy!=0||pending>0{m.busy+=1;}},
+            Err(_)=>{m.errors+=1;pending=1;},
         }
     }
     Ok(())
