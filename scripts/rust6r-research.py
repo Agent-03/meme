@@ -48,8 +48,13 @@ def withdrawal_research(db,path,cursor):
             if v["type"]!="LIQUIDITY_EVENT" or v["receiptId"]>cursor:
                 raise ValueError("unexpected or not projected liquidity evidence")
             e=v["event"];payload=bytes.fromhex(e["payloadHex"])
-            if len(payload)!=256 or e["schemaBlob"]!=PROGRAM_BLOB:
+            if len(payload) not in (256,264) or e["schemaBlob"]!=PROGRAM_BLOB:
                 raise ValueError("unexpected native layout")
+            if len(payload)==264:
+                if e.get("layout")!="OBSERVED_OPAQUE_TAIL_8" or e.get("opaqueTailHex")!=payload[256:].hex() or e.get("extendedLayoutVerified") is not False:
+                    raise ValueError("opaque liquidity extension mismatch")
+            elif e.get("layout","PINNED_EXACT")!="PINNED_EXACT" or e.get("opaqueTailHex") is not None:
+                raise ValueError("exact liquidity layout mismatch")
             # Independently verify integer fields, discriminator and pubkeys.
             disc={"WITHDRAW":"1609851aa02c47c0","DEPOSIT":"78f83d531f8e6b90"}[e["kind"]]
             if payload[:8].hex()!=disc:
@@ -88,6 +93,7 @@ def withdrawal_research(db,path,cursor):
     if any(not summary["after"]<x["receiptId"]<=summary["through"] for x in events):
         raise ValueError("replay witness outside range")
     return {"provided":True,"summary":summary,"events":events,"unmappedEvents":unmapped,"duplicateEvents":duplicates,
+            "mappedOpaqueTailEvents":sum(x["event"].get("layout")=="OBSERVED_OPAQUE_TAIL_8" for x in events),
             "withdrawals":sum(x["event"]["kind"]=="WITHDRAW" for x in events),
             "deposits":sum(x["event"]["kind"]=="DEPOSIT" for x in events),
             "coverageComplete":False,"rawInvocationReverifiedByPython":False}
@@ -221,6 +227,7 @@ def study(db,at,hours,liquidity_path):
             "Retrospective event-time outcomes; no observed collapse is not proof of survival.",
             "Creator matching is exact native launch identity; same-second sellers are not linked-wallet attribution.",
             "Liquidity replay excludes non-log sources and requires mapped canonical pools; witness hash and payload fields checked, invocation scope verified in Rust replay only.",
+            "264-byte liquidity events use an assumed pinned prefix with an uninterpreted eight-byte extension; economic attribution requires additional native confirmation.",
             "No causal forward validation, no confirmed scam labels."]}
 
 def main():

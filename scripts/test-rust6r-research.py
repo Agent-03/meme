@@ -3,6 +3,9 @@
 import importlib.util
 from pathlib import Path
 import unittest
+import json
+import sqlite3
+import tempfile
 spec=importlib.util.spec_from_file_location("research",Path(__file__).with_name("rust6r-research.py"))
 m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m)
 def trade(n,mark,received=None,wallet="creator",side="sell",pair="p"):
@@ -10,6 +13,32 @@ def trade(n,mark,received=None,wallet="creator",side="sell",pair="p"):
         "pair":pair,"quote_symbol":"SOL","price_kind":"CURVE_RESERVE_MARK","price_quote":mark,
         "quote_raw":"1000000000","wallet":wallet,"side":side,"usd":10.0}
 class ResearchTests(unittest.TestCase):
+    def test_liquidity_opaque_tail_validation(self):
+        with sqlite3.connect(":memory:") as db, tempfile.TemporaryDirectory() as temp:
+            db.row_factory=sqlite3.Row
+            db.execute("ATTACH DATABASE ':memory:' AS live")
+            db.executescript("CREATE TABLE live.location(id INTEGER,sha256 TEXT);INSERT INTO live.location VALUES(1,'hash');CREATE TABLE pool(address TEXT,mint TEXT,quote TEXT);CREATE TABLE token(mint TEXT,creator TEXT);")
+            key="1"*32
+            db.execute("INSERT INTO pool VALUES(?,?,?)",(key,"mint","quote"))
+            for disc,kind in (("1609851aa02c47c0","WITHDRAW"),("78f83d531f8e6b90","DEPOSIT")):
+                payload=bytes.fromhex(disc)+bytes(248)+bytes.fromhex("0102030405060708")
+                e={"kind":kind,"schemaBlob":m.PROGRAM_BLOB,"payloadHex":payload.hex(),
+                   "layout":"OBSERVED_OPAQUE_TAIL_8","opaqueTailHex":payload[256:].hex(),"extendedLayoutVerified":False,"timestamp":0}
+                e.update({k:"0" for k in ("lpRaw","poolBaseRaw","poolQuoteRaw","baseRaw","quoteRaw","lpSupplyRaw")})
+                e.update({k:key for k in ("pool","user","userBaseAccount","userQuoteAccount","userLpAccount")})
+                v={"type":"LIQUIDITY_EVENT","receiptId":1,"receiptHash":"hash","signature":"sig","slot":1,"ordinal":0,"receivedAtMs":1,"event":e}
+                summary={"type":"SUMMARY","after":0,"through":1,"scope":"PINNED_PROGRAM_LOGS_ONLY","liquidityEvents":1,"fullSuccessfulLogReceipts":1,"excludedLogReceipts":0,"otherReceiptKinds":0}
+                path=Path(temp)/"fixture.jsonl"
+                def write():
+                    path.write_text(json.dumps(v)+"\n"+json.dumps(summary)+"\n")
+                write()
+                r=m.withdrawal_research(db,path,1)
+                self.assertEqual(r["mappedOpaqueTailEvents"],1)
+                self.assertEqual(len(r["events"]),1)
+                e["opaqueTailHex"]="0000000000000000"
+                write()
+                with self.assertRaisesRegex(ValueError,"opaque liquidity extension mismatch"):
+                    m.withdrawal_research(db,path,1)
     def test_no_cross_series_drawdown(self):
         self.assertIsNone(m.drawdown([trade(1,100),trade(2,1,pair="q")]))
     def test_landmark_excludes_late_received_trade(self):

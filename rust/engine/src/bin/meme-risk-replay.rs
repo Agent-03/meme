@@ -10,7 +10,9 @@ const WITHDRAW:[u8;8]=[22,9,133,26,160,44,71,192];
 const DEPOSIT:[u8;8]=[120,248,61,83,31,142,107,144];
 type Result<T>=std::result::Result<T,Box<dyn std::error::Error+Send+Sync>>;
 fn event(bytes:&[u8])->Option<Value>{
-    if bytes.len()!=256{return None;}
+    if ![256,264].contains(&bytes.len()){return None;}
+    // Observed 264-byte layout: interpret only the pinned 256-byte prefix.
+    // The additional eight bytes have no established semantics.
     let withdraw=bytes.starts_with(&WITHDRAW);
     if !withdraw&&!bytes.starts_with(&DEPOSIT){return None;}
     let n=|i:usize|u64::from_le_bytes(bytes[8+i*8..16+i*8].try_into().expect("fixed layout"));
@@ -19,7 +21,10 @@ fn event(bytes:&[u8])->Option<Value>{
     Some(json!({"kind":if withdraw{"WITHDRAW"}else{"DEPOSIT"},"timestamp":timestamp,"lpRaw":n(1).to_string(),
         "poolBaseRaw":n(6).to_string(),"poolQuoteRaw":n(7).to_string(),"baseRaw":n(8).to_string(),"quoteRaw":n(9).to_string(),
         "lpSupplyRaw":n(10).to_string(),"pool":key(0),"user":key(1),"userBaseAccount":key(2),"userQuoteAccount":key(3),
-        "userLpAccount":key(4),"payloadHex":hex::encode(bytes),"schemaBlob":BLOB}))
+        "userLpAccount":key(4),"payloadHex":hex::encode(bytes),"schemaBlob":BLOB,
+        "layout":if bytes.len()==264{"OBSERVED_OPAQUE_TAIL_8"}else{"PINNED_EXACT"},
+        "opaqueTailHex":if bytes.len()==264{Some(hex::encode(&bytes[256..]))}else{None},
+        "extendedLayoutVerified":false}))
 }
 fn valid_id(s:&str)->bool{!s.is_empty()&&s.len()<=44&&s.bytes().all(|b|b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".contains(&b))}
 #[derive(Default)]
@@ -113,6 +118,26 @@ fn main()->Result<()>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn observed_tail_preserves_prefix_for_both_discriminators(){
+        for disc in [WITHDRAW,DEPOSIT]{
+            let mut bytes=disc.to_vec();bytes.extend([0;248]);
+            bytes[80..88].copy_from_slice(&42_u64.to_le_bytes());
+            bytes[96..128].fill(7);bytes[128..160].fill(9);
+            let old=event(&bytes).unwrap();
+            bytes.extend([1,2,3,4,5,6,7,8]);
+            let extended=event(&bytes).unwrap();
+            for field in ["kind","timestamp","quoteRaw","pool","user","lpRaw","baseRaw"]{
+                assert_eq!(extended[field],old[field]);
+            }
+            assert_eq!(extended["layout"],"OBSERVED_OPAQUE_TAIL_8");
+            assert_eq!(extended["opaqueTailHex"],"0102030405060708");
+            assert_eq!(extended["extendedLayoutVerified"],false);
+            let raw=json!({"type":"program_log","observedSuccess":true,"err":null,"logRetention":"FULL",
+                "logs":[format!("Program {PROGRAM} invoke [1]"),format!("Program data: {}",STANDARD.encode(&bytes)),format!("Program {PROGRAM} success")]});
+            assert_eq!(scoped(&raw,&mut Diagnostics::default()).unwrap().len(),1);
+            bytes.push(0);assert!(event(&bytes).is_none());
+        }
+    }
     #[test]fn exact_layout_and_scoping(){
         let mut bytes=WITHDRAW.to_vec();bytes.extend([0;248]);
         bytes[80..88].copy_from_slice(&42_u64.to_le_bytes());
