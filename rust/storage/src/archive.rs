@@ -2,6 +2,7 @@
 //! Existing SQLite remains authoritative until a separately validated cutover.
 use super::{DB_NAME,MAX_RECEIPT_BYTES,Prepared};
 pub mod live;
+mod pack;
 use flate2::{Compression,write::GzEncoder};
 use rusqlite::{Connection,OpenFlags};
 use serde::{Deserialize,Serialize};
@@ -94,7 +95,7 @@ struct SegmentInfo{
     file:String,previous_id:u64,first_id:u64,last_id:u64,records:usize,
     raw_bytes:u64,plain_bytes:u64,stored_bytes:u64,plain_sha256:String,
 }
-struct Segment{info:SegmentInfo,records:Vec<Record>,digest:[u8;32]}
+struct Segment{info:SegmentInfo,records:Vec<Record>,digest:[u8;32],packed:Option<pack::Location>}
 fn filename(first:u64,last:u64)->String{format!("segment-{first:020}-{last:020}.zst")}
 fn frame_record(body:&mut Vec<u8>,r:&Record){
     body.extend_from_slice(&r.id.to_be_bytes());
@@ -123,8 +124,13 @@ fn encode_file(body:&[u8])->Result<Vec<u8>>{
 }
 fn read_segment(path:&Path,previous:u64,prev_hash:[u8;32])->Result<Segment>{
     regular(path)?;
-    let mut f=File::open(path)?;
+    let f=File::open(path)?;
     require(f.metadata()?.len()<=(MAX_COMPRESSED+FILE_HEADER) as u64,"oversized segment file")?;
+    let s=decode_segment(f,previous,prev_hash)?;
+    require(path.file_name().and_then(|s|s.to_str())==Some(s.info.file.as_str()),"segment filename mismatch")?;
+    Ok(s)
+}
+fn decode_segment(mut f:impl Read,previous:u64,prev_hash:[u8;32])->Result<Segment>{
     require(array::<8>(&mut f)?==*MAGIC,"wrong segment magic")?;
     let n=usize::try_from(number(&mut f)?)?;let compressed_n=usize::try_from(number(&mut f)?)?;
     require((BODY_HEADER..=MAX_PLAIN).contains(&n)&&compressed_n>0&&compressed_n<=MAX_COMPRESSED,"segment bounds")?;
@@ -152,10 +158,9 @@ fn read_segment(path:&Path,previous:u64,prev_hash:[u8;32])->Result<Segment>{
     require(cursor.position()==n as u64,"trailing body bytes")?;
     let first=records[0].id;
     let name=filename(first,last);
-    require(path.file_name().and_then(|s|s.to_str())==Some(name.as_str()),"segment filename mismatch")?;
     Ok(Segment{info:SegmentInfo{file:name,previous_id:previous,first_id:first,last_id:last,records:count,
         raw_bytes,plain_bytes:n as u64,stored_bytes:(FILE_HEADER+compressed_n) as u64,plain_sha256:hex::encode(plain_hash)},
-        records,digest:plain_hash})
+        records,digest:plain_hash,packed:None})
 }
 #[derive(Clone,Debug,Serialize,Deserialize,PartialEq,Eq)]
 #[serde(rename_all="camelCase",deny_unknown_fields)]
@@ -200,7 +205,8 @@ impl Archive{
         if !head_path.exists(){
             require(initial.is_some(),"archive committed head missing")?;
             for entry in fs::read_dir(&root)?{
-                require(!entry?.file_name().to_string_lossy().starts_with("segment-"),"head missing with published segments")?;
+                let entry=entry?;let name=entry.file_name();let name=name.to_string_lossy();
+                require(!name.starts_with("segment-")&&!name.starts_with("pack-"),"head missing with published evidence")?;
             }
             atomic_create(&root,"head.json",&serde_json::to_vec_pretty(&Head::initial(manifest.initial_after))?)?;
         }
@@ -219,22 +225,37 @@ impl Archive{
                 "manifest.json"|"head.json"|".archive.lock"=>{},
                 _ if name.starts_with(".pending-")=>{regular(&entry.path())?;pending+=1;},
                 _ if name.starts_with("segment-")&&name.ends_with(".zst")=>{regular(&entry.path())?;paths.push(entry.path());},
+                _ if self.manifest.format==live::LIVE_FORMAT&&pack::parse_name(name).is_some()=>{regular(&entry.path())?;paths.push(entry.path());},
                 _=>return Err(invalid("unknown archive object")),
             }
         }
-        paths.sort();Ok((paths,pending))
+        // All names encode a fixed-width first receipt ID. Pack generation
+        // orders repeated attempts at the same boundary after a partial tail.
+        paths.sort_by_cached_key(|p|{
+            let n=p.file_name().expect("archive name").to_string_lossy();
+            let first=n.split('-').nth(1).and_then(|s|s.parse::<u64>().ok()).unwrap_or(u64::MAX);
+            (first,n.into_owned())
+        });Ok((paths,pending))
     }
     fn scan(&self,allow_uncommitted_tail:bool,mut visit:impl FnMut(&Segment)->Result<()>)->Result<Scan>{
         let (paths,pending)=self.segments()?;
         let mut scan=Scan{last_id:self.manifest.initial_after,pending_files:pending,..Scan::default()};
         let mut found_head=self.head==Head::initial(self.manifest.initial_after);
         for path in paths{
-            let segment=read_segment(&path,scan.last_id,scan.last_hash)?;
-            visit(&segment)?;
-            scan.last_id=segment.info.last_id;scan.last_hash=segment.digest;
-            scan.records+=segment.info.records as u64;scan.raw_bytes+=segment.info.raw_bytes;
-            scan.stored_bytes+=segment.info.stored_bytes;scan.segments+=1;
-            if Head::from_scan(&scan)==self.head{found_head=true;}
+            let mut consume=|segment:Segment,scan:&mut Scan|->Result<()>{
+                visit(&segment)?;
+                scan.last_id=segment.info.last_id;scan.last_hash=segment.digest;
+                scan.records+=segment.info.records as u64;scan.raw_bytes+=segment.info.raw_bytes;
+                scan.stored_bytes+=segment.info.stored_bytes;scan.segments+=1;
+                if Head::from_scan(scan)==self.head{found_head=true;}
+                Ok(())
+            };
+            if pack::parse_name(&path.file_name().expect("archive name").to_string_lossy()).is_some(){
+                pack::scan(&path,&mut scan,&mut consume)?;
+            }else{
+                let segment=read_segment(&path,scan.last_id,scan.last_hash)?;
+                consume(segment,&mut scan)?;
+            }
         }
         require(found_head,"committed archive head missing or changed")?;
         scan.uncommitted_segments=scan.segments.saturating_sub(self.head.segments);
@@ -249,7 +270,7 @@ impl Archive{
 #[derive(Default,Serialize)]
 #[serde(rename_all="camelCase")]
 struct Scan{
-    last_id:u64,#[serde(skip)]last_hash:[u8;32],records:u64,raw_bytes:u64,stored_bytes:u64,segments:u64,pending_files:usize,uncommitted_segments:u64,
+    last_id:u64,#[serde(skip)]last_hash:[u8;32],records:u64,raw_bytes:u64,stored_bytes:u64,segments:u64,pending_files:usize,uncommitted_segments:u64,pack_files:u64,packed_frames:u64,partial_tail_bytes:u64,
 }
 #[derive(Default,Serialize)]
 #[serde(rename_all="camelCase")]
