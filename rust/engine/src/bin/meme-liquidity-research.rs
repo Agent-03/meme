@@ -13,7 +13,7 @@ struct Reserves{x:u64,y:u64,real_base:u64,real_quote:u64}
 fn uint(v:&Value,k:&str)->Option<u64>{v.get(k)?.as_str()?.parse().ok()}
 fn ceil_div(n:u128,d:u128)->Option<u128>{
     if d==0{return None;}
-    Some(n/d+u128::from(n%d!=0))
+    Some(n.div_ceil(d))
 }
 fn gross_buy(r:Reserves,b:u64)->Option<u64>{
     if b==0||r.x==0||r.y==0||b>=r.x||b>r.real_base{return None;}
