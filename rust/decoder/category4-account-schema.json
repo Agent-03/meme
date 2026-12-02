@@ -1,0 +1,274 @@
+{
+  "sourceBlob": "d907b16a91f035aeb3c3182bfa0972a91bf23a86",
+  "accounts": {
+    "FeeConfig": [
+      143,
+      52,
+      146,
+      187,
+      219,
+      123,
+      76,
+      155
+    ],
+    "GlobalConfig": [
+      149,
+      8,
+      156,
+      202,
+      160,
+      252,
+      176,
+      217
+    ],
+    "Pool": [
+      241,
+      154,
+      109,
+      4,
+      17,
+      177,
+      109,
+      188
+    ]
+  },
+  "types": {
+    "FeeConfig": [
+      [
+        "bump",
+        "u8"
+      ],
+      [
+        "admin",
+        "pubkey"
+      ],
+      [
+        "flat_fees",
+        {
+          "defined": {
+            "name": "Fees"
+          }
+        }
+      ],
+      [
+        "fee_tiers",
+        {
+          "vec": {
+            "defined": {
+              "name": "FeeTier"
+            }
+          }
+        }
+      ],
+      [
+        "stable_fee_tiers",
+        {
+          "vec": {
+            "defined": {
+              "name": "FeeTier"
+            }
+          }
+        }
+      ],
+      [
+        "exotic_flat_fees",
+        {
+          "defined": {
+            "name": "Fees"
+          }
+        }
+      ]
+    ],
+    "FeeTier": [
+      [
+        "market_cap_lamports_threshold",
+        "u128"
+      ],
+      [
+        "fees",
+        {
+          "defined": {
+            "name": "Fees"
+          }
+        }
+      ]
+    ],
+    "Fees": [
+      [
+        "lp_fee_bps",
+        "u64"
+      ],
+      [
+        "protocol_fee_bps",
+        "u64"
+      ],
+      [
+        "creator_fee_bps",
+        "u64"
+      ]
+    ],
+    "GlobalConfig": [
+      [
+        "admin",
+        "pubkey"
+      ],
+      [
+        "lp_fee_basis_points",
+        "u64"
+      ],
+      [
+        "protocol_fee_basis_points",
+        "u64"
+      ],
+      [
+        "disable_flags",
+        "u8"
+      ],
+      [
+        "protocol_fee_recipients",
+        {
+          "array": [
+            "pubkey",
+            8
+          ]
+        }
+      ],
+      [
+        "coin_creator_fee_basis_points",
+        "u64"
+      ],
+      [
+        "admin_set_coin_creator_authority",
+        "pubkey"
+      ],
+      [
+        "whitelist_pda",
+        "pubkey"
+      ],
+      [
+        "reserved_fee_recipient",
+        "pubkey"
+      ],
+      [
+        "mayhem_mode_enabled",
+        "bool"
+      ],
+      [
+        "reserved_fee_recipients",
+        {
+          "array": [
+            "pubkey",
+            7
+          ]
+        }
+      ],
+      [
+        "is_cashback_enabled",
+        "bool"
+      ],
+      [
+        "buyback_fee_recipients",
+        {
+          "array": [
+            "pubkey",
+            8
+          ]
+        }
+      ],
+      [
+        "buyback_basis_points",
+        "u64"
+      ],
+      [
+        "boost_authority",
+        "pubkey"
+      ],
+      [
+        "boost_enabled",
+        "bool"
+      ],
+      [
+        "creator_fee_configurable",
+        "bool"
+      ],
+      [
+        "max_configurable_creator_fee_bps",
+        "u64"
+      ]
+    ],
+    "Pool": [
+      [
+        "pool_bump",
+        "u8"
+      ],
+      [
+        "index",
+        "u16"
+      ],
+      [
+        "creator",
+        "pubkey"
+      ],
+      [
+        "base_mint",
+        "pubkey"
+      ],
+      [
+        "quote_mint",
+        "pubkey"
+      ],
+      [
+        "lp_mint",
+        "pubkey"
+      ],
+      [
+        "pool_base_token_account",
+        "pubkey"
+      ],
+      [
+        "pool_quote_token_account",
+        "pubkey"
+      ],
+      [
+        "lp_supply",
+        "u64"
+      ],
+      [
+        "coin_creator",
+        "pubkey"
+      ],
+      [
+        "is_mayhem_mode",
+        "bool"
+      ],
+      [
+        "is_cashback_coin",
+        "bool"
+      ],
+      [
+        "virtual_quote_reserves",
+        "i128"
+      ],
+      [
+        "creator_fee_bps",
+        "u64"
+      ],
+      [
+        "can_edit_creator_fee",
+        "bool"
+      ],
+      [
+        "is_holder_reward",
+        "bool"
+      ],
+      [
+        "protocol_fees",
+        "u64"
+      ],
+      [
+        "creator_fees",
+        "u64"
+      ]
+    ]
+  }
+}
