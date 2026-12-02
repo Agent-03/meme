@@ -92,11 +92,20 @@ for(const r of records){
  x.usdc+=Number(!!e.usdcAccountFlow);
  if(r.lane==='wallet_targeted'){
   targetWitnesses.push({wallet:r.wallet,signature:r.signature,slot:r.slot,receiptId:r.receiptId,receiptHash:r.receiptHash,status:e.status,reason:e.qualificationReason??null,canonicalEventBound:e.canonicalEventBound===true,trade:e.trade??null,usdcAccountFlow:e.usdcAccountFlow??null});
-  if(!profiles.has(r.wallet))profiles.set(r.wallet,[]);profiles.get(r.wallet).push(e);
+  if(!profiles.has(r.wallet))profiles.set(r.wallet,[]);profiles.get(r.wallet).push({...e,wallet:r.wallet,signature:r.signature,slot:r.slot});
  }
 }
 let cohortTrades=0,cohortParticipants=0;
 for(const rows of targets.values()){const inside=rows.filter(x=>x.receiptId>session.receiptId);cohortTrades+=inside.length;cohortParticipants+=new Set(inside.map(x=>x.wallet)).size;}
+// Do not bridge known missing canonical transactions in sparse targeted FIFO.
+for(const [wallet,rows] of profiles){
+ const present=new Set(rows.map(r=>id(r.signature,r.slot)));
+ for(const [k,observed] of targets){
+  if(present.has(k))continue;
+  const row=observed.find(r=>r.wallet===wallet&&r.receiptId>session.receiptId);
+  if(row)rows.push({wallet,signature:row.signature,slot:row.slot,status:'MISSING_TRANSACTION'});
+ }
+}
 const successfulUnique=new Set(targetReceipts.map(r=>id(r.signature,r.slot))).size;
 const completed=status.walletTargetQueued===status.walletTargetMaxRequests&&status.walletTargetRequests===status.walletTargetQueued&&status.walletTargetSuccess+status.walletTargetErrors===status.walletTargetRequests;
 const checks={pilotCountersComplete:completed,allReportedSuccessesDurablyObserved:targetReceipts.length===status.walletTargetSuccess&&successfulUnique===targetReceipts.length,zeroTargetRefusals:sessionRefused===0,allTargetReceiptsMatchCohort:targetReceipts.length>0&&targetReceipts.every(r=>r.cohortTradeRows>0),zeroTargetConflicts:(byLane.wallet_targeted?.conflicts??0)===0,zeroTargetDerivationErrors:(byLane.wallet_targeted?.statuses?.DERIVATION_ERROR??0)===0};
