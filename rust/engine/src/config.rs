@@ -30,9 +30,10 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
             .ok_or(ConfigError::Invalid(key)),
     }
 }
-const KEYS: [&str; 17] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
+const KEYS: [&str; 20] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
     "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES", "RUST_LIVE_ENABLED", "RUST_HELIUS_MODE",
     "HELIUS_API_KEY", "RUST_RPC_PER_MINUTE", "RUST_RPC_SAMPLE_EVERY",
+    "RUST_WALLET_TARGET_COHORT", "RUST_WALLET_TARGET_PER_MINUTE", "RUST_WALLET_TARGET_MAX_REQUESTS",
     "RUST_HOT_SIGNATURES","RUST_HOT_CANDIDATES","RUST_HOT_CANONICAL","RUST_HOT_IDENTITIES","RUST_HOT_POOLS","RUST_HOT_ORACLES"];
 // Parse only settings used by this phase; unrelated legacy lines and secrets
 // cannot cause a syntax error. No interpolation, execution, or logging.
@@ -117,10 +118,20 @@ impl Config {
                 Some("full") => crate::ingestion::Mode::Full,
                 _ => return Err(ConfigError::Invalid("RUST_HELIUS_MODE")),
             };
+            let target_per_minute=number(map,"RUST_WALLET_TARGET_PER_MINUTE",0,0,60)?;
+            let target_max_requests=number(map,"RUST_WALLET_TARGET_MAX_REQUESTS",0,0,1000)?;
+            let target_wallets=match map.get("RUST_WALLET_TARGET_COHORT"){
+                None if target_per_minute==0&&target_max_requests==0=>std::collections::HashSet::new(),
+                Some(file) if target_per_minute>0&&target_max_requests>0&&mode==crate::ingestion::Mode::Logs=>{
+                    crate::ingestion::load_target_cohort(Path::new(file)).map_err(|_|ConfigError::Invalid("RUST_WALLET_TARGET_COHORT"))?
+                }
+                _=>return Err(ConfigError::Invalid("RUST_WALLET_TARGET_COHORT")),
+            };
             Some(crate::ingestion::Settings {
                 key, mode,
                 rpc_per_minute: number(map, "RUST_RPC_PER_MINUTE", 600, 0, 6000)?,
                 sample_every: number(map, "RUST_RPC_SAMPLE_EVERY", 512, 1, 1_000_000)?,
+                target_wallets,target_per_minute,target_max_requests,
             })
         } else { None };
         let d=crate::hot_memory::Limits::default();
@@ -178,6 +189,14 @@ mod tests {
         assert!(config.live.is_some());
         assert!(!format!("{config:?}").contains("private-value"));
         map.remove("HELIUS_API_KEY");
+        assert!(Config::from_map(&map,8).is_err());
+    }
+    #[test]
+    fn targeted_recovery_requires_explicit_cohort_and_budget(){
+        let mut map=HashMap::from([("HELIUS_API_KEY".into(),"private-value".into()),("RUST_LIVE_ENABLED".into(),"1".into())]);
+        let s=Config::from_map(&map,8).unwrap().live.unwrap();
+        assert!(s.target_wallets.is_empty());assert_eq!(s.target_max_requests,0);
+        map.insert("RUST_WALLET_TARGET_PER_MINUTE".into(),"6".into());
         assert!(Config::from_map(&map,8).is_err());
     }
     #[test]

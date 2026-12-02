@@ -33,13 +33,33 @@ pub struct Settings {
     pub mode: Mode,
     pub rpc_per_minute: usize,
     pub sample_every: usize,
+    pub target_wallets: HashSet<String>,
+    pub target_per_minute: usize,
+    pub target_max_requests: usize,
 }
 impl fmt::Debug for Settings {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Settings").field("mode",&self.mode)
             .field("rpc_per_minute",&self.rpc_per_minute).field("sample_every",&self.sample_every)
+            .field("target_wallet_count",&self.target_wallets.len())
+            .field("target_per_minute",&self.target_per_minute).field("target_max_requests",&self.target_max_requests)
             .finish_non_exhaustive()
     }
+}
+// Only a frozen v2 activity cohort is admitted; no unbounded address input.
+pub(crate) fn load_target_cohort(path:&std::path::Path)->Result<HashSet<String>,()>{
+    let file=std::fs::File::open(path).map_err(|_|())?;
+    if file.metadata().map_err(|_|())?.len()>1_048_576{return Err(());}
+    let v:Value=serde_json::from_reader(std::io::Read::take(file,1_048_577)).map_err(|_|())?;
+    if v["version"]!="RUST-CATEGORY5-STREAM-2"||v["selection"]!="FIXED_TOP_OBSERVED_ACTIVITY_NOT_PROFIT_RANKING"||v["deadlineAt"].as_u64().is_none_or(|t|t<=now()){return Err(());}
+    let mut wallets=HashSet::new();
+    let rows=v["wallets"].as_array().ok_or(())?;
+    if rows.is_empty()||rows.len()>64{return Err(());}
+    for row in rows{
+        let k=row["wallet"].as_str().ok_or(())?;
+        if k.len()>44||bs58::decode(k).into_vec().map_err(|_|())?.len()!=32||!wallets.insert(k.to_owned()){return Err(());}
+    }
+    Ok(wallets)
 }
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis().min(u64::MAX as u128) as u64 }
 #[derive(Clone, Debug, Serialize)]
@@ -135,6 +155,14 @@ pub struct Snapshot {
     pub rpc_queued: u64,
     pub rpc_skipped_queue: u64,
     pub rpc_skipped_sampling: u64,
+    pub wallet_target_count: usize,
+    pub wallet_target_per_minute: usize,
+    pub wallet_target_max_requests: usize,
+    pub wallet_target_queued: u64,
+    pub wallet_target_budget_skips: u64,
+    pub wallet_target_requests: u64,
+    pub wallet_target_success: u64,
+    pub wallet_target_errors: u64,
     pub rpc_skipped_duplicate: u64,
     pub rpc_abandoned_on_stop: u64,
     pub rpc_requests: u64,
@@ -167,6 +195,8 @@ impl Monitor {
             prepared_queue_depth:0,prepared_queue_capacity:PREPARED_QUEUE,decode_batches:0,decoded_receipts:0,total_decode_ms:0.0,max_decode_ms:0.0,total_commit_ack_ms:0.0,max_commit_ack_ms:0.0,
             gap_reasons:HashMap::new(),last_gap_reason:None,last_gap_at_ms:None,last_session_ms:None,max_poll_gap_ms:0.0,
             rpc_per_minute:settings.map_or(0,|s|s.rpc_per_minute),rpc_sample_every:settings.map_or(0,|s|s.sample_every),
+            wallet_target_count:settings.map_or(0,|s|s.target_wallets.len()),wallet_target_per_minute:settings.map_or(0,|s|s.target_per_minute),wallet_target_max_requests:settings.map_or(0,|s|s.target_max_requests),
+            wallet_target_queued:0,wallet_target_budget_skips:0,wallet_target_requests:0,wallet_target_success:0,wallet_target_errors:0,
             rpc_queued:0,rpc_skipped_queue:0,rpc_skipped_sampling:0,rpc_skipped_duplicate:0,rpc_abandoned_on_stop:0,
             rpc_requests:0,rpc_success:0,rpc_errors:0,rpc_rate_limited:0,oracle_receipts:0,oracle_rejected:0,
             sol:None,usdc:None,sol_fresh:false,usdc_fresh:false,collection_ready:false,coverage_complete:false,
@@ -219,7 +249,7 @@ impl Item {
     }
 }
 #[derive(Clone, Debug)]
-enum RpcJob { Transaction(String), Truncated(String,u64), Oracle(&'static str) }
+enum RpcJob { Transaction(String), Targeted(String,u64), Truncated(String,u64), Oracle(&'static str) }
 fn sampled(sig: &str, every: usize) -> bool {
     let hash = sig.bytes().fold(2166136261_u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
     (hash as usize).checked_rem(every) == Some(0)
@@ -288,25 +318,39 @@ async fn enqueue(tx: &mpsc::Sender<Item>, monitor: &Monitor, item: Item) -> Resu
 async fn marker(tx: &mpsc::Sender<Item>, m: &Monitor, kind: &str, reason: &str) -> Result<(), IntakeError> {
     enqueue(tx,m,Item::from_value(json!({"type":kind,"source":"RUST_COLLECTOR","at":now(),"reason":reason,"coverageComplete":false}),false,None)).await
 }
-struct Recent { set:HashSet<String>, order:VecDeque<String> }
+struct Recent { set:HashSet<String>, order:VecDeque<String>, target_queued:usize, target_times:VecDeque<Instant> }
 impl Recent {
-    fn new() -> Self { Self {set:HashSet::new(),order:VecDeque::new()} }
+    fn new() -> Self { Self {set:HashSet::new(),order:VecDeque::new(),target_queued:0,target_times:VecDeque::new()} }
     fn contains(&self,s:&str)->bool {self.set.contains(s)}
     fn insert(&mut self,s:String) {
         if self.set.insert(s.clone()) {self.order.push_back(s);}
         if self.order.len()>16_384 {if let Some(old)=self.order.pop_front(){self.set.remove(&old);}}
     }
 }
+fn target_candidate(logs:&[Value],wallets:&HashSet<String>)->bool{
+    if wallets.is_empty(){return false;}
+    let decoded=meme_decoder::decode_logs(logs.iter().filter_map(Value::as_str));
+    !decoded.truncated&&!decoded.failed_invocation&&decoded.rejected==0&&decoded.events.iter().any(|e|
+        matches!(e.name.as_str(),"TradeEvent"|"BuyEvent"|"SellEvent")&&e.fields.get("user").and_then(Value::as_str).is_some_and(|w|wallets.contains(w)))
+}
+fn target_budget(recent:&mut Recent,settings:&Settings,at:Instant)->bool{
+    while recent.target_times.front().is_some_and(|old|at.duration_since(*old)>=Duration::from_secs(60)){recent.target_times.pop_front();}
+    recent.target_queued<settings.target_max_requests&&recent.target_times.len()<settings.target_per_minute
+}
 fn schedule(job: RpcJob, settings:&Settings, jobs:&mpsc::Sender<RpcJob>, recent:&mut Recent, m:&Monitor, force:bool) {
     if settings.rpc_per_minute==0 {return;}
-    let sig=match &job {RpcJob::Transaction(s)|RpcJob::Truncated(s,_)=>Some(s.clone()),RpcJob::Oracle(_)=>None};
+    let targeted=matches!(&job,RpcJob::Targeted(_, _));
+    let sig=match &job {RpcJob::Transaction(s)|RpcJob::Targeted(s,_)|RpcJob::Truncated(s,_)=>Some(s.clone()),RpcJob::Oracle(_)=>None};
     if let Some(s)=&sig {
         if !force && !sampled(s,settings.sample_every) {m.update(|s|s.rpc_skipped_sampling+=1);return;}
         if recent.contains(s) {m.update(|s|s.rpc_skipped_duplicate+=1);return;}
     }
+    let at=Instant::now();
+    if targeted&&!target_budget(recent,settings,at){m.update(|s|s.wallet_target_budget_skips+=1);return;}
     if jobs.try_send(job).is_ok() {
         if let Some(s)=sig {recent.insert(s);}
-        m.update(|s|s.rpc_queued+=1);
+        if targeted{recent.target_queued+=1;recent.target_times.push_back(at);}
+        m.update(|s|{s.rpc_queued+=1;if targeted{s.wallet_target_queued+=1;}});
     } else {m.update(|s|s.rpc_skipped_queue+=1);}
 }
 #[derive(Clone,Copy)]
@@ -400,7 +444,19 @@ async fn session(ctx: Session<'_>) -> End {
                     });
                     if enqueue(tx,m,item).await.is_err(){return End::Fatal;}
                     let truncated=v["params"]["result"]["value"]["logs"].as_array().is_some_and(|l|l.iter().filter_map(Value::as_str).any(|s|s.to_ascii_lowercase().contains("log truncated")));
-                    if let Some(job)=job.filter(|_|!truncated){schedule(job,settings,jobs,recent,m,force);}
+                    if let Some(job)=job.filter(|_|!truncated){
+                        // Preserve the original hash-selected sample and exceptional jobs.
+                        // Targeted extras use the same bounded queue and RPC worker.
+                        let target=match (&job,slot){
+                            (RpcJob::Transaction(sig),Some(slot)) if !force&&!sampled(sig,settings.sample_every)&&
+                                settings.target_max_requests>0&&!recent.contains(sig)&&
+                                v["params"]["result"]["value"]["logs"].as_array().is_some_and(|logs|target_candidate(logs,&settings.target_wallets))=>
+                                Some(RpcJob::Targeted(sig.clone(),slot)),
+                            _=>None,
+                        };
+                        if let Some(job)=target{schedule(job,settings,jobs,recent,m,true);}
+                        else{schedule(job,settings,jobs,recent,m,force);}
+                    }
                     continue;
                 }
             }
@@ -433,7 +489,7 @@ async fn produce(settings:&Settings,tx:&mpsc::Sender<Item>,jobs:&mpsc::Sender<Rp
 }
 async fn rpc_wire(client:&reqwest::Client,key:&str,job:&RpcJob)->Result<(String,Value),&'static str>{
     let (method,params)=match job{
-        RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>("getTransaction",json!([sig,{"encoding":"jsonParsed","commitment":"confirmed","maxSupportedTransactionVersion":1}])),
+        RpcJob::Transaction(sig)|RpcJob::Targeted(sig,_)|RpcJob::Truncated(sig,_)=>("getTransaction",json!([sig,{"encoding":"jsonParsed","commitment":"confirmed","maxSupportedTransactionVersion":1}])),
         RpcJob::Oracle(symbol)=>("getAccountInfo",json!([oracle_account(symbol).ok_or("INVALID_ORACLE")?.1,{"encoding":"base64","commitment":"confirmed"}])),
     };
     let mut res=client.post("https://mainnet.helius-rpc.com/").query(&[("api-key",key)])
@@ -453,14 +509,14 @@ async fn rpc_wire(client:&reqwest::Client,key:&str,job:&RpcJob)->Result<(String,
 fn rpc_item(job:&RpcJob,wire:&str,v:&Value,at:u64)->Option<Item>{
     let result=&v["result"];
     match job{
-        RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>{
+        RpcJob::Transaction(sig)|RpcJob::Targeted(sig,_)|RpcJob::Truncated(sig,_)=>{
             if valid_signature(&result["transaction"]["signatures"][0]).as_ref()!=Some(sig){return None;}
             let slot=result["slot"].as_u64()?;
-            if matches!(job,RpcJob::Truncated(_,expected) if *expected!=slot){return None;}
+            if matches!(job,RpcJob::Truncated(_,expected)|RpcJob::Targeted(_,expected) if *expected!=slot){return None;}
             let market=result["meta"].get("err").is_some_and(Value::is_null);
             Some(Item::from_value(json!({"type":"transaction_detail","source":"HELIUS_JSON_RPC","at":at,
                 "signature":sig,"slot":slot,"commitment":"confirmed","rawTransaction":result,"wire":wire,"coverageComplete":false,
-                "recoveryKind":if matches!(job,RpcJob::Truncated(_, _)){"truncated_transaction"}else{"sampled"}}),market,None))
+                "recoveryKind":match job{RpcJob::Truncated(_,_)=>"truncated_transaction",RpcJob::Targeted(_,_)=>"wallet_targeted",_=>"sampled"}}),market,None))
         }
         RpcJob::Oracle(symbol)=>{
             let slot=result["context"]["slot"].as_u64()?;
@@ -500,25 +556,26 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
         if Instant::now()<next{
             tokio::select!{_=stop.changed()=>{m.update(|s|s.rpc_abandoned_on_stop+=1);break;},_=tokio::time::sleep_until(next)=>{}}
         }
-        m.update(|s|s.rpc_requests+=1);
+        let targeted=matches!(&job,RpcJob::Targeted(_, _));
+        m.update(|s|{s.rpc_requests+=1;if targeted{s.wallet_target_requests+=1;}});
         next=Instant::now()+pace;
         match rpc_wire(&client,&settings.key,&job).await{
             Ok((wire,v))=>{
                 if let Some(item)=rpc_item(&job,&wire,&v,now()){
-                    m.update(|s|{s.rpc_success+=1;if matches!(job,RpcJob::Oracle(_)){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}});
+                    m.update(|s|{s.rpc_success+=1;if targeted{s.wallet_target_success+=1;}if matches!(job,RpcJob::Oracle(_)){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}});
                     enqueue(&tx,&m,item).await?;
                 }else{
-                    m.update(|s|s.rpc_errors+=1);
+                    m.update(|s|{s.rpc_errors+=1;if targeted{s.wallet_target_errors+=1;}});
                     if let RpcJob::Truncated(sig,slot)=&job{enqueue(&tx,&m,truncated_error(sig,*slot,"RPC_IDENTITY_MISMATCH")).await?;}
                     enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_identity_mismatch","source":"HELIUS_JSON_RPC",
                         "at":now(),"wire":wire,"coverageComplete":false}),false,None)).await?;
                 }
             }
             Err(reason)=>{
-                m.update(|s|{s.rpc_errors+=1;if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
+                m.update(|s|{s.rpc_errors+=1;if targeted{s.wallet_target_errors+=1;}if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
                 if reason=="RPC_RATE_LIMITED"{next=Instant::now()+Duration::from_secs(60);}
                 if let RpcJob::Truncated(sig,slot)=&job{enqueue(&tx,&m,truncated_error(sig,*slot,reason)).await?;}
-                let identity=match &job{RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
+                let identity=match &job{RpcJob::Transaction(sig)|RpcJob::Targeted(sig,_)|RpcJob::Truncated(sig,_)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
                 enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_recovery_unavailable","source":"HELIUS_JSON_RPC","at":now(),
                     "identity":identity,"reason":reason,"coverageComplete":false}),false,None)).await?;
             }
@@ -680,6 +737,23 @@ mod tests{
             "transaction":{"meta":{"err":null},"transaction":{"signatures":["bad"]}}}}});
         assert!(normalize(Subscription::Full,&v,"wire",1).is_none());
         assert!(rpc_item(&RpcJob::Transaction(sig), "wire",&json!({"result":{"slot":1,"transaction":{"signatures":["bad"]}}}),1).is_none());
+    }
+    #[test]
+    fn targeted_budget_is_bounded_across_reconnects_and_checks_slot(){
+        let settings=Settings{key:"test".into(),mode:Mode::Logs,rpc_per_minute:600,sample_every:512,target_wallets:HashSet::new(),target_per_minute:1,target_max_requests:2};
+        let mut recent=Recent::new();let at=Instant::now();
+        assert!(target_budget(&mut recent,&settings,at));
+        recent.target_times.push_back(at);recent.target_queued=1;
+        assert!(!target_budget(&mut recent,&settings,at));
+        assert!(target_budget(&mut recent,&settings,at+Duration::from_secs(60)));
+        recent.target_queued=2;
+        assert!(!target_budget(&mut recent,&settings,at+Duration::from_secs(120)));
+        let sig="1".repeat(64);
+        let response=json!({"result":{"slot":42,"transaction":{"signatures":[sig]},"meta":{"err":null}}});
+        let item=rpc_item(&RpcJob::Targeted(sig.clone(),42),"wire",&response,1).unwrap();
+        let saved:Value=serde_json::from_slice(&item.raw).unwrap();
+        assert_eq!(saved["recoveryKind"],"wallet_targeted");
+        assert!(rpc_item(&RpcJob::Targeted(sig,43),"wire",&response,1).is_none());
     }
     #[test]
     fn readiness_never_implies_full_coverage(){
