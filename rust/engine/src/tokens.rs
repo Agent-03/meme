@@ -3,7 +3,7 @@
 use crate::token_identity as ident;
 mod migration_recovery;
 mod swap_recovery;
-pub use swap_recovery::repair as repair_swap_receipts;
+pub use swap_recovery::{repair as repair_swap_receipts,repair_range as repair_swap_range};
 pub use migration_recovery::repair as repair_migration_receipts;
 use meme_storage::{DB_NAME,archive::live::{Reader as EvidenceReader,EvidenceRead}};
 use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};

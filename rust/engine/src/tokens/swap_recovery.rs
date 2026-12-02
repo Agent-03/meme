@@ -147,6 +147,77 @@ pub fn repair(directory:&Path,ids:&[i64],commit:bool)->Result<Value>{
     Ok(json!({"phase":"RUST.4-FULL-C.1H-REPAIR","committed":commit,"projectionCursor":cursor,
         "checkpointHash":hash,"results":results,"coverageComplete":false,"executionReady":false}))
 }
+
+/// Scan a fixed retained live span, using exactly the same recovery path as
+/// future live admission. Check rolls back the entire window; apply commits it
+/// atomically. No raw archive changes, no cursor movement, no RPC.
+pub fn repair_range(directory:&Path,after:i64,through:i64,expected_hash:&str,commit:bool)->Result<Value>{
+    if !safe_path(&directory.join(INDEX))?{return Err("existing canonical projection required".into());}
+    let (source,mut db)=open(directory)?;
+    let tx=db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let (cursor,hash):(i64,Option<String>)=tx.query_row("SELECT cursor,hash FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if after<source.legacy_boundary()||through<=after||through>cursor||through-after>500_000
+        ||source.hash_at(through)?.as_deref()!=Some(expected_hash){return Err("invalid projected range or hash".into());}
+    let mut at=after;
+    let mut counts=std::collections::BTreeMap::<String,u64>::new();
+    let mut states=std::collections::BTreeMap::<String,u64>::new();
+    let mut inserted_states=std::collections::BTreeMap::<String,u64>::new();
+    let mut results=Vec::new();
+    let mut refused=Vec::new();
+    while at<through{
+        let batch=source.raw_live_after(at)?;
+        if batch.is_empty(){return Err("archive ended early".into());}
+        for rec in batch.into_iter().take_while(|r|r.id<=through){
+            if rec.id!=at+1{return Err("archive discontinuity".into());}
+            at=rec.id;
+            if !matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction"){continue;}
+            *counts.entry("nativeReceipts".into()).or_default()+=1;
+            let Some(encoded)=rec.report.as_deref()else{*counts.entry("nativeWithoutReport".into()).or_default()+=1;continue;};
+            let report:Value=serde_json::from_str(encoded)?;
+            if report["truncated"]!=true{continue;}
+            *counts.entry("truncatedNativeReceipts".into()).or_default()+=1;
+            let Some(events)=report["events"].as_array()else{return Err("invalid native event report".into());};
+            let swaps=events.iter().filter(|v|swap_name(v)).count();
+            if swaps==0{*counts.entry("truncatedWithoutDecodedSwap".into()).or_default()+=1;continue;}
+            *counts.entry("candidateReceipts".into()).or_default()+=1;
+            *counts.entry("candidateEvents".into()).or_default()+=swaps as u64;
+            if counts["candidateReceipts"]>20_000{return Err("candidate limit; use smaller range".into());}
+            let raw:Value=serde_json::from_slice(rec.raw.as_deref().ok_or("missing raw")?)?;
+            let sig=rec.signature.as_deref().ok_or("signature missing")?;
+            let slot=rec.slot.as_deref().ok_or("slot missing")?.parse::<i64>()?;
+            if raw["type"].as_str()!=Some(rec.kind.as_str()){return Err("receipt kind mismatch".into());}
+            let result=recover_swaps(&tx,&raw,&report,sig,slot,rec.id,true)?;
+            match result{
+                Some(mut row)=>{
+                    *counts.entry("admissibleReceipts".into()).or_default()+=1;
+                    let n=row["insertedEvents"].as_u64().ok_or("invalid repair result")?;
+                    *counts.entry("insertedEvents".into()).or_default()+=n;
+                    for e in row["events"].as_array().ok_or("missing repair events")?{
+                        let state=e["state"].as_str().ok_or("missing state")?.to_owned();
+                        *states.entry(state.clone()).or_default()+=1;
+                        if e["inserted"]==true{*inserted_states.entry(state).or_default()+=1;}
+                    }
+                    row["receiptHash"]=json!(rec.hash);
+                    results.push(row);
+                }
+                None=>{
+                    *counts.entry("refusedReceipts".into()).or_default()+=1;
+                    refused.push(json!({"receiptId":rec.id,"receiptHash":rec.hash,"signature":sig,"slot":slot,
+                        "decodedSwapCount":swaps,"rejected":report["rejected"],"mixedOrderUnverified":report["mixedOrderUnverified"],
+                        "failedInvocation":report["failedInvocation"],"reason":"SCOPED_CPI_OR_IDENTITY_ADMISSION_FAILED"}));
+                }
+            }
+        }
+    }
+    let checkpoint:(i64,Option<String>)=tx.query_row("SELECT cursor,hash FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    if checkpoint!=(cursor,hash.clone()){return Err("projection cursor changed".into());}
+    if commit{tx.commit()?;}else{tx.rollback()?;}
+    Ok(json!({"phase":"RUST.4-FULL-C.1I","committed":commit,"afterExclusive":after,"throughInclusive":through,
+        "archiveCheckpointHash":expected_hash,"projectionCursor":cursor,"projectionCheckpointHash":hash,
+        "receiptsScanned":at-after,"counts":counts,"eventStates":states,"insertedEventStates":inserted_states,
+        "results":results,"refused":refused,"rpcRequests":0,"coverageComplete":false,"executionReady":false}))
+}
+
 #[cfg(test)]
 mod tests{
     use super::*;
