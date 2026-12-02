@@ -192,25 +192,73 @@ def compare(t,pre,post,pred):
     return {"status":"MATCHED_STATE_SWAP_CANDIDATE" if all(checks.values()) else "SWAP_UNRECONCILED","slot":ss,"checks":checks,
             "nativeEvent":f,"observedBuybackRaw":str(bb),"buybackIndependentVerified":False,
             "allTransactionCostsVerified":False}
+def candidate(row,cursor,preferred=None):
+    key,sig,slot,rid,body,mint,pool,side,quote=row
+    if type(rid)!=int or rid>cursor:return None,"AFTER_CURSOR"
+    if type(slot)!=int or slot<=0 or len(n.decode(sig))!=64:return None,"SIGNATURE_OR_SLOT"
+    if side not in ("buy","sell") or quote not in ("SOL","USDC"):return None,"SIDE_OR_QUOTE"
+    q=m.SOL if quote=="SOL" else m.USDC
+    if preferred is not None and (pool,mint,q)!=(preferred["pool"],preferred["mint"],preferred["quoteMint"]):return None,"PREFERRED_IDENTITY"
+    try:
+        b=json.loads(body);f=b["fields"]
+        if f.get("pool")!=pool:return None,"EVENT_POOL_IDENTITY"
+        if side=="buy" and f.get("ix_name") not in ("buy_v2","buy_exact_quote_in_v2"):return None,"BUY_INSTRUCTION"
+        if f.get("protocol_fee_recipient")!=ZERO:return None,"NON_RETAINED_ROUTE"
+        payload=b.get("payload")
+        if not isinstance(payload,str) or not payload or len(payload)>8192:return None,"PAYLOAD_UNAVAILABLE"
+        parsed=load_event(bytes.fromhex(payload))
+        if parsed is None or parsed[0]!=("BuyEvent" if side=="buy" else "SellEvent"):return None,"PINNED_EVENT_LAYOUT"
+        if not a.key(mint) or not a.key(pool):return None,"ADDRESS_INVALID"
+        # Validate independently decoded event identities rather than accepting
+        # payload solely because the projected row matches the selector.
+        for k in ("pool","user","user_base_token_account","user_quote_token_account","protocol_fee_recipient"):
+            if parsed[1][k]!=f.get(k):return None,"PAYLOAD_IDENTITY"
+    except (ValueError,TypeError,KeyError,AttributeError):return None,"MALFORMED_EVENT"
+    return {"pool":pool,"mint":mint,"quoteMint":q,"side":side,"signature":sig,"slot":slot,"receipt":rid,"key":key,"fields":f,"payload":payload},None
+
 def selections(db,pools,cursor):
-    # Freeze at a single projection cursor. Newest two distinct signatures
-    # per pool/side before any RPC result. Bound SQL output and total attempts.
-    out=[]
+    """Fill at most two candidates per quote/side. Preferred pools first,
+    then a bounded recent canonical trade window; no selection by RPC outcome."""
+    out=[];seen=set();sizes=collections.Counter();diag=collections.Counter();canonical={}
+    def consider(row,source,preferred=None):
+        diag[source+":examined"]+=1
+        v,reason=candidate(row,cursor,preferred)
+        if reason:diag[source+":"+reason]+=1;return
+        group=(v["quoteMint"],v["side"])
+        if sizes[group]>=CAP:diag[source+":GROUP_FULL"]+=1;return
+        if v["signature"] in seen:diag[source+":DUPLICATE_SIGNATURE"]+=1;return
+        ident=(v["pool"],v["mint"],v["quoteMint"])
+        if ident not in canonical:
+            # Avoid repeatedly deriving a PDA for rejected rows.
+            canonical[ident]=m.canonical_pool(ident[1],ident[2])==ident[0]
+        if not canonical[ident]:diag[source+":NONCANONICAL_POOL"]+=1;return
+        seen.add(v["signature"]);sizes[group]+=1
+        out.append(v|{"selectionSource":source})
+        diag[source+":selected"]+=1
+    cols="t.key,e.signature,t.slot,t.receipt_id,e.body,t.mint,t.pair,t.side,t.quote_symbol"
     for w in pools:
         for side in ("buy","sell"):
-            rows=db.execute("""SELECT t.key,e.signature,t.slot,t.receipt_id,e.body,t.mint FROM trade t JOIN event e ON e.key=t.key
-             WHERE t.pair=? AND t.side=? AND t.receipt_id<=? AND t.price_kind='AMM_EXECUTION_PRICE'
-             ORDER BY t.rowid DESC LIMIT 64""",(w["pool"],side,cursor)).fetchall()
-            seen=set();num=0
-            for key,sig,slot,rid,body,mint in rows:
-                if mint!=w["mint"] or sig in seen or len(n.decode(sig))!=64:continue
-                b=json.loads(body);f=b["fields"]
-                if side=="buy" and f.get("ix_name") not in ("buy_v2","buy_exact_quote_in_v2"):continue
-                if f.get("protocol_fee_recipient")!=ZERO or not isinstance(b.get("payload"),str):continue
-                seen.add(sig);out.append({"pool":w["pool"],"mint":mint,"quoteMint":w["quoteMint"],"side":side,"signature":sig,"slot":slot,"receipt":rid,"key":key,"fields":f,"payload":b["payload"]})
-                num+=1
-                if num>=CAP:break
-    return out
+            rows=db.execute("SELECT "+cols+""" FROM trade t JOIN event e ON e.key=t.key
+                 WHERE t.mint=? AND t.pair=? AND t.side=? AND t.receipt_id<=? AND t.price_kind='AMM_EXECUTION_PRICE'
+                 ORDER BY t.slot DESC,t.chain_at DESC,t.receipt_id DESC,t.ordinal DESC LIMIT 512""",
+                 (w["mint"],w["pool"],side,cursor)).fetchall()
+            diag["preferred:"+("SOL" if w["quoteMint"]==m.SOL else "USDC")+":"+side+":rows"]=len(rows)
+            for row in rows:
+                consider(row,"preferred",w)
+    # Read a hard-bounded recent rowid window, not an unbounded search for a
+    # passing result. Later RPC failures never change this frozen selection.
+    if len(out)<8:
+        last=db.execute("SELECT coalesce(max(rowid),0) FROM trade").fetchone()[0]
+        rows=db.execute("SELECT "+cols+""" FROM trade t JOIN event e ON e.key=t.key
+            WHERE t.rowid>? AND t.rowid<=? AND t.receipt_id<=? AND t.price_kind='AMM_EXECUTION_PRICE'
+            ORDER BY t.rowid DESC LIMIT 20000""",(max(0,last-20000),last,cursor))
+        for row in rows:
+            consider(row,"recent")
+            if len(out)==8:break
+    groups=[{"quote":q,"side":side,"selected":sizes[(mint,side)],"target":CAP}
+            for q,mint in (("SOL",m.SOL),("USDC",m.USDC)) for side in ("buy","sell")]
+    return out,dict(diag),groups
+
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"));p.add_argument("--fee-report",type=Path,required=True)
     p.add_argument("--output",type=Path,required=True);p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
@@ -226,9 +274,9 @@ def main():
     with a.h.readonly(args.directory) as db:
         cursor=db.execute("SELECT cursor FROM checkpoint WHERE id=1").fetchone()[0]
         checkpoint=a.h.checkpoint(db,cursor)
-        rows=selections(db,pools,cursor)
+        rows,selection_diagnostics,selection_groups=selections(db,pools,cursor)
     if len(rows)>8:raise ValueError("sample limit")
-    requests=0;stop=None;secret=a.rpc.rpc.env_key(args.env) if args.execute else None;results=[]
+    requests=0;stop=None;secret=a.rpc.rpc.env_key(args.env) if args.execute and rows else None;results=[]
     for w in rows:
         entry={"witness":w,"status":"PLAN_ONLY"};results.append(entry)
         if not args.execute or stop:continue
@@ -269,7 +317,10 @@ def main():
         if status in STOP:stop=status
         if status!="SUCCESS":continue
         entry["rawSimulation"]=sim;entry["verification"]=compare(t,pre,sim,pred);entry["status"]=entry["verification"]["status"]
-    out={"phase":"RUST.4-FULL-B.3","feeReportSha256":a.digest(args.fee_report.read_bytes()),"projectionCursor":cursor,"checkpointHash":checkpoint,
+    out={"phase":"RUST.4-FULL-B.3R","selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
+         "candidateCount":len(rows),"simulationAttempts":sum("rawSimulation" in x for x in results),
+         "auditStatus":"NO_ELIGIBLE_CANDIDATES" if not rows else "CANDIDATES_EVALUATED" if args.execute else "PLAN_ONLY",
+         "feeReportSha256":a.digest(args.fee_report.read_bytes()),"projectionCursor":cursor,"checkpointHash":checkpoint,
          "manifestSha256":a.digest(a.h.stable(rows)),"counts":dict(collections.Counter(x["status"] for x in results)),"rpcRequests":requests,"rpcStopped":stop,
          "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Direct v2 standard-base amounts only; unsigned simulation using observed public accounts; no signing or submission.",
            "Same slot plus exact event prestate/config/mint checks required. No claim of full bank-state equivalence across slots.",
@@ -278,4 +329,5 @@ def main():
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open("x") as f:json.dump(out,f,indent=2)
     print(json.dumps({k:v for k,v in out.items() if k!="results"}|{"results":[{k:v for k,v in x.items() if k not in ("rawTemplateTransaction","rawPreAccounts","rawSimulation","witness","template")}|{"witness":{k:x["witness"][k] for k in ("pool","side","signature","slot")}} for x in results],"report":str(args.output)},indent=2))
-if __name__=="__main__":main()
+    return 0 if rows else 2
+if __name__=="__main__":raise SystemExit(main())
