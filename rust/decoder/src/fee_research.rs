@@ -89,3 +89,61 @@ mod tests{
         record["observedSuccess"]=false.into();assert!(decode_receipt(&record).is_none());
     }
 }
+
+// Separate LP research admission; existing fee and live market reports are unchanged.
+fn lp_schemas()->&'static Schemas{
+    static R:OnceLock<Schemas>=OnceLock::new();
+    R.get_or_init(||serde_json::from_str(include_str!("../lp-research-schema.json")).expect("pinned LP schema"))
+}
+fn lp_admit(program:Program,bytes:&[u8],report:&mut DecodeReport)->Option<NativeEvent>{
+    if program!=Program::Pumpswap{return None;}
+    let defs=lp_schemas();
+    let (name,layout)=defs.iter().find(|(_,v)|v.discriminator.is_some_and(|d|bytes.starts_with(&d)))?;
+    let result=(||{
+        if bytes.len()>MAX_EVENT{return Err(DecodeError::Size);}
+        let mut reader=Reader{bytes,pos:8};
+        let fields=reader.fields(&layout.fields,defs,0)?;
+        if reader.pos!=bytes.len(){return Err(DecodeError::Trailing);}
+        Ok(NativeEvent{program,name:name.clone(),fields,schema_blob:schema().source_blob.clone(),payload:hex::encode(bytes),layout:None,opaque_tail_hex:None})
+    })();
+    match result{
+        Ok(e)=>Some(e),
+        Err(e)=>{report.rejected+=1;if report.unknown.len()<16{report.unknown.push(Unknown{program,payload:hex::encode(bytes),reason:e.label()});}None}
+    }
+}
+pub fn decode_lp_receipt(record:&Value)->Option<DecodeReport>{
+    match record["type"].as_str(){
+        Some("program_log") if record["observedSuccess"].as_bool()==Some(true)&&record.get("err").is_some_and(Value::is_null)&&record["logRetention"].as_str()==Some("FULL")=>
+            Some(decode_logs_with(record["logs"].as_array()?.iter().filter_map(Value::as_str),lp_admit)),
+        Some("transaction_detail"|"wallet_reconciliation_transaction"|"native_full_transaction")=>{
+            let tx=record.get("rawTransaction")?;
+            if !tx["meta"].get("err").is_some_and(Value::is_null){return None;}
+            Some(decode_transaction_with(tx,lp_admit))
+        }
+        _=>None
+    }
+}
+#[cfg(test)]
+mod lp_tests{
+    use super::*;
+    #[test]fn strict_lp_layouts(){
+        for (name,s) in lp_schemas(){
+            let mut b=s.discriminator.unwrap().to_vec();
+            for (_,ty) in &s.fields{
+                match ty{
+                    FieldType::Primitive(p) if p=="pubkey"=>b.extend([1;32]),
+                    FieldType::Primitive(p) if p=="u64"||p=="i64"=>b.extend(123u64.to_le_bytes()),
+                    _=>panic!("unexpected LP field")
+                }
+            }
+            let mut r=DecodeReport::default();
+            let e=lp_admit(Program::Pumpswap,&b,&mut r).unwrap();
+            assert_eq!(&e.name,name);
+            assert!(lp_admit(Program::Pumpfun,&b,&mut r).is_none());
+            assert!(decode_native_event(Program::Pumpswap,&b).is_err());
+            b.push(0);
+            assert!(lp_admit(Program::Pumpswap,&b,&mut r).is_none());
+            assert_eq!(r.rejected,1);
+        }
+    }
+}
