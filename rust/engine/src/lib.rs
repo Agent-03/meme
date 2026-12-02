@@ -267,6 +267,18 @@ mod tests {
         assert_eq!(v["tradingEnabled"], false);
     }
     #[tokio::test]
+    async fn research_quote_route_is_read_only_and_fails_closed(){
+        let valid="/api/mi/liquidity/quote-research?mint=So11111111111111111111111111111111111111112&pool=EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v&side=buy_budget&amount_raw=1000000000&rates=20%2C93%2C0%2C0&routing=external";
+        for (method,uri,status) in [
+            ("GET",valid,StatusCode::SERVICE_UNAVAILABLE),
+            ("GET","/api/mi/liquidity/quote-research",StatusCode::BAD_REQUEST),
+            ("POST",valid,StatusCode::METHOD_NOT_ALLOWED),
+        ]{
+            let response=app().oneshot(Request::builder().method(method).uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(),status);
+        }
+    }
+    #[tokio::test]
     async fn readiness_is_fail_closed_and_future_routes_unavailable() {
         for (uri, expected) in [("/health/ready", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/health", StatusCode::SERVICE_UNAVAILABLE),
