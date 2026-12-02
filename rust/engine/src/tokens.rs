@@ -481,10 +481,10 @@ pub fn seed_truncated_recovery(directory:&Path,ids:&[i64],commit:bool)->Result<V
         truncated_job(&tx,&raw,rec.report.as_deref(),id)?;
         let key=format!("{sig}:{slot}");
         let queued:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM recovery WHERE kind='truncated_transaction' AND key=?1)",[&key],|r|r.get(0))?;
-        rows.push(json!({"receipt":id,"signature":sig,"slot":slot,"queued":queued}));
+        rows.push(serde_json::json!({"receipt":id,"signature":sig,"slot":slot,"queued":queued}));
     }
     if commit{tx.commit()?;}else{tx.rollback()?;}
-    Ok(json!({"phase":"RUST.4-FULL-C.10-SEED","committed":commit,"projectionCursor":cursor,"checkpointHash":hash,"results":rows,"coverageComplete":false,"executionReady":false}))
+    Ok(serde_json::json!({"phase":"RUST.4-FULL-C.10-SEED","committed":commit,"projectionCursor":cursor,"checkpointHash":hash,"results":rows,"coverageComplete":false,"executionReady":false}))
 }
 
 fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut ProjectionWriter)->Result<i64>{
