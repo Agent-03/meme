@@ -23,4 +23,20 @@ class Tests(unittest.TestCase):
         self.assertIsNone(m.delta([{},{}],"a","m"))
         self.assertEqual(m.delta([{"a":("m","o","p",20)},{"a":("m","o","p",15)}],"a","m"),-5)
         self.assertIsNone(m.delta([{"a":("m","o","p",20)},{"a":("m","different","p",15)}],"a","m"))
+    def test_pinned_lp_account_count(self):
+        from unittest.mock import patch
+        import struct
+        pubkeys=[m.b58(bytes([i])*32) for i in range(1,16)]
+        pubkeys[11]="TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        pubkeys[12]="TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"
+        pubkeys[14]=m.n.AMM
+        f={k:1 for k,t in m.LP["WithdrawEvent"]["fields"]}
+        for k,j in zip(("pool","user","user_base_token_account","user_quote_token_account","user_pool_token_account"),(0,2,6,7,8)):f[k]=pubkeys[j]
+        p={"outer":0,"index":-1,"height":1,"payload":m.a.hashlib.sha256(b"global:withdraw").digest()[:8]+struct.pack("<QQQ",1,1,1),"ix":{"accounts":pubkeys,"programId":m.n.AMM}}
+        e={"outer":0,"index":0,"height":2,"payload":m.n.CPI+b"payload","ix":{"programId":m.n.AMM}}
+        with patch.object(m,"prefix",return_value=("WithdrawEvent",f,bytes(8))):
+            self.assertEqual(m.inspect([p,e],1,{})["status"],"PARENT_LAYOUT_MISMATCH")
+            self.assertEqual(m.inspect([p,e],1,{},True)["status"],"SETTLEMENT_UNRECONCILED")
+            pubkeys[11]=pubkeys[0]
+            self.assertEqual(m.inspect([p,e],1,{},True)["status"],"LP_TOKEN_PROGRAM_MISMATCH")
 if __name__=="__main__":unittest.main()

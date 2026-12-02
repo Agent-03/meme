@@ -90,7 +90,7 @@ def transfer_exact(children,src,dst,amount):
         z=t["transfers"][0]
         if z["source"]!=src or z["destination"]!=dst or z["type"] not in ("transfer","transferChecked") or z["feeEvidence"] is not None or int(z["amountRaw"])!=amount or int(t["creditRaw"])-int(t["debitRaw"])!=sign*amount:return False
     return True
-def inspect(seq,i,identities):
+def inspect(seq,i,identities,correct_lp_layout=False):
     ev=seq[i];payload=ev["payload"][len(n.CPI):];parsed=prefix(payload)
     out={"payload":payload.hex(),"eventPosition":[ev["outer"],ev["index"]],"status":"PREFIX_UNAVAILABLE"}
     if parsed is None:return out
@@ -100,7 +100,12 @@ def inspect(seq,i,identities):
     p,children=link;raw=p["payload"];ix=IX.get(raw[:8]);acc=p["ix"].get("accounts")
     if ix is None:return out|{"status":"UNSUPPORTED_PARENT"}
     expected,count,size=INSTRUCTIONS[ix]
+    # Pinned deposit/withdraw account list includes program at index 14.
+    # Preserve the historical A.2 evaluator for exact reproduction only.
+    if correct_lp_layout and ix in ("withdraw","deposit"):count=15
     if name!=expected or len(raw)!=size or not isinstance(acc,list) or len(acc)!=count or not all(map(a.key,acc)) or acc[-1]!=n.AMM:return out|{"status":"PARENT_LAYOUT_MISMATCH"}
+    if correct_lp_layout and ix in ("withdraw","deposit") and acc[11:13]!=["TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA","TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb"]:
+        return out|{"status":"LP_TOKEN_PROGRAM_MISMATCH"}
     out.update(instruction=ix,parentPosition=[p["outer"],p["index"]],accounts=acc)
     flows=[];bound=None;args_ok=True
     if name in LP:
@@ -137,7 +142,7 @@ def inspect(seq,i,identities):
     out.update(argumentsAndRoleExact=args_ok,poolVaultAddressBound=bound,scopedTransfersExact=exact,flows=flows)
     out["status"]="SCOPED_SETTLEMENT_CANDIDATE" if exact and args_ok and out.get("lpInstructionExact",True) else "SETTLEMENT_UNRECONCILED"
     return out
-def evaluate(tx,expected,identities):
+def evaluate(tx,expected,identities,correct_lp_layout=False):
     seq=n.flatten(tx)
     if seq is None:return {"status":"INNER_INSTRUCTIONS_UNAVAILABLE"}
     indexes=[i for i,e in enumerate(seq) if e["payload"].startswith(n.CPI) and e["payload"][8:16] in SCHEMAS]
@@ -145,7 +150,7 @@ def evaluate(tx,expected,identities):
     # All archive-observed payloads must have matching multiplicity; new CPI-only
     # events are retained but not treated as original observed events.
     matches=all(actual[p]>=count for p,count in expected.items())
-    rows=[inspect(seq,i,identities) for i in indexes]
+    rows=[inspect(seq,i,identities,correct_lp_layout) for i in indexes]
     all_scoped=bool(rows) and all(row["status"]=="SCOPED_SETTLEMENT_CANDIDATE" for row in rows)
     flows=collections.defaultdict(int)
     for row in rows:

@@ -122,24 +122,29 @@ def scope_for(tx,expected,settlement,identities):
     if ws is None or seq is None:return None,rows,{}
     candidate=native.evaluate(tx,expected,identities)
     # Frozen A.2 result must reproduce; never replace its endpoint checks.
-    if candidate!=settlement:return None,rows,{"reproductionMismatch":True}
+    if h.stable(candidate)!=h.stable(settlement):return None,rows,{"reproductionMismatch":1}
+    corrected=native.evaluate(tx,expected,identities,correct_lp_layout=True)
     observed=collections.Counter(x["payload"] for x in rows if x["knownParentAndEventIdentity"])
     result={"writable":ws,"payloads":observed,"knownAmmInstructionsOnly":safe}
     # Explain all failures, separately from the narrower scope question.
     failures=collections.Counter()
-    for e in candidate.get("events",[]):
+    failures["legacyTransaction:"+candidate["status"]]+=1
+    failures["correctedTransaction:"+corrected["status"]]+=1
+    for e in corrected.get("events",[]):
         name=e.get("event","UNKNOWN")
         failures[name+":"+e["status"]]+=1
         for k in ("argumentsAndRoleExact","scopedTransfersExact","lpInstructionExact","poolVaultAddressBound"):
             if e.get(k) is False:failures[name+":"+k+":FALSE"]+=1
-    for e in candidate.get("tokenEndpoints",[]):
+    for e in corrected.get("tokenEndpoints",[]):
         failures["endpoint:"+("MISSING_OR_IDENTITY_MISMATCH" if e["actualDelta"] is None else "EXACT" if e["actualDelta"]==e["predictedDelta"] else "NONZERO_RESIDUAL")]+=1
+    # Corrected diagnostics never override the native scope decision or historical A.2 result.
     return result,rows,dict(failures)
 
 def load_native(args,identities):
     root=args.scope_report.parent
     if ev.digest(args.scope_report.read_bytes())!=SCOPE_HASH:raise ValueError("scope report changed")
     scope_report=json.loads(args.scope_report.read_text())
+    if ev.digest(args.settlement.read_bytes())!="54b5a0ddcef0d05b6df18c0ffe9efe27e9ac07982f0e3116febbe322225a2380":raise ValueError("settlement report changed")
     report=json.loads(args.settlement.read_text())
     manifest=json.loads((root/"manifest.json").read_text())
     if ev.digest(h.stable(manifest))!=NATIVE_MANIFEST or report["manifestSha256"]!=NATIVE_MANIFEST or report["scopeReportSha256"]!=SCOPE_HASH or report["transactionCounts"]!={"UNRECONCILED":75,"NATIVE_SETTLEMENT_CANDIDATE":17}:raise ValueError("wrong native settlement evidence")
@@ -166,7 +171,9 @@ def load_native(args,identities):
         if not txs:raise ValueError("native evidence unavailable")
         out=[scope_for(tx,expected,old["result"],identities) for tx in txs]
         if any(x!=out[0] for x in out) or out[0][0] is None:
-            tx_counts["UNRESOLVED_NATIVE_SCOPE"]+=1;continue
+            tx_counts["UNRESOLVED_NATIVE_SCOPE"]+=1
+            failures["reproductionMismatch"]+=int(any(x[2].get("reproductionMismatch") for x in out))
+            continue
         scoped,rows,diag=out[0];failures.update(diag)
         tx_counts["KNOWN_AMM_INSTRUCTIONS_ONLY" if scoped["knownAmmInstructionsOnly"] else "OTHER_AMM_INSTRUCTION"]+=1
         for row in rows:
@@ -227,14 +234,13 @@ def main():
             if z["report"]["rejected"]:
                 if rejects_can_scope(z,scopes,slot):
                     scoped_blocks.append((slot,scopes[(z["signature"],slot)]));scope_counts["rejectedLpReportsScoped"]+=1
-                else:
-                    if e["name"] in PAYOUTS and can_scope(scopes,z.get("signature"),slot,collections.Counter(x["payload"] for x in z["report"]["events"] if x["name"]==e["name"])):
-                        scoped_blocks.append((slot,scopes[(z["signature"],slot)]));scope_counts["ambiguousPayoutsScoped"]+=1
-                    else:global_unknown.append(slot);scope_counts["otherGlobalEvents"]+=1;scope_counts["rejectedReportsGlobal"]+=1
+                else:global_unknown.append(slot);scope_counts["rejectedReportsGlobal"]+=1
             for e in z["report"]["events"]:
                 pool=e["fields"].get("pool")
                 if pool:blocked[pool].append(slot)
-                else:global_unknown.append(slot)
+                elif e["name"] in PAYOUTS and can_scope(scopes,z.get("signature"),slot,collections.Counter(x["payload"] for x in z["report"]["events"] if x["name"]==e["name"])):
+                    scoped_blocks.append((slot,scopes[(z["signature"],slot)]));scope_counts["ambiguousPayoutsScoped"]+=1
+                else:global_unknown.append(slot);scope_counts["otherGlobalEvents"]+=1
         for e in events:
             f=e["fields"];pool=f.get("pool");slot=e["slot"]
             if not pool:
@@ -311,15 +317,16 @@ def main():
             "offsetPhase":phase["offsetDiscriminating"]>=MIN_DISCRIMINATING and phase["offsetDiscriminating"]==phase["offsetExact"],
             "bothSweepRoles":all(sweep_roles[k]>0 for k in ("PROTOCOL","CREATOR")),
             "allVaultWitnessesMatched":counts["witness:MATCHED"]==len(raw) and bool(raw),
-            "noRejectedTargetPayloads":summary["rejectedTargetPayloads"]==0,
+            "noRejectedTargetPayloads":summary["rejectedTargetPayloads"]==0 and sum(z["report"]["rejected"] for z in lp)==0,
             "modelUnchanged":freeze()==model}
-    out={"phase":"RUST.4-FULL-A.3","nativeDiagnostics":native_diagnostics,"scopeDiagnostics":dict(scope_counts),
+    out={"phase":"RUST.4-FULL-A.3R","nativeDiagnostics":native_diagnostics,"scopeDiagnostics":dict(scope_counts),
          "scopeReportSha256":SCOPE_HASH,"settlementReportSha256":ev.digest(a.settlement.read_bytes()),"originalHoldoutPassed":False,"plan":plan,"archiveSha256":digest,"counts":dict(counts),"deduplication":dedup,
          "activePools":len(active_pools),"positiveSweepRoles":dict(sweep_roles),"phaseDiagnostics":dict(phase),
          "cohorts":[{"quote":k[0],"activity":k[1],**v} for k,v in sorted(cohorts.items())],
          "checks":checks,"retrospectiveCandidatePassed":all(checks.values()),"conditionalHoldoutPassed":False,"archiveSummary":summary,"excluded":excluded,"intervals":details,
          "feeLiabilitiesVerified":False,"spendableQuoteVerified":False,"bucketRoleVerified":False,"feeScheduleVerified":False,"coverageComplete":False,"executionReady":False,"rpcRequests":0,
          "limitations":["Retrospective native-scope diagnostic, not independent qualification; original holdout remains unchanged.",
+                        "Legacy A.2 comparisons use canonical serialized equality; corrected LP 15-account diagnostics are separately counted. The no-rejected-payload gate includes LP reports.",
                         "Only matched native CPI payout and zero-tail withdrawal scopes may narrow unrelated pool blocks. Unknown/configuration AMM instructions retain global exclusion. This does not prove full transaction coverage.",
                         "Withdrawals affecting the pool remain excluded; opaque suffix is not interpreted. No model or threshold changes.",
                         "Fixed later 500k receipt span and slots strictly beyond development; not guaranteed novel pools.",

@@ -26,4 +26,14 @@ class Tests(unittest.TestCase):
         self.assertFalse(m.rejects_can_scope(z,s,1))
         z["report"]["rejected"]=1;z["type"]="FEE_EVENTS"
         self.assertFalse(m.rejects_can_scope(z,s,1))
+    def test_json_representation_parity(self):
+        import json
+        from unittest.mock import patch
+        v={"status":"UNRECONCILED","events":[{"status":"SETTLEMENT_UNRECONCILED","flows":[("a","b","m",1)]}],"tokenEndpoints":[]}
+        with patch.object(m.ev,"writable_accounts",return_value={"a"}),patch.object(m,"inspect_transaction",return_value=([],[],True)),patch.object(m.native,"evaluate",return_value=v):
+            got,_,diag=m.scope_for({}, {},json.loads(json.dumps(v)),{})
+            self.assertIsNotNone(got)
+            self.assertEqual(diag["legacyTransaction:UNRECONCILED"],1)
+            self.assertEqual(diag["correctedTransaction:UNRECONCILED"],1)
+            self.assertIsNone(m.scope_for({}, {},{"status":"different"}, {})[0])
 if __name__=="__main__":unittest.main()
