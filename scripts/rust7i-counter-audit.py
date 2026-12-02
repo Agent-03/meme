@@ -25,6 +25,16 @@ def u64(v):
     if not 0<=n<2**64:raise ValueError("raw integer bounds")
     return n
 
+def slot_number(value):
+    """Archive Receipt.slot is Option<String>; account and SQLite slots are integers."""
+    if type(value)==int:
+        n=value
+    elif type(value)==str and value and len(value)<=19 and value.isascii() and value.isdecimal():
+        n=int(value)
+        if str(n)!=value:return None
+    else:return None
+    return n if 0<=n<=2**63-1 else None
+
 def read_witness(path,db):
     pools=[];receipts=[];summary=None;last=AFTER;counts=collections.Counter();digest=hashlib.sha256()
     with path.open("rb") as f:
@@ -50,10 +60,11 @@ def read_witness(path,db):
 def deduplicate(receipts):
     groups=collections.defaultdict(list);blocked=[];counts=collections.Counter()
     for z in receipts:
-        sig=z.get("signature");slot=z.get("slot")
-        if len(h.native.decode(sig))!=64 or type(slot)!=int or slot<0:
-            counts["invalidIdentityReceipts"]+=1;blocked.append(z);continue
-        groups[sig].append(z)
+        sig=z.get("signature");slot=slot_number(z.get("slot"))
+        if len(h.native.decode(sig))!=64 or slot is None:
+            counts["invalidIdentityReceipts"]+=1;blocked.append(z|{"slot":slot});continue
+        counts["archiveStringSlotsNormalized"]+=int(type(z.get("slot"))==str)
+        groups[sig].append(z|{"slot":slot})
     events=[]
     for sig,rows in groups.items():
         first=rows[0];slot=first["slot"]
@@ -70,7 +81,9 @@ def snapshot(z,db):
     w=z["witness"]
     if w["status"]!="PINNED_POOL_COUNTER_CANDIDATE":return None,"LAYOUT_UNAVAILABLE"
     rid=z["receiptId"];f=w["poolLayout"]["fields"];slot=w["slot"]
-    if slot!=z["slot"] or w["poolLayout"]["schemaBlob"]!=BLOB or w["sameRpcResponseContext"] is not True:return None,"PROVENANCE_MISMATCH"
+    receipt_slot=slot_number(z.get("slot"))
+    if type(slot)!=int or receipt_slot is None or slot!=receipt_slot:return None,"SLOT_PROVENANCE_MISMATCH"
+    if w["poolLayout"]["schemaBlob"]!=BLOB or w["sameRpcResponseContext"] is not True:return None,"PROVENANCE_MISMATCH"
     protocol=u64(w["protocolCounterRaw"]);creator=u64(w["creatorCounterRaw"]);q=u64(w["rawQuoteVault"]);b=u64(w["rawBaseVault"])
     if (protocol,creator)!=(u64(f["protocol_fees"]),u64(f["creator_fees"])):return None,"COUNTER_MISMATCH"
     expected=(w["pool"],w["mint"],w["quoteMint"],str(b),str(q),slot,w["receivedAtMs"])
@@ -99,14 +112,22 @@ def main():
     args=p.parse_args()
     if args.output.exists() or args.output.resolve().is_relative_to(args.directory.resolve()):p.error("unsafe output")
     counts=collections.Counter();buckets=collections.defaultdict(collections.Counter);amounts=collections.defaultdict(lambda:[0,0])
-    cross=collections.defaultdict(collections.Counter);by_pool=collections.defaultdict(list)
+    cross=collections.defaultdict(collections.Counter);by_pool=collections.defaultdict(list);rejected_witnesses=[]
     with h.readonly(args.directory) as db:
         if h.checkpoint(db,THROUGH)!=HASH:raise ValueError("checkpoint mismatch")
         raw,receipts,summary,digest=read_witness(args.witness,db)
         events,blocked,dedup=deduplicate(receipts)
         for z in raw:
             s,status=snapshot(z,db);counts[status]+=1
-            if s is None:continue
+            if s is None:
+                if len(rejected_witnesses)<20:
+                    w=z["witness"]
+                    projected=db.execute("SELECT pool,mint,quote,base_raw,quote_raw,slot,received FROM vault_history WHERE receipt_id=?",(z["receiptId"],)).fetchone()
+                    rejected_witnesses.append({"receiptId":z["receiptId"],"status":status,"archiveSlot":z.get("slot"),
+                        "witnessSlot":w.get("slot"),"witnessFields":[w.get(k) for k in ("pool","mint","quoteMint","rawBaseVault","rawQuoteVault","slot","receivedAtMs")],
+                        "projectedFields":projected})
+                continue
+            counts["archiveStringSlotsNormalized"]+=int(type(z.get("slot"))==str)
             by_pool[s["pool"]].append(s)
             counts["positiveProtocolCounter"]+=int(s["protocol"]>0);counts["positiveCreatorCounter"]+=int(s["creator"]>0)
             counts["bothCountersWithinRawQuote"]+=int(s["protocol"]+s["creator"]<=s["rawQuote"])
@@ -125,8 +146,9 @@ def main():
             for e in z["report"]["events"]:
                 if e["fields"].get("pool"):blocked_by_pool[e["fields"]["pool"]].append(z.get("slot"))
         all_snapshots=[s for v in by_pool.values() for s in v]
-        if not all_snapshots:raise ValueError("no matched vault witnesses")
-        lo=min(s["slot"] for s in all_snapshots);hi=max(s["slot"] for s in all_snapshots)
+        # Preserve a diagnostic report even when all witnesses are rejected.
+        lo=min((s["slot"] for s in all_snapshots),default=1)
+        hi=max((s["slot"] for s in all_snapshots),default=0)
         market=collections.defaultdict(list);market_counts=collections.Counter()
         for name,slot,body in db.execute("""SELECT name,slot,body FROM event WHERE program='pumpswap' AND slot>=? AND slot<=? AND receipt_id<=? LIMIT ?""",(lo,hi,THROUGH,LIMIT+1)):
             market_counts["rows"]+=1
@@ -169,7 +191,7 @@ def main():
          "deduplication":dedup,"acceptedEventOccurrences":dict(event_counts),"marketInventory":dict(market_counts),
          "sweepBuckets":[{"quoteMint":k[0],"bucket":k[1],**v,"sumAmountRaw":str(amounts[k][0]),"maxAmountRaw":str(amounts[k][1])} for k,v in sorted(buckets.items())],
          "intervalCounts":dict(interval_counts),"isolatedSweepPatterns":[{"quoteMint":k[0],"bucket":k[1],**v} for k,v in sorted(cross.items())],
-         "intervals":intervals,"inventoryPassed":counts["MATCHED"]==1900 and not counts["PROJECTED_VAULT_MISMATCH"],
+         "intervals":intervals,"rejectedWitnessExamples":rejected_witnesses,"inventoryPassed":counts["MATCHED"]==1900 and not counts["PROJECTED_VAULT_MISMATCH"],
          "bucketRoleVerified":False,"feeLiabilitiesVerified":False,"spendableQuoteVerified":False,"coverageComplete":False,"feeScheduleVerified":False,"executionReady":False,
          "limitations":["Receipt hashes bind archive provenance but do not independently authenticate every derived witness field; vault rows cross-checked.",
                         "Identical event payload multisets with same signature and slot collapse across complete receipts; repeated occurrences within one receipt preserved.",
@@ -177,4 +199,5 @@ def main():
                         "No bucket mapping inferred from matching residuals. Counters and raw-minus-counters are hypotheses. No RPC or projection mutations."]}
     args.output.parent.mkdir(parents=True,exist_ok=True);h.write_json(args.output,out)
     print(json.dumps({k:v for k,v in out.items() if k not in ("intervals","sourceSummary")}|{"report":str(args.output)},indent=2))
-if __name__=="__main__":main()
+    return 0 if out["inventoryPassed"] else 1
+if __name__=="__main__":raise SystemExit(main())
