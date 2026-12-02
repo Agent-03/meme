@@ -1,5 +1,5 @@
 //! Bounded retained archive research for frozen reserve discontinuities.
-use meme_storage::archive::live::{Reader,EvidenceRead};
+use meme_storage::archive::live::{Reader,EvidenceRead,Receipt};
 use meme_decoder::{Program,DecodeReport};
 use serde_json::{json,Value};
 use std::{collections::{BTreeMap,BTreeSet},io::{self,Write},path::Path};
@@ -85,7 +85,7 @@ fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
             *slot_quality.entry(slot).or_default().entry(label.into()).or_default()+=1;
             for (source,report) in [("MARKET",market),("LP",lp),("FEE",fee)]{
                 let Some(report)=report else{continue;};
-                emit(&mut out,&rec.hash,rec.id,rec.signature.as_deref(),slot,&pools,source,&report,&mut counts,&mut matches)?;
+                emit(&mut out,&rec,slot,&pools,(source,&report),&mut counts,&mut matches)?;
             }
         }
     }
@@ -96,8 +96,9 @@ fn main()->Result<(),Box<dyn std::error::Error+Send+Sync>>{
         "coverageComplete":false,"executionReady":false,"rpcRequests":0}))?;
     out.flush()?;Ok(())
 }
-fn emit(out:&mut impl Write,hash:&str,id:i64,sig:Option<&str>,slot:u64,pools:&BTreeSet<String>,source:&str,report:&DecodeReport,
+fn emit(out:&mut impl Write,receipt:&Receipt,slot:u64,pools:&BTreeSet<String>,decoded:(&str,&DecodeReport),
         counts:&mut BTreeMap<String,u64>,matches:&mut u64)->io::Result<()>{
+    let (source,report)=decoded;
     let mut occurrences=BTreeMap::<&str,u64>::new();let mut events=Vec::new();
     for e in &report.events{
         if e.program!=Program::Pumpswap{continue;}
@@ -109,7 +110,7 @@ fn emit(out:&mut impl Write,hash:&str,id:i64,sig:Option<&str>,slot:u64,pools:&BT
     if events.is_empty(){return Ok(());}
     *matches+=1;
     if *matches>100000{return Err(io::Error::other("target report limit"));}
-    writeln!(out,"{}",json!({"type":"GAP_EVENTS","receiptId":id,"receiptHash":hash,"signature":sig,"slot":slot,"source":source,
+    writeln!(out,"{}",json!({"type":"GAP_EVENTS","receiptId":receipt.id,"receiptHash":receipt.hash,"signature":receipt.signature,"slot":slot,"source":source,
         "truncated":report.truncated,"mixedOrderUnverified":report.mixed_order_unverified,"failedInvocation":report.failed_invocation,
         "rejected":report.rejected,"events":events}))
 }
