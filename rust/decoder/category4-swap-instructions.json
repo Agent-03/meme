@@ -1,0 +1,353 @@
+{
+  "sourceBlob": "d907b16a91f035aeb3c3182bfa0972a91bf23a86",
+  "instructions": {
+    "buy_exact_quote_in_v2": {
+      "discriminator": [
+        194,
+        171,
+        28,
+        70,
+        104,
+        77,
+        91,
+        47
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "address": null
+        },
+        {
+          "name": "global_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "system_program",
+          "writable": false,
+          "signer": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "user_volume_accumulator",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "fee_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "buyback_fee_recipient",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "event_authority",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "program",
+          "writable": false,
+          "signer": false,
+          "address": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+        }
+      ]
+    },
+    "buy_v2": {
+      "discriminator": [
+        184,
+        23,
+        238,
+        97,
+        103,
+        197,
+        211,
+        61
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "address": null
+        },
+        {
+          "name": "global_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "system_program",
+          "writable": false,
+          "signer": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "user_volume_accumulator",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "fee_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "buyback_fee_recipient",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "event_authority",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "program",
+          "writable": false,
+          "signer": false,
+          "address": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+        }
+      ]
+    },
+    "sell_v2": {
+      "discriminator": [
+        93,
+        246,
+        130,
+        60,
+        231,
+        233,
+        64,
+        178
+      ],
+      "accounts": [
+        {
+          "name": "pool",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user",
+          "writable": true,
+          "signer": true,
+          "address": null
+        },
+        {
+          "name": "global_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_mint",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "user_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_base_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "pool_quote_token_account",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "base_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "quote_token_program",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "system_program",
+          "writable": false,
+          "signer": false,
+          "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "user_volume_accumulator",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "fee_config",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "buyback_fee_recipient",
+          "writable": true,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "event_authority",
+          "writable": false,
+          "signer": false,
+          "address": null
+        },
+        {
+          "name": "program",
+          "writable": false,
+          "signer": false,
+          "address": "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA"
+        }
+      ]
+    }
+  }
+}
