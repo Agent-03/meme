@@ -17,6 +17,7 @@ const APP:i64=0x4d525535;
 const SCHEMA:&str=r#"
 CREATE TABLE checkpoint(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL,hash TEXT,source TEXT NOT NULL);
 CREATE TABLE signature_slots(signature TEXT PRIMARY KEY,slot INTEGER NOT NULL);
+CREATE TABLE truncated_recovery_resolved(signature TEXT NOT NULL,slot INTEGER NOT NULL,receipt_id INTEGER NOT NULL,PRIMARY KEY(signature,slot));
 CREATE TABLE token(mint TEXT PRIMARY KEY,curve TEXT,creator TEXT,quote TEXT,supply TEXT,mint_supply TEXT,name TEXT,symbol TEXT,uri TEXT,image TEXT,
  identity_slot INTEGER NOT NULL DEFAULT 0,launch_at INTEGER,complete_slot INTEGER,pool TEXT,identity_source TEXT,last_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE pool(address TEXT PRIMARY KEY,mint TEXT NOT NULL,quote TEXT NOT NULL,slot INTEGER NOT NULL);
@@ -491,10 +492,9 @@ fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut 
     if receipts.is_empty(){return Ok(cursor);}
     let stage=Instant::now();let tx=db.transaction()?;
     for rec in &receipts {
-        if ((rec.kind=="program_log"&&rec.report.as_deref().is_some_and(|r|r.contains("\"truncated\":true")))
-            ||matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction"))
-            && rec.raw.is_some(){
-            truncated_job(&tx,&serde_json::from_slice(rec.raw.as_deref().expect("checked"))?,rec.report.as_deref(),rec.id)?;
+        if let Some(raw)=rec.raw.as_deref().filter(|_|(rec.kind=="program_log"&&rec.report.as_deref().is_some_and(|r|r.contains("\"truncated\":true")))
+            ||matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction")){
+            truncated_job(&tx,&serde_json::from_slice(raw)?,rec.report.as_deref(),rec.id)?;
         }
         if rec.events==0{
             if let Some(raw)=&rec.raw{apply_special(&tx,&serde_json::from_slice(raw)?,rec.id)?;}
@@ -707,7 +707,7 @@ mod tests{
     use super::*;
     use serde_json::json;
     #[test]fn truncated_acquisition_is_durable_and_idempotent(){
-        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch("CREATE TABLE truncated_recovery_resolved(signature TEXT NOT NULL,slot INTEGER NOT NULL,receipt_id INTEGER NOT NULL,PRIMARY KEY(signature,slot));").unwrap();
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();
         let sig=bs58::encode([7_u8;64]).into_string();
         let raw=json!({"type":"program_log","signature":sig,"slot":42,"at":1000,"observedSuccess":true,"err":null,"logRetention":"FULL"});
         let report=r#"{"events":[],"truncated":true}"#;
