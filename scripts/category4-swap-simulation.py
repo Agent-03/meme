@@ -170,6 +170,20 @@ def simulation_event(t,v):
     if len(events)>1 or logs and events and logs!=events:return None
     if events:return load_event(events[0]),"DIRECT_CPI_AND_LOG" if logs else "DIRECT_CPI"
     return (load_event(logs[0]),"SCOPED_LOG_ONLY") if len(logs)==1 else None
+ATA_PROGRAM="ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL"
+def recipient_account(key,account,quote,program,wallets):
+    if program not in (m.LEGACY,m.TOKEN22) or not isinstance(wallets,list) or len(wallets)!=8:raise ValueError("invalid buyback configuration")
+    if not isinstance(account,dict) or account.get("owner")!=program:raise ValueError("buyback token program mismatch")
+    raw=m.raw_account(account,program)
+    if len(raw)<165:raise ValueError("buyback token account truncated")
+    owner=m.b58(raw[32:64])
+    if owner==ZERO or owner not in wallets:raise ValueError("buyback token authority not in config")
+    expected=m.pda(ATA_PROGRAM,n.decode(owner),n.decode(program),n.decode(quote))
+    if key!=expected:raise ValueError("buyback ATA derivation mismatch")
+    parsed=m.vault(account,quote,owner)
+    if parsed["nativeReservePresent"]!=(quote==m.SOL) or parsed["delegatePresent"] or parsed["closeAuthorityPresent"]:raise ValueError("buyback account state unsupported")
+    if any(x["type"]!=7 or x["bytes"]!=0 for x in parsed["extensions"]):raise ValueError("buyback extension unsupported")
+    return {"wallet":owner,"tokenAccount":key,"tokenProgram":program,"amountRaw":parsed["amountRaw"]}
 def context(t,result,extra):
     k=t["roles"];keys=list(k.values())+extra
     slot=result.get("context",{}).get("slot");values=result.get("value")
@@ -183,17 +197,17 @@ def context(t,result,extra):
     if p["baseVault"]["ownerProgram"]!=k["base_token_program"] or p["quoteVault"]["ownerProgram"]!=k["quote_token_program"]:raise ValueError("token program mismatch")
     f=p["pool"]["fields"];q=k["quote_mint"];gm=p["globalConfig"]["fields"]
     if f["is_mayhem_mode"] or f["is_cashback_coin"] or f["is_holder_reward"] or f["can_edit_creator_fee"] or f["creator_fee_bps"]!=0 or gm["disable_flags"]&24:raise ValueError("special/disabled pool")
-    if k["buyback_fee_recipient"] not in gm["buyback_fee_recipients"]:raise ValueError("buyback recipient not in captured config")
+    recipient=recipient_account(k["buyback_fee_recipient"],by[k["buyback_fee_recipient"]],q,k["quote_token_program"],gm["buyback_fee_recipients"])
     userb=m.vault(by[k["user_base_token_account"]],k["base_mint"],k["user"])
     userq=m.vault(by[k["user_quote_token_account"]],q,k["user"])
-    checks={}
+    checks={"buybackRecipient":recipient}
     for label,v,mi,na,issuer in (("baseVault",p["baseVault"],p["baseMint"],False,False),("quoteVault",p["quoteVault"],p["quoteMint"],q==m.SOL,q==m.USDC),("userBase",userb,p["baseMint"],False,False),("userQuote",userq,p["quoteMint"],q==m.SOL,q==m.USDC)):
         checks[label]=token_details(v,mi,na)
         if not account_screen(v,mi,na,issuer):raise ValueError("token screen: "+label)
     if p["quoteMint"]["decimals"]!=(9 if q==m.SOL else 6):raise ValueError("quote decimals")
     return slot,by,ins,userb,userq,checks
 def compare(t,pre,post,pred):
-    k=t["roles"];slot,by,ins,ub,uq,_=pre
+    k=t["roles"];slot,by,ins,ub,uq,prechecks=pre
     v=post.get("value",{});ss=post.get("context",{}).get("slot")
     if not isinstance(v,dict) or "err" not in v or v["err"] is not None:return {"status":"SIMULATION_REJECTED","slot":ss,"error":v.get("err") if isinstance(v,dict) else None,"logs":(v.get("logs") or [])[-12:] if isinstance(v,dict) else []}
     e=simulation_event(t,v)
@@ -209,6 +223,7 @@ def compare(t,pre,post,pred):
         q=m.vault(after[k["pool_quote_token_account"]],k["quote_mint"],k["pool"])
         userb=m.vault(after[k["user_base_token_account"]],k["base_mint"],k["user"])
         userq=m.vault(after[k["user_quote_token_account"]],k["quote_mint"],k["user"])
+        recipient=recipient_account(k["buyback_fee_recipient"],after[k["buyback_fee_recipient"]],k["quote_mint"],k["quote_token_program"],p["globalConfig"]["fields"]["buyback_fee_recipients"])
         config_equal=all(m.raw_account(after[k[z]])==m.raw_account(by[k[z]]) and after[k[z]]["owner"]==by[k[z]]["owner"] for z in ("global_config","fee_config","base_mint","quote_mint"))
     except (ValueError,KeyError,TypeError,AttributeError) as err:return {"status":"POST_ACCOUNT_DECODE_FAILED","reason":str(err),"slot":ss}
     amount=pred["baseAmount"];lp,protocol,creator=pred["fees"];sgn=1 if buy else -1
@@ -228,6 +243,7 @@ def compare(t,pre,post,pred):
         "payment":f["user_quote_amount_in" if buy else "user_quote_amount_out"]==pred["payment"],
         "userTokenDeltas":int(userb["amountRaw"])-int(ub["amountRaw"])==sgn*amount and int(userq["amountRaw"])-int(uq["amountRaw"])==-sgn*pred["payment"],
         "poolBaseDelta":int(b["amountRaw"])-x==-sgn*amount,
+        "buybackRecipientDeltaConditional":int(recipient["amountRaw"])-int(prechecks["buybackRecipient"]["amountRaw"])==bb,
         "poolQuoteDeltaConditional":int(q["amountRaw"])-y==sgn*pred["payment"]-bb,
         "counterDeltaConditional":pp["protocol_fees"]-pf["protocol_fees"]==dp and pp["creator_fees"]-pf["creator_fees"]==dc and pp["virtual_quote_reserves"]-pf["virtual_quote_reserves"]==-dp-dc}
     exact=all(checks.values())
@@ -308,7 +324,7 @@ def selections(db,pools,cursor):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"));p.add_argument("--fee-report",type=Path,required=True)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--selection-report",type=Path,help="Reuse the original empty-run cursor for a reproducible corrected selection");p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--resume-report",type=Path,help="Reuse frozen B.3S templates and inspect saved account state offline before refreshing viable cases");p.add_argument("--selection-report",type=Path,help="Reuse the original empty-run cursor for a reproducible corrected selection");p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
     if args.output.exists() or args.output.resolve().is_relative_to(args.directory.resolve()):p.error("unsafe output")
     prior=json.loads(args.fee_report.read_text())
     if prior["phase"]!="RUST.4-FULL-B.2" or prior["feeIdlBlob"]!=g.FEE_IDL:raise ValueError("wrong fee report")
@@ -318,23 +334,43 @@ def main():
         if len(r.get("checks",[]))!=2 or any(z.get("verification",{}).get("status")!="NATIVE_FEE_GETTER_EXACT" or a.digest(a.h.stable(z["rawSimulation"]))!=z["simulationSha256"] for z in r["checks"]):raise ValueError("fee evidence unavailable")
         pools.append(c["historicalAnchor"])
     if len(pools)!=2 or {z["quoteMint"] for z in pools}!={m.SOL,m.USDC}:raise ValueError("need both quote witnesses")
-    with a.h.readonly(args.directory) as db:
-        cursor=db.execute("SELECT cursor FROM checkpoint WHERE id=1").fetchone()[0]
-        if args.selection_report is not None:
-            old=json.loads(args.selection_report.read_text())
-            if old["phase"]!="RUST.4-FULL-B.3R" or old["candidateCount"]!=0 or old["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()) or old["projectionCursor"]>cursor:raise ValueError("wrong empty selection report")
-            cursor=old["projectionCursor"]
-            if a.h.checkpoint(db,cursor)!=old["checkpointHash"]:raise ValueError("selection checkpoint changed")
-        checkpoint=a.h.checkpoint(db,cursor)
-        rows,selection_diagnostics,selection_groups=selections(db,pools,cursor)
+    resumed={}
+    if args.resume_report is not None:
+        if args.selection_report is not None:raise ValueError("choose one prior report")
+        previous=json.loads(args.resume_report.read_text())
+        if previous["phase"]!="RUST.4-FULL-B.3S" or previous["candidateCount"]!=8 or previous["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()):raise ValueError("wrong resume report")
+        rows=[x["witness"] for x in previous["results"]]
+        if len(rows)!=8 or a.digest(a.h.stable(rows))!=previous["manifestSha256"]:raise ValueError("resume manifest mismatch")
+        cursor=previous["projectionCursor"];checkpoint=previous["checkpointHash"]
+        with a.h.readonly(args.directory) as db:
+            if a.h.checkpoint(db,cursor)!=checkpoint:raise ValueError("resume checkpoint mismatch")
+        selection_diagnostics=previous["selectionDiagnostics"];selection_groups=previous["selectionGroups"]
+        resumed={x["witness"]["signature"]:x for x in previous["results"]}
+        if len(resumed)!=8:raise ValueError("duplicate resume signature")
+    else:
+        with a.h.readonly(args.directory) as db:
+            cursor=db.execute("SELECT cursor FROM checkpoint WHERE id=1").fetchone()[0]
+            if args.selection_report is not None:
+                old=json.loads(args.selection_report.read_text())
+                if old["phase"]!="RUST.4-FULL-B.3R" or old["candidateCount"]!=0 or old["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()) or old["projectionCursor"]>cursor:raise ValueError("wrong empty selection report")
+                cursor=old["projectionCursor"]
+                if a.h.checkpoint(db,cursor)!=old["checkpointHash"]:raise ValueError("selection checkpoint changed")
+            checkpoint=a.h.checkpoint(db,cursor)
+            rows,selection_diagnostics,selection_groups=selections(db,pools,cursor)
     if len(rows)>8:raise ValueError("sample limit")
     requests=0;stop=None;secret=a.rpc.rpc.env_key(args.env) if args.execute and rows else None;results=[]
     for w in rows:
         entry={"witness":w,"status":"PLAN_ONLY"};results.append(entry)
-        if not args.execute or stop:continue
-        requests+=1;status,tx=a.rpc.rpc.fetch(secret,w["signature"],requests);entry["status"]=status
-        if status in STOP:stop=status
-        if status!="SUCCESS":continue
+        cached=resumed.get(w["signature"])
+        if cached is not None:
+            tx=cached.get("rawTemplateTransaction")
+            if not isinstance(tx,dict):entry["status"]="CACHED_TEMPLATE_UNAVAILABLE";continue
+            entry["templateReused"]=True
+        else:
+            if not args.execute or stop:continue
+            requests+=1;status,tx=a.rpc.rpc.fetch(secret,w["signature"],requests);entry["status"]=status
+            if status in STOP:stop=status
+            if status!="SUCCESS":continue
         entry["rawTemplateTransaction"]=tx;t=template(tx,w)
         if t is None:entry["status"]="DIRECT_TEMPLATE_UNAVAILABLE";continue
         # Convert an observed exact-quote v2 account layout into the pinned
@@ -345,6 +381,15 @@ def main():
         entry["template"]=t;k=t["roles"];extra=[m.FEE]
         if m.FEE in k.values():extra=[]
         keys=list(k.values())+extra
+        if cached is not None:
+            # Saved account bytes are a screening witness only, never a fresh simulation anchor.
+            try:
+                saved=context(t,cached["rawPreAccounts"],extra)
+                entry["savedContextScreen"]="PASSED"
+                entry["savedTokenChecks"]=saved[-1]
+            except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as err:
+                entry["status"]="SAVED_PRECONDITION_UNAVAILABLE";entry["reason"]=str(err);continue
+        if not args.execute or stop:continue
         requests+=1;status,res=m.rpc(secret,keys,w["slot"],requests);entry["status"]=status
         if status in STOP:stop=status
         if status!="SUCCESS":continue
@@ -370,13 +415,15 @@ def main():
         if status in STOP:stop=status
         if status!="SUCCESS":continue
         entry["rawSimulation"]=sim;entry["verification"]=compare(t,pre,sim,pred);entry["status"]=entry["verification"]["status"]
-    out={"phase":"RUST.4-FULL-B.3S","selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
+    out={"phase":"RUST.4-FULL-B.3T","resumeReportSha256":a.digest(args.resume_report.read_bytes()) if args.resume_report else None,"selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
          "candidateCount":len(rows),"simulationAttempts":sum(x.get("simulationAttempted",False) for x in results),
          "knownEconomicsExactCases":sum(x.get("verification",{}).get("knownEconomicsExact",False) for x in results),
          "auditStatus":"NO_ELIGIBLE_CANDIDATES" if not rows else "CANDIDATES_EVALUATED" if args.execute else "PLAN_ONLY",
          "feeReportSha256":a.digest(args.fee_report.read_bytes()),"projectionCursor":cursor,"checkpointHash":checkpoint,
          "manifestSha256":a.digest(a.h.stable(rows)),"counts":dict(collections.Counter(x["status"] for x in results)),"rpcRequests":requests,"rpcStopped":stop,
-         "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Direct v2 standard-base amounts only; unsigned simulation using observed public accounts; no signing or submission.",
+         "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Resume mode revalidates historical transaction templates and screens saved account states before any fresh RPC; saved state is never used for current execution parity.",
+           "Buyback recipient verified as a configured wallet-owned canonical quote ATA, not a wallet address; observed buyback delta remains conditional.",
+           "Direct v2 standard-base amounts only; unsigned simulation using observed public accounts; no signing or submission.",
            "Rust admitted opaque eight-byte suffix lengths are reproduced exactly; unknown fields remain uninterpreted. Such simulation cases can establish known-field parity only, not full layout qualification.",
            "Original empty-run cursor can be reused; projected row population may still include later backfills. Not an independent holdout.",
            "Same slot plus exact event prestate/config/mint checks required. No claim of full bank-state equivalence across slots.",

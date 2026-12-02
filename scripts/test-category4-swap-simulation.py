@@ -105,4 +105,18 @@ class Tests(unittest.TestCase):
         self.assertIsNone(m.simulation_event(t,v))
         ix["stackHeight"]=2;logs[1]="Program data: "+base64.b64encode(payload[:-1]+b"\x01").decode()
         self.assertIsNone(m.simulation_event(t,v))
+    def test_buyback_recipient_is_configured_wallet_ata(self):
+        import copy
+        owner=m.m.b58(bytes([9])*32)
+        wallets=[owner]+[m.m.b58(bytes([i])*32) for i in range(10,17)]
+        key=m.m.pda(m.ATA_PROGRAM,m.n.decode(owner),m.n.decode(m.m.LEGACY),m.n.decode(m.m.USDC))
+        raw=bytearray(165);raw[:32]=m.n.decode(m.m.USDC);raw[32:64]=m.n.decode(owner)
+        raw[64:72]=(100).to_bytes(8,"little");raw[108]=1
+        account={"owner":m.m.LEGACY,"data":[base64.b64encode(raw).decode(),"base64"]}
+        self.assertEqual(m.recipient_account(key,account,m.m.USDC,m.m.LEGACY,wallets)["amountRaw"],"100")
+        with self.assertRaises(ValueError):m.recipient_account(owner,account,m.m.USDC,m.m.LEGACY,wallets)
+        with self.assertRaises(ValueError):m.recipient_account(key,account,m.m.USDC,m.m.LEGACY,[m.ZERO]*8)
+        with self.assertRaises(ValueError):m.recipient_account(key,account,m.m.SOL,m.m.LEGACY,wallets)
+        raw[108]=2;frozen=copy.deepcopy(account);frozen["data"][0]=base64.b64encode(raw).decode()
+        with self.assertRaises(ValueError):m.recipient_account(key,frozen,m.m.USDC,m.m.LEGACY,wallets)
 if __name__=="__main__":unittest.main()
