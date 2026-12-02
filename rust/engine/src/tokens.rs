@@ -2,6 +2,8 @@
 //! advance atomically. Confirmed evidence is provisional, not finalized coverage.
 use crate::token_identity as ident;
 mod migration_recovery;
+mod swap_recovery;
+pub use swap_recovery::repair as repair_swap_receipts;
 pub use migration_recovery::repair as repair_migration_receipts;
 use meme_storage::{DB_NAME,archive::live::{Reader as EvidenceReader,EvidenceRead}};
 use rusqlite::{params,Connection,OpenFlags,OptionalExtension,Transaction};
@@ -445,6 +447,7 @@ fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut 
             if matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction")
                 && raw["type"].as_str()==Some(rec.kind.as_str()){
                 migration_recovery::recover_pair(&tx,&raw,&report,sig,slot,rec.id)?;
+                swap_recovery::recover_swaps(&tx,&raw,&report,sig,slot,rec.id,false)?;
             }
             continue;
         }
