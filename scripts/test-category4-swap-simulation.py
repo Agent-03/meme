@@ -119,4 +119,18 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):m.recipient_account(key,account,m.m.SOL,m.m.LEGACY,wallets)
         raw[108]=2;frozen=copy.deepcopy(account);frozen["data"][0]=base64.b64encode(raw).decode()
         with self.assertRaises(ValueError):m.recipient_account(key,frozen,m.m.USDC,m.m.LEGACY,wallets)
+    def test_post_account_request_subset(self):
+        roles=m.SCHEMA["instructions"]["buy_v2"]["accounts"]
+        k={r["name"]:m.m.b58(bytes([i+1])*32) for i,r in enumerate(roles)};k["program"]=m.m.AMM
+        t={"instruction":"buy_v2","roles":k}
+        keys=m.post_keys(t);message,_=m.message_keys(t)
+        self.assertEqual(len(keys),10);self.assertTrue(set(keys)<=set(message));self.assertNotIn(m.m.FEE,keys)
+        req=m.simulation_request("unsigned",keys,10,1)
+        self.assertEqual(req["params"][1]["accounts"]["addresses"],keys)
+        self.assertFalse(req["params"][1]["sigVerify"]);self.assertTrue(req["params"][1]["replaceRecentBlockhash"])
+        self.assertNotIn("accounts",m.simulation_request("unsigned",[],10,2)["params"][1])
+    def test_error_diagnostic_redacts_secrets(self):
+        e=m.rpc_error({"code":-32602,"message":"bad key SECRET and message WIRE"},"SECRET","WIRE")
+        self.assertEqual(e["code"],-32602)
+        self.assertNotIn("SECRET",e["message"]);self.assertNotIn("WIRE",e["message"])
 if __name__=="__main__":unittest.main()

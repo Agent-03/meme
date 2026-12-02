@@ -105,8 +105,25 @@ def wire(t,amount,limit):
     msg=bytes([1,0,readonly])+g.shortvec(len(keys))+b"".join(n.decode(x) for x in keys)+bytes(32)
     msg+=bytes([1,keys.index(m.AMM)])+g.shortvec(len(roles))+bytes(keys.index(k[r["name"]]) for r in roles)+g.shortvec(len(data))+data
     return base64.b64encode(bytes([1])+bytes(64)+msg).decode()
+POST_ROLES=("pool","pool_base_token_account","pool_quote_token_account","user_base_token_account","user_quote_token_account","buyback_fee_recipient","global_config","fee_config","base_mint","quote_mint")
+def post_keys(t):
+    keys=[t["roles"][r] for r in POST_ROLES]
+    message,_=message_keys(t)
+    if len(set(keys))!=len(keys) or not set(keys)<=set(message):raise ValueError("post account set not in message")
+    return keys
+def simulation_request(encoded,keys,slot,index):
+    opts={"encoding":"base64","commitment":"confirmed","sigVerify":False,"replaceRecentBlockhash":True,"minContextSlot":slot,"innerInstructions":True}
+    if keys:opts["accounts"]={"encoding":"base64","addresses":keys}
+    return {"jsonrpc":"2.0","id":index,"method":"simulateTransaction","params":[encoded,opts]}
+def rpc_error(error,secret,encoded):
+    # Retain diagnostic text without leaking credentials or serialized messages.
+    error=error if isinstance(error,dict) else {}
+    msg=str(error.get("message",""))
+    for value in (secret,encoded,urllib.parse.quote(secret,safe=""),urllib.parse.quote_plus(secret)):
+        if value:msg=msg.replace(value,"[redacted]")
+    return {"code":error.get("code"),"message":msg[:500]}
 def simulate(secret,encoded,keys,slot,index):
-    body=json.dumps({"jsonrpc":"2.0","id":index,"method":"simulateTransaction","params":[encoded,{"encoding":"base64","commitment":"confirmed","sigVerify":False,"replaceRecentBlockhash":True,"minContextSlot":slot,"innerInstructions":True,"accounts":{"encoding":"base64","addresses":keys}}]}).encode()
+    body=json.dumps(simulation_request(encoded,keys,slot,index)).encode()
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
     req=urllib.request.Request("https://mainnet.helius-rpc.com/?"+urllib.parse.urlencode({"api-key":secret}),data=body,headers={"Content-Type":"application/json"})
@@ -115,7 +132,9 @@ def simulate(secret,encoded,keys,slot,index):
         if len(raw)>4*1024*1024:return "RESPONSE_TOO_LARGE",None
         v=json.loads(raw)
         if v.get("id")!=index:return "RPC_ID_MISMATCH",None
-        if "error" in v:return "RPC_ERROR_"+str(v["error"].get("code")),None
+        if "error" in v:
+            err=rpc_error(v["error"],secret,encoded)
+            return "RPC_ERROR_"+str(err["code"]),{"rpcError":err}
         return ("SUCCESS",v["result"]) if isinstance(v.get("result"),dict) else ("INVALID_RESULT",None)
     except urllib.error.HTTPError as e:return "HTTP_"+str(e.code),None
     except (ValueError,TypeError,OSError):return "TRANSPORT_OR_RESPONSE_ERROR",None
@@ -214,7 +233,7 @@ def compare(t,pre,post,pred):
     if e is None:return {"status":"SIMULATION_EVENT_UNAVAILABLE","slot":ss}
     (name,f,layout),event_source=e;buy=t["instruction"]=="buy_v2"
     p=ins["accounts"];pf=p["pool"]["fields"];x=int(p["baseVault"]["amountRaw"]);y=int(p["quoteVault"]["amountRaw"])
-    keys=list(by);vals=v.get("accounts")
+    keys=post_keys(t);vals=v.get("accounts")
     if not isinstance(vals,list) or len(vals)!=len(keys):return {"status":"POST_ACCOUNTS_UNAVAILABLE","slot":ss}
     after=dict(zip(keys,vals))
     try:
@@ -338,7 +357,7 @@ def main():
     if args.resume_report is not None:
         if args.selection_report is not None:raise ValueError("choose one prior report")
         previous=json.loads(args.resume_report.read_text())
-        if previous["phase"]!="RUST.4-FULL-B.3S" or previous["candidateCount"]!=8 or previous["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()):raise ValueError("wrong resume report")
+        if previous["phase"] not in ("RUST.4-FULL-B.3S","RUST.4-FULL-B.3T") or previous["candidateCount"]!=8 or previous["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()):raise ValueError("wrong resume report")
         rows=[x["witness"] for x in previous["results"]]
         if len(rows)!=8 or a.digest(a.h.stable(rows))!=previous["manifestSha256"]:raise ValueError("resume manifest mismatch")
         cursor=previous["projectionCursor"];checkpoint=previous["checkpointHash"]
@@ -384,9 +403,13 @@ def main():
         if cached is not None:
             # Saved account bytes are a screening witness only, never a fresh simulation anchor.
             try:
+                if "rawPreAccounts" not in cached:
+                    entry["status"]="SAVED_PRECONDITION_UNAVAILABLE";entry["reason"]=cached.get("reason","prior account evidence unavailable");continue
                 saved=context(t,cached["rawPreAccounts"],extra)
                 entry["savedContextScreen"]="PASSED"
                 entry["savedTokenChecks"]=saved[-1]
+                if w["side"]=="sell" and int(saved[3]["amountRaw"])==0:
+                    entry["status"]="SAVED_PRECONDITION_UNAVAILABLE";entry["reason"]="saved user base balance is zero";continue
             except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as err:
                 entry["status"]="SAVED_PRECONDITION_UNAVAILABLE";entry["reason"]=str(err);continue
         if not args.execute or stop:continue
@@ -411,17 +434,33 @@ def main():
             encoded=wire(t,amount,limit)
         except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as err:entry["status"]="PRECONDITION_UNAVAILABLE";entry["reason"]=str(err);continue
         entry["simulationAttempted"]=True
-        requests+=1;status,sim=simulate(secret,encoded,keys,slot,requests);entry["status"]=status
+        requested=post_keys(t);entry["postAccountCount"]=len(requested)
+        requests+=1;status,sim=simulate(secret,encoded,requested,slot,requests);entry["status"]=status
         if status in STOP:stop=status
-        if status!="SUCCESS":continue
+        if status!="SUCCESS":
+            if isinstance(sim,dict) and "rpcError" in sim:entry["rpcError"]=sim["rpcError"]
+            # A single diagnostic-only attempt without post accounts can expose
+            # the native rejection masked by RPC response-account limits.
+            # It can NEVER qualify parity, even if execution succeeds.
+            if status=="RPC_ERROR_-32602":
+                requests+=1;ds,dr=simulate(secret,encoded,[],slot,requests)
+                entry["diagnosticOnly"]={"status":ds}
+                if ds in STOP:stop=ds
+                if ds=="SUCCESS":
+                    value=dr.get("value",{})
+                    entry["diagnosticOnly"].update(error=value.get("err"),logs=(value.get("logs") or [])[-15:],slot=dr.get("context",{}).get("slot"))
+                    entry["rawDiagnosticSimulation"]=dr
+                elif isinstance(dr,dict) and "rpcError" in dr:entry["diagnosticOnly"]["rpcError"]=dr["rpcError"]
+            continue
         entry["rawSimulation"]=sim;entry["verification"]=compare(t,pre,sim,pred);entry["status"]=entry["verification"]["status"]
-    out={"phase":"RUST.4-FULL-B.3T","resumeReportSha256":a.digest(args.resume_report.read_bytes()) if args.resume_report else None,"selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
+    out={"phase":"RUST.4-FULL-B.3U","resumeReportSha256":a.digest(args.resume_report.read_bytes()) if args.resume_report else None,"selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
          "candidateCount":len(rows),"simulationAttempts":sum(x.get("simulationAttempted",False) for x in results),
          "knownEconomicsExactCases":sum(x.get("verification",{}).get("knownEconomicsExact",False) for x in results),
          "auditStatus":"NO_ELIGIBLE_CANDIDATES" if not rows else "CANDIDATES_EVALUATED" if args.execute else "PLAN_ONLY",
          "feeReportSha256":a.digest(args.fee_report.read_bytes()),"projectionCursor":cursor,"checkpointHash":checkpoint,
          "manifestSha256":a.digest(a.h.stable(rows)),"counts":dict(collections.Counter(x["status"] for x in results)),"rpcRequests":requests,"rpcStopped":stop,
-         "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Resume mode revalidates historical transaction templates and screens saved account states before any fresh RPC; saved state is never used for current execution parity.",
+         "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Post-simulation response restricted to ten required message accounts; a diagnostic-only fallback without returned accounts cannot qualify economic parity.",
+           "Resume mode revalidates historical transaction templates and screens saved account states before any fresh RPC; saved state is never used for current execution parity.",
            "Buyback recipient verified as a configured wallet-owned canonical quote ATA, not a wallet address; observed buyback delta remains conditional.",
            "Direct v2 standard-base amounts only; unsigned simulation using observed public accounts; no signing or submission.",
            "Rust admitted opaque eight-byte suffix lengths are reproduced exactly; unknown fields remain uninterpreted. Such simulation cases can establish known-field parity only, not full layout qualification.",
@@ -431,6 +470,6 @@ def main():
            "Canonical legacy USDC issuer authorities are separately reported; initialized account/extension checks do not eliminate issuer risk. Missing accounts, failed simulations and mismatches retained."]}
     args.output.parent.mkdir(parents=True,exist_ok=True)
     with args.output.open("x") as f:json.dump(out,f,indent=2)
-    print(json.dumps({k:v for k,v in out.items() if k!="results"}|{"results":[{k:v for k,v in x.items() if k not in ("rawTemplateTransaction","rawPreAccounts","rawSimulation","witness","template")}|{"witness":{k:x["witness"][k] for k in ("pool","side","signature","slot")}} for x in results],"report":str(args.output)},indent=2))
+    print(json.dumps({k:v for k,v in out.items() if k!="results"}|{"results":[{k:v for k,v in x.items() if k not in ("rawTemplateTransaction","rawPreAccounts","rawSimulation","rawDiagnosticSimulation","witness","template")}|{"witness":{k:x["witness"][k] for k in ("pool","side","signature","slot")}} for x in results],"report":str(args.output)},indent=2))
     return 0 if rows else 2
 if __name__=="__main__":raise SystemExit(main())
