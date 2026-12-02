@@ -21,7 +21,7 @@ def load(name,file):
 l=load("ledger","category4-simulation-ledger.py")
 q=load("prospective","category4-prospective-v3.py")
 s=l.s;m=l.m;a=l.a;n=l.n;h=a.h;g=s.g
-LOADER="BPFLoaderUpgradeab1e11111111111111111111111111"
+LOADER="BPFLoaderUpgradeab1e11111111111111111111111"
 PAYER="ARu4n5mFdZogZAravu7CcizaojWnS6oqka37gdLT5SZn"
 EXCLUDED_POOLS={"2UfVQX41dTGvG41cv493kjtLRD5MkFsc9wMaVFBnBULQ",l.SOL_POOL}
 SIZES=(1,100)
