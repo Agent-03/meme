@@ -10,6 +10,7 @@ pub mod amm_economics;
 pub mod fee_research;
 mod reserve_research;
 pub mod sequential_research;
+pub mod quote_research;
 mod token_identity;
 pub mod token_recovery;
 
@@ -203,6 +204,20 @@ async fn liquidity_read(State(s):State<EngineState>,axum::extract::Query(q):axum
     }
 }
 
+
+async fn quote_research_read(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<quote_research::Query>)->(StatusCode,Json<serde_json::Value>){
+    if !quote_research::valid_query(&q){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_QUOTE_RESEARCH_QUERY"})));}
+    if !s.tokens().is_some_and(|m|m.status().healthy){return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"LIQUIDITY_INDEX_NOT_READY"})));}
+    let Ok(permit)=s.inner.activity_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"INTELLIGENCE_QUERY_BUSY"})));};
+    let directory=s.inner.storage_directory.clone();
+    match tokio::task::spawn_blocking(move||{let _permit=permit;quote_research::read(&directory,q)}).await{
+        Ok(Ok(Some(v)))=>(StatusCode::OK,Json(v)),
+        Ok(Ok(None))=>(StatusCode::NOT_FOUND,Json(serde_json::json!({"error":"TOKEN_NOT_REGISTERED"}))),
+        Ok(Err(e))=>{tracing::warn!(error=%e,"quote research unavailable");(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"QUOTE_RESEARCH_UNAVAILABLE"})))},
+        Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"QUOTE_RESEARCH_FAILED"}))),
+    }
+}
+
 async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
     (StatusCode::NOT_FOUND, Json(serde_json::json!({
         "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
@@ -226,6 +241,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/lifecycle/history",get(lifecycle_history))
         .route("/api/mi/lifecycle/activity",get(activity_read))
         .route("/api/mi/liquidity",get(liquidity_read))
+        .route("/api/mi/liquidity/quote-research",get(quote_research_read))
         .fallback(not_implemented)
         .with_state(state)
 }
