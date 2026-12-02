@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""C.5 independent base/priority fee and explicit simulated tip transfer."""
+import argparse
+import base64
+import importlib.util
+import json
+from pathlib import Path
+import struct
+HERE=Path(__file__).resolve().parent
+spec=importlib.util.spec_from_file_location("econ",HERE/"category4-independent-economics.py")
+e=importlib.util.module_from_spec(spec);spec.loader.exec_module(e)
+m=e.m;s=e.s;n=e.n;h=e.h;a=e.a;l=e.l
+COMPUTE="ComputeBudget111111111111111111111111111111"
+LIMIT=50_000
+CASES=((0,0),(100_000,1000),(200_001,2000))
+def wire(payer,recipient,price,tip):
+    keys=[payer,recipient,COMPUTE,s.SYSTEM]
+    if len(set(keys))!=4 or not all(len(n.decode(k))==32 for k in keys):raise ValueError("message keys")
+    ins=[(2,[],bytes([2])+struct.pack("<I",LIMIT)),(2,[],bytes([3])+struct.pack("<Q",price)),(3,[0,1],struct.pack("<IQ",2,tip))]
+    msg=bytes([1,0,2,4])+b"".join(n.decode(k) for k in keys)+bytes(32)+bytes([len(ins)])
+    for i,accounts,data in ins:msg+=bytes([i,len(accounts),*accounts,len(data)])+data
+    return base64.b64encode(bytes([1])+bytes(64)+msg).decode()
+def priority(price):return (LIMIT*price+999999)//1000000
+def main():
+    p=argparse.ArgumentParser(description=__doc__);p.add_argument("--development",type=Path,required=True);p.add_argument("--output",type=Path,required=True);p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
+    if args.output.exists():p.error("new output required")
+    if not args.execute:print(json.dumps({"cases":CASES,"computeLimit":LIMIT,"maxRpcRequests":12}));return 0
+    src=h.read_json(args.development/"simulation-ledger-20261202-033511.json")
+    row=src["results"][0];k=row["template"]["roles"];raw=row["rawPreAccounts"]
+    keys=list(k.values())+([m.FEE] if m.FEE not in k.values() else [])
+    by=dict(zip(keys,raw["value"]));global_config=m.config(by[k["global_config"]],"GlobalConfig",m.AMM)["fields"]
+    candidates=sorted(set(global_config["buyback_fee_recipients"])-{e.PAYER,s.ZERO})
+    if not candidates:raise ValueError("no observed public recipient")
+    recipient=candidates[0];payer=e.PAYER;secret=a.rpc.rpc.env_key(args.env);requests=0;stop=None;rows=[]
+    def call(fn,*params):
+        nonlocal requests,stop
+        if stop or requests>=12:return "NOT_ATTEMPTED",None
+        requests+=1;status,value=fn(secret,*params,requests)
+        if status in s.STOP:stop=status
+        return status,value
+    for price,tip in CASES:
+        z={"microLamportsPerCU":price,"tipLamports":tip,"expectedPriorityLamports":priority(price)};rows.append(z)
+        status,pre=call(m.rpc,[payer,recipient],row["preSlot"]);z["captureStatus"]=status
+        if status!="SUCCESS":continue
+        try:
+            slot=pre["context"]["slot"];p0,r0=pre["value"]
+            if any(m.raw_account(v,s.SYSTEM)!=b"" or v["executable"] is not False for v in (p0,r0)) or l.lamports(p0)<50_000_000:raise ValueError("system accounts unavailable")
+        except (ValueError,TypeError,KeyError,IndexError) as err:z["reason"]=str(err);continue
+        encoded=wire(payer,recipient,price,tip)
+        status,sim=call(s.simulate,encoded,[payer,recipient],slot);z["simulationStatus"]=status
+        if status!="SUCCESS":continue
+        z["pre"]=pre;z["simulation"]=sim
+        try:
+            v=sim["value"];pa,ra=v["accounts"];fee=v["fee"]
+            exact=sim["context"]["slot"]==slot and v["err"] is None and type(fee)==int and fee>=priority(price) and l.lamports(pa)-l.lamports(p0)==-fee-tip and l.lamports(ra)-l.lamports(r0)==tip and all(m.raw_account(x,s.SYSTEM)==b"" for x in (pa,ra))
+        except (ValueError,KeyError,TypeError,IndexError):exact=False;fee=None
+        z["nativeLamportLedgerExact"]=exact;z["fee"]=fee
+        status,bh=call(e.rpc,"getLatestBlockhash",[{"commitment":"confirmed","minContextSlot":slot}])
+        if status=="SUCCESS":
+            status,fr=call(e.rpc,"getFeeForMessage",[e.message_for_fee(encoded,bh["value"]["blockhash"]),{"commitment":"confirmed","minContextSlot":slot}])
+            z["feeForMessage"]=fr;z["feeScheduleExact"]=status=="SUCCESS" and fr["value"]==fee and fr["context"]["slot"]>=slot
+    base=rows[0].get("fee");passed=type(base)==int and len(rows)==len(CASES) and all(z.get("nativeLamportLedgerExact") and z.get("feeScheduleExact") and z.get("fee")==base+z["expectedPriorityLamports"] for z in rows)
+    out={"phase":"RUST.4-FULL-C.5","priorityFeeAndTipQualificationPassed":passed,"baseFeeLamports":base,"cases":rows,"rpcRequests":requests,"rpcStopped":stop,
+        **dict.fromkeys(a.FLAGS,False),"limitations":["Standalone unsigned system-transfer controls, not relay inclusion probability or Jito bundle acceptance. Explicit tip and network fee components only; no actual payment or trade."]}
+    h.write_json(args.output,out);print(json.dumps(out|{"cases":[{k:v for k,v in z.items() if k not in ("pre","simulation")} for z in rows]},indent=2));return 0 if passed else 1
+if __name__=="__main__":raise SystemExit(main())

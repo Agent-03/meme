@@ -23,7 +23,7 @@ ZERO=s.SYSTEM
 TRADE=hashlib.sha256(b"event:TradeEvent").digest()[:8]
 SIZES=(1,100)
 PER_QUOTE=2
-CAP=80
+CAP=128
 MAX=2**64-1
 
 def config(account,name):
@@ -251,6 +251,8 @@ def main():
         manifest=select(args.directory,plan0)|{"phase":"RUST.4-FULL-C.4-PLAN","sizes":list(SIZES),"planSha256":a.digest((args.qualification/"plan.json").read_bytes())}
         h.write_json(mp,manifest)
     if manifest["planSha256"]!=a.digest((args.qualification/"plan.json").read_bytes()):raise ValueError("manifest plan mismatch")
+    with h.readonly(args.directory) as db:
+        if h.checkpoint(db,plan0["throughInclusive"])!=manifest["checkpointHash"]:raise ValueError("selection checkpoint changed")
     if not args.execute:print(json.dumps(manifest,indent=2));return 0
     op=args.root/"report.json"
     if op.exists():raise ValueError("preserve first result")
@@ -299,13 +301,37 @@ def main():
             if status=="SUCCESS":
                 status,fr=call(e.rpc,"getFeeForMessage",[e.message_for_fee(encoded,bh["value"]["blockhash"]),{"commitment":"confirmed","minContextSlot":pre[0]}])
                 z["feeExact"]=status=="SUCCESS" and fr["value"]==v["fee"];z["rawFee"]=fr
-            z["knownScopeExact"]=z["negativeExact"] and z.get("feeExact",False) and all(x.get("exact") is True for x in z["rentChecks"])
+            # Independently invoke the native fee getter for both pre-step tiers.
+            z["feeGetters"]=[]
+            for step in steps:
+                st=step["pre"];cap=st["virtualQuote"]*pre[2]["token_total_supply"]//st["virtualBase"]
+                expected=g.tier(pre[5],cap)["fees"]
+                fkeys=[k["user"],k["fee_config"],m.PUMP,m.FEE]
+                payload=g.GET_FEES+b"\x01"+cap.to_bytes(16,"little")+n.decode(k["quote_mint"])
+                msg=bytes([1,0,3])+g.shortvec(4)+b"".join(n.decode(x) for x in fkeys)+bytes(32)+bytes([1,3,2,1,2])+g.shortvec(len(payload))+payload
+                wire=base64.b64encode(bytes([1])+bytes(64)+msg).decode()
+                status,fr=call(s.simulate,wire,[k["fee_config"]],pre[0])
+                fp={"captureSlot":pre[0],"feeConfigAccount":pre[1][k["fee_config"]]}
+                z["feeGetters"].append({"status":status,"raw":fr,"verification":g.verify(fp,cap,expected,fr) if status=="SUCCESS" else None})
+            z["programData"]={}
+            status,pr=call(m.rpc,[m.PUMP,m.FEE],pre[0])
+            if status=="SUCCESS":
+                for name,ac in zip(("pump","fee"),pr["value"]):
+                    try:
+                        addr=m.program(ac)["programDataAddress"]
+                        status,pd=call(e.rpc,"getAccountInfo",[addr,{"encoding":"base64","commitment":"confirmed","minContextSlot":pre[0]}])
+                        if status!="SUCCESS":raise ValueError(status)
+                        z["programData"][name]=e.program_data(pd,pre[0])|{"address":addr}
+                    except (ValueError,TypeError,KeyError,IndexError) as err:z["programData"][name]={"reason":str(err)}
+            program_ok=set(z["programData"])=={"pump","fee"} and all(v.get("deploymentSlot",2**64)<=pre[0] for v in z["programData"].values())
+            getters_ok=len(z["feeGetters"])==2 and all((v["verification"] or {}).get("status")=="NATIVE_FEE_GETTER_EXACT" for v in z["feeGetters"])
+            z["knownScopeExact"]=z["negativeExact"] and z.get("feeExact",False) and all(x.get("exact") is True for x in z["rentChecks"]) and program_ok and getters_ok
     cases=[z for x in results for z in x["cases"]];ok=len(results)==2*PER_QUOTE and len(cases)==len(results)*len(SIZES) and all(z.get("knownScopeExact") is True for z in cases)
     report={"phase":"RUST.4-FULL-C.4","manifestSha256":a.digest(mp.read_bytes()),"selectedCurves":len(results),"caseCount":len(cases),"knownScopeExactCases":sum(z.get("knownScopeExact",False) for z in cases),"independentCurveSimulationPassed":ok,
         "results":results,"rpcRequests":requests,"rpcStopped":stop,**dict.fromkeys(a.FLAGS,False),
         "limitations":["Ordinary direct retained v3 before migration only; mayhem, cashback, holder rewards, special tax and synthetic migration outside scope.",
         "Same-slot account-state and native CPI/log comparison; unsupported layouts and unavailable account state fail closed.",
-        "Fee tier from captured native fee config, independent network fee and rent controls; curve deployed executable and native fee getter separate release gate.",
+        "Native fee getter, deployed ProgramData hashes, network fee and rent controls; no reproducible build attestation.",
         "Unsigned simulation only, no transactions submitted."]}
     h.write_json(op,report);print(json.dumps({k:v for k,v in report.items() if k!="results"}|{"caseResults":[{"mint":x["witness"]["mint"],"status":x["status"],"cases":[{k:v for k,v in z.items() if not k.startswith("raw") and k not in ("prediction","verification")} for z in x["cases"]]} for x in results],"report":str(op)},indent=2))
     return 0 if ok else 1

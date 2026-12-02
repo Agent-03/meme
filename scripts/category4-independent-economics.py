@@ -63,7 +63,7 @@ def select(directory,plan):
         rows=db.execute("""SELECT t.key,e.signature,t.slot,t.receipt_id,e.body,t.mint,t.pair,t.side,t.quote_symbol
             FROM trade t JOIN event e ON e.key=t.key WHERE t.receipt_id>? AND t.receipt_id<=? AND t.slot>?
             AND t.price_kind='AMM_EXECUTION_PRICE' AND t.side='buy' AND t.quote_symbol IN ('SOL','USDC')
-            ORDER BY t.receipt_id,t.ordinal,t.key LIMIT 200001""",(lo,hi,slot))
+            ORDER BY t.receipt_id DESC,t.ordinal DESC,t.key LIMIT 200001""",(lo,hi,slot))
         for i,row in enumerate(rows):
             if i>=200000:raise ValueError("candidate inventory limit")
             v,reason=s.candidate(row,hi)
