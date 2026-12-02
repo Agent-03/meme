@@ -1,5 +1,6 @@
 //! Native Anchor event decoder; pinned schema projections from the Node reference.
 //! Does not infer price, token ownership, canonical mixed-path order or profit.
+pub mod fee_research;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -27,6 +28,7 @@ impl Program {
 enum FieldType {
     Primitive(String),
     Vector { vec: Box<FieldType> },
+    Array { array: (Box<FieldType>, usize) },
     Defined { defined: DefinedName },
 }
 #[derive(Deserialize)]
@@ -134,6 +136,10 @@ impl<'a> Reader<'a> {
                 if len > 128 { return Err(DecodeError::VectorLimit); }
                 Value::Array((0..len).map(|_| self.field(vec, defs, depth + 1)).collect::<Result<_, _>>()?)
             }
+            FieldType::Array { array: (element, len) } => {
+                if *len > 128 { return Err(DecodeError::VectorLimit); }
+                Value::Array((0..*len).map(|_| self.field(element, defs, depth + 1)).collect::<Result<_, _>>()?)
+            }
             FieldType::Defined { defined } => {
                 let def = defs.get(&defined.name).ok_or(DecodeError::Type)?;
                 Value::Object(self.fields(&def.fields, defs, depth + 1)?)
@@ -202,6 +208,9 @@ fn valid_id(s: &str) -> bool {
     !s.is_empty() && s.len() <= 44 && s.bytes().all(|b| b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz".contains(&b))
 }
 pub fn decode_logs<'a>(logs: impl IntoIterator<Item = &'a str>) -> DecodeReport {
+    decode_logs_with(logs, admit)
+}
+fn decode_logs_with<'a>(logs: impl IntoIterator<Item = &'a str>, admit_event: fn(Program, &[u8], &mut DecodeReport) -> Option<NativeEvent>) -> DecodeReport {
     let mut report = DecodeReport::default();
     let mut stack: Vec<Frame<'a>> = Vec::new();
     for line in logs {
@@ -239,7 +248,7 @@ pub fn decode_logs<'a>(logs: impl IntoIterator<Item = &'a str>) -> DecodeReport 
         let Ok(bytes) = STANDARD.decode(data) else {
             report.rejected += 1; continue;
         };
-        if let Some(event) = admit(program, &bytes, &mut report) {
+        if let Some(event) = admit_event(program, &bytes, &mut report) {
             stack.last_mut().expect("checked frame").events.push(event);
         }
     }
@@ -247,10 +256,13 @@ pub fn decode_logs<'a>(logs: impl IntoIterator<Item = &'a str>) -> DecodeReport 
     report
 }
 pub fn decode_transaction(tx: &Value) -> DecodeReport {
+    decode_transaction_with(tx, admit)
+}
+fn decode_transaction_with(tx: &Value, admit_event: fn(Program, &[u8], &mut DecodeReport) -> Option<NativeEvent>) -> DecodeReport {
     let Some(meta) = tx.get("meta").filter(|m| m.get("err").is_some_and(Value::is_null)) else {
         return DecodeReport::default();
     };
-    let mut report = decode_logs(meta["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str));
+    let mut report = decode_logs_with(meta["logMessages"].as_array().into_iter().flatten().filter_map(Value::as_str), admit_event);
     if report.failed_invocation { return report; }
     let mut inner = Vec::new();
     for group in meta["innerInstructions"].as_array().into_iter().flatten() {
@@ -259,7 +271,7 @@ pub fn decode_transaction(tx: &Value) -> DecodeReport {
             let Some(data) = ix["data"].as_str().filter(|d| !d.is_empty() && d.len() <= 20_000) else { continue; };
             let Ok(bytes) = bs58::decode(data).into_vec() else { continue; };
             let Some(payload) = bytes.strip_prefix(&CPI) else { continue; };
-            if let Some(event) = admit(program, payload, &mut report) { inner.push(event); }
+            if let Some(event) = admit_event(program, payload, &mut report) { inner.push(event); }
         }
     }
     if !inner.is_empty() {
@@ -307,6 +319,7 @@ mod tests {
                 _ => panic!("unknown fixture field"),
             },
             FieldType::Vector { .. } => out.extend(0_u32.to_le_bytes()),
+            FieldType::Array { array: (element, len) } => { for _ in 0..*len { field(element, out); } }
             FieldType::Defined { .. } => panic!("fixture nested type"),
         }
     }
