@@ -11,7 +11,11 @@ HERE=Path(__file__).resolve().parent
 spec=importlib.util.spec_from_file_location("q",HERE/"category4-prospective-v3.py")
 q=importlib.util.module_from_spec(spec);spec.loader.exec_module(q)
 h=q.h
-def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
+def digest(path):
+    sha=hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda:f.read(1024*1024),b""):sha.update(chunk)
+    return sha.hexdigest()
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--source",type=Path,required=True);p.add_argument("--gap-closeout",type=Path,required=True)

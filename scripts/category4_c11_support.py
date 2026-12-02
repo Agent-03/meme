@@ -16,7 +16,7 @@ def fingerprint(q,args):
 def retryable(z):
     # Only transport/bank coherence may be retried. Never retry a same-bank
     # arithmetic or instruction discrepancy to select a favorable result.
-    if z.get("status")=="RPC_ERROR_-32016":return True
+    if z.get("status")=="RPC_ERROR_-32016" or z.get("negativeStatus")=="RPC_ERROR_-32016":return True
     slot=z.get("preSlot")
     if type(slot)!=int:return False
     for key in ("rawSimulation","rawNegativeSimulation"):
