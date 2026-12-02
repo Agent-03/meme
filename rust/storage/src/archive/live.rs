@@ -378,7 +378,7 @@ impl EvidenceRead for Connection{
     fn hash_at(&self,id:i64)->std::result::Result<Option<String>,StorageError>{Ok(self.query_row("SELECT sha256 FROM receipts WHERE id=?1",[id],|r|r.get(0)).optional()?)}
     fn id_by_hash(&self,hash:&str)->std::result::Result<Option<i64>,StorageError>{Ok(self.prepare_cached("SELECT id FROM receipts WHERE sha256=?1")?.query_row([hash],|r|r.get(0)).optional()?)}
     fn receipts_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{
-        let mut q=self.prepare_cached("SELECT id,sha256,signature,slot,kind,CASE WHEN event_count>0 OR kind IN ('native_oracle_account','rust_token_account_recovery','rust_token_metadata','rust_token_recovery_error') THEN raw ELSE NULL END,report_json,event_count FROM receipts WHERE id>?1 ORDER BY id LIMIT 512")?;
+        let mut q=self.prepare_cached("SELECT id,sha256,signature,slot,kind,CASE WHEN event_count>0 OR (kind='program_log' AND json_extract(report_json,'$.truncated')=1) OR kind IN ('transaction_detail','native_full_transaction','wallet_reconciliation_transaction','native_oracle_account','rust_token_account_recovery','rust_token_metadata','rust_token_recovery_error') THEN raw ELSE NULL END,report_json,event_count FROM receipts WHERE id>?1 ORDER BY id LIMIT 512")?;
         let rows=q.query_map([cursor],|r|Ok(Receipt{id:r.get(0)?,hash:r.get(1)?,signature:r.get(2)?,slot:r.get(3)?,kind:r.get(4)?,raw:r.get(5)?,report:r.get(6)?,events:r.get(7)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
     }
@@ -435,7 +435,7 @@ impl Reader{
                 require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
                 if !out.is_empty()&&weight.saturating_add(p.weight())>crate::MAX_BATCH_BYTES{return Ok(out);}
                 weight+=p.weight();
-                let retain=retain_all||!p.events.is_empty()||matches!(p.kind.as_str(),"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
+                let retain=retain_all||!p.events.is_empty()||(p.kind=="program_log"&&p.report.as_deref().is_some_and(|r|r.contains("\"truncated\":true")))||matches!(p.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction"|"native_oracle_account"|"rust_token_account_recovery"|"rust_token_metadata"|"rust_token_recovery_error");
                 cursor=r.id as i64;
                 out.push(Receipt{id:cursor,hash:p.hash,signature:p.signature,slot:p.slot,kind:p.kind,raw:retain.then_some(p.raw),report:p.report,events:p.events.len() as i64});
             }

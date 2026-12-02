@@ -219,7 +219,7 @@ impl Item {
     }
 }
 #[derive(Clone, Debug)]
-enum RpcJob { Transaction(String), Oracle(&'static str) }
+enum RpcJob { Transaction(String), Truncated(String,u64), Oracle(&'static str) }
 fn sampled(sig: &str, every: usize) -> bool {
     let hash = sig.bytes().fold(2166136261_u32,|h,b|(h^u32::from(b)).wrapping_mul(16777619));
     (hash as usize).checked_rem(every) == Some(0)
@@ -299,7 +299,7 @@ impl Recent {
 }
 fn schedule(job: RpcJob, settings:&Settings, jobs:&mpsc::Sender<RpcJob>, recent:&mut Recent, m:&Monitor, force:bool) {
     if settings.rpc_per_minute==0 {return;}
-    let sig=match &job {RpcJob::Transaction(s)=>Some(s.clone()),RpcJob::Oracle(_)=>None};
+    let sig=match &job {RpcJob::Transaction(s)|RpcJob::Truncated(s,_)=>Some(s.clone()),RpcJob::Oracle(_)=>None};
     if let Some(s)=&sig {
         if !force && !sampled(s,settings.sample_every) {m.update(|s|s.rpc_skipped_sampling+=1);return;}
         if recent.contains(s) {m.update(|s|s.rpc_skipped_duplicate+=1);return;}
@@ -399,7 +399,8 @@ async fn session(ctx: Session<'_>) -> End {
                         if sub.symbol().is_some(){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}
                     });
                     if enqueue(tx,m,item).await.is_err(){return End::Fatal;}
-                    if let Some(job)=job {schedule(job,settings,jobs,recent,m,force);}
+                    let truncated=v["params"]["result"]["value"]["logs"].as_array().is_some_and(|l|l.iter().filter_map(Value::as_str).any(|s|s.to_ascii_lowercase().contains("log truncated")));
+                    if let Some(job)=job.filter(|_|!truncated){schedule(job,settings,jobs,recent,m,force);}
                     continue;
                 }
             }
@@ -432,7 +433,7 @@ async fn produce(settings:&Settings,tx:&mpsc::Sender<Item>,jobs:&mpsc::Sender<Rp
 }
 async fn rpc_wire(client:&reqwest::Client,key:&str,job:&RpcJob)->Result<(String,Value),&'static str>{
     let (method,params)=match job{
-        RpcJob::Transaction(sig)=>("getTransaction",json!([sig,{"encoding":"jsonParsed","commitment":"confirmed","maxSupportedTransactionVersion":1}])),
+        RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>("getTransaction",json!([sig,{"encoding":"jsonParsed","commitment":"confirmed","maxSupportedTransactionVersion":1}])),
         RpcJob::Oracle(symbol)=>("getAccountInfo",json!([oracle_account(symbol).ok_or("INVALID_ORACLE")?.1,{"encoding":"base64","commitment":"confirmed"}])),
     };
     let mut res=client.post("https://mainnet.helius-rpc.com/").query(&[("api-key",key)])
@@ -452,12 +453,14 @@ async fn rpc_wire(client:&reqwest::Client,key:&str,job:&RpcJob)->Result<(String,
 fn rpc_item(job:&RpcJob,wire:&str,v:&Value,at:u64)->Option<Item>{
     let result=&v["result"];
     match job{
-        RpcJob::Transaction(sig)=>{
+        RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>{
             if valid_signature(&result["transaction"]["signatures"][0]).as_ref()!=Some(sig){return None;}
             let slot=result["slot"].as_u64()?;
+            if matches!(job,RpcJob::Truncated(_,expected) if *expected!=slot){return None;}
             let market=result["meta"].get("err").is_some_and(Value::is_null);
             Some(Item::from_value(json!({"type":"transaction_detail","source":"HELIUS_JSON_RPC","at":at,
-                "signature":sig,"slot":slot,"commitment":"confirmed","rawTransaction":result,"wire":wire,"coverageComplete":false}),market,None))
+                "signature":sig,"slot":slot,"commitment":"confirmed","rawTransaction":result,"wire":wire,"coverageComplete":false,
+                "recoveryKind":if matches!(job,RpcJob::Truncated(_, _)){"truncated_transaction"}else{"sampled"}}),market,None))
         }
         RpcJob::Oracle(symbol)=>{
             let slot=result["context"]["slot"].as_u64()?;
@@ -468,13 +471,32 @@ fn rpc_item(job:&RpcJob,wire:&str,v:&Value,at:u64)->Option<Item>{
         }
     }
 }
-async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::Sender<Item>,m:Monitor,mut stop:watch::Receiver<bool>)->Result<(),IntakeError>{
+fn truncated_error(sig:&str,slot:u64,reason:&str)->Item{
+    Item::from_value(json!({"type":"rust_token_recovery_error","source":"RUST_TRUNCATED_RPC_RECOVERY","at":now(),
+        "kind":"truncated_transaction","key":format!("{sig}:{slot}"),"reason":reason,"coverageComplete":false}),false,None)
+}
+async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::Sender<Item>,m:Monitor,mut stop:watch::Receiver<bool>,projection:crate::tokens::Monitor)->Result<(),IntakeError>{
     let client=reqwest::Client::builder().timeout(Duration::from_secs(15)).redirect(reqwest::redirect::Policy::none()).build().map_err(|_|IntakeError::Task)?;
     let pace=Duration::from_micros(60_000_000/settings.rpc_per_minute.max(1) as u64);
     let mut next=Instant::now();
+    let mut attempted=HashMap::<String,Instant>::new();
+    let mut prefer_durable=true;
     loop{
         if *stop.borrow(){break;}
-        let job=tokio::select!{biased;_=stop.changed()=>break,j=jobs.recv()=>match j{Some(j)=>j,None=>break}};
+        if settings.rpc_per_minute==0{let _=stop.changed().await;break;}
+        let at=Instant::now();attempted.retain(|_,until|*until>at);
+        let durable=projection.jobs().into_iter().find_map(|j|{
+            if j.kind!="truncated_transaction"||attempted.contains_key(&j.key){return None;}
+            let (sig,slot)=j.key.rsplit_once(':')?;
+            if j.uri.as_deref()!=Some(sig){return None;}
+            Some(RpcJob::Truncated(sig.to_owned(),slot.parse::<u64>().ok()?))
+        });
+        let job=if let Some(job)=durable.clone().filter(|_|prefer_durable){job}
+            else if let Ok(job)=jobs.try_recv(){job}
+            else if let Some(job)=durable{job}
+            else{tokio::select!{biased;_=stop.changed()=>break,j=jobs.recv()=>match j{Some(j)=>j,None=>break},_=tokio::time::sleep(Duration::from_millis(250))=>continue}};
+        prefer_durable=!matches!(job,RpcJob::Truncated(_, _));
+        if let RpcJob::Truncated(sig,slot)=&job{attempted.insert(format!("{sig}:{slot}"),at+Duration::from_secs(30));}
         if Instant::now()<next{
             tokio::select!{_=stop.changed()=>{m.update(|s|s.rpc_abandoned_on_stop+=1);break;},_=tokio::time::sleep_until(next)=>{}}
         }
@@ -487,6 +509,7 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
                     enqueue(&tx,&m,item).await?;
                 }else{
                     m.update(|s|s.rpc_errors+=1);
+                    if let RpcJob::Truncated(sig,slot)=&job{enqueue(&tx,&m,truncated_error(sig,*slot,"RPC_IDENTITY_MISMATCH")).await?;}
                     enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_identity_mismatch","source":"HELIUS_JSON_RPC",
                         "at":now(),"wire":wire,"coverageComplete":false}),false,None)).await?;
                 }
@@ -494,7 +517,8 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
             Err(reason)=>{
                 m.update(|s|{s.rpc_errors+=1;if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
                 if reason=="RPC_RATE_LIMITED"{next=Instant::now()+Duration::from_secs(60);}
-                let identity=match &job{RpcJob::Transaction(sig)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
+                if let RpcJob::Truncated(sig,slot)=&job{enqueue(&tx,&m,truncated_error(sig,*slot,reason)).await?;}
+                let identity=match &job{RpcJob::Transaction(sig)|RpcJob::Truncated(sig,_)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
                 enqueue(&tx,&m,Item::from_value(json!({"type":"rust_rpc_recovery_unavailable","source":"HELIUS_JSON_RPC","at":now(),
                     "identity":identity,"reason":reason,"coverageComplete":false}),false,None)).await?;
             }
@@ -582,13 +606,13 @@ async fn pipeline(rx:mpsc::Receiver<Item>,store:Handle,pool:Arc<rayon::ThreadPoo
 }
 /// Owns every sender and joins the pipeline before returning. On fatal errors
 /// the status remains visibly unhealthy. No automatic claim of historical repair.
-pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Monitor,mut stop:watch::Receiver<bool>)->Result<(),IntakeError>{
+pub async fn run(settings:Settings,store:Handle,pool:Arc<rayon::ThreadPool>,m:Monitor,mut stop:watch::Receiver<bool>,projection:crate::tokens::Monitor)->Result<(),IntakeError>{
     if *stop.borrow() { m.update(|s|s.connection_state="STOPPED"); return Ok(()); }
     let (tx,rx)=mpsc::channel(INPUT_QUEUE);
     let (rpc_tx,rpc_rx)=mpsc::channel(RPC_QUEUE);
     let (local_stop,local_rx)=watch::channel(*stop.borrow());
     let mut pipe=tokio::spawn(pipeline(rx,store,pool,m.clone()));
-    let mut rpc=tokio::spawn(rpc_worker(settings.clone(),rpc_rx,tx.clone(),m.clone(),local_rx.clone()));
+    let mut rpc=tokio::spawn(rpc_worker(settings.clone(),rpc_rx,tx.clone(),m.clone(),local_rx.clone(),projection));
     let mut producer=tokio::spawn({
         let settings=settings.clone();let tx=tx.clone();let m=m.clone();
         async move{produce(&settings,&tx,&rpc_tx,&m,local_rx).await}

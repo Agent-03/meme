@@ -205,6 +205,7 @@ fn open(directory:&Path)->Result<(EvidenceReader,Connection)>{
     if v<6||!exists{let tx=db.transaction()?;tx.execute_batch(MIGRATION_6)?;
         tx.execute("UPDATE risk_evidence_meta SET initialized_at_ms=?1 WHERE id=1",[now()])?;tx.commit()?;}
     // Additive derived index; no historical row or schema-version changes.
+    db.execute_batch("CREATE TABLE IF NOT EXISTS truncated_recovery_resolved(signature TEXT NOT NULL,slot INTEGER NOT NULL,receipt_id INTEGER NOT NULL,PRIMARY KEY(signature,slot));")?;
     db.execute_batch("CREATE INDEX IF NOT EXISTS migration_event_mint_time ON event((CASE WHEN name='CreatePoolEvent' THEN json_extract(body,'$.fields.base_mint') ELSE json_extract(body,'$.fields.mint') END),chain_at,receipt_id) WHERE name IN ('CompleteEvent','CompletePumpAmmMigrationEvent','CreatePoolEvent');")?;
     Ok((source,db))
 }
@@ -430,11 +431,71 @@ fn apply_special(tx:&Transaction<'_>,raw:&Value,receipt:i64)->Result<()>{
     }
     Ok(())
 }
+// Durable acquisition, not an assertion of event or transaction coverage.
+fn truncated_job(tx:&Transaction<'_>,raw:&Value,report:Option<&str>,receipt:i64)->Result<()>{
+    let Some(sig)=raw["signature"].as_str().filter(|s|bs58::decode(s).into_vec().is_ok_and(|b|b.len()==64))else{return Ok(());};
+    let Some(slot)=raw["slot"].as_i64().filter(|s|*s>=0)else{return Ok(());};
+    let Some(at)=raw["at"].as_i64().filter(|t|*t>0)else{return Ok(());};
+    let key=format!("{sig}:{slot}");
+    if raw["type"]=="program_log" && raw["observedSuccess"]==true && raw.get("err").is_some_and(Value::is_null)
+        && raw["logRetention"]=="FULL" && report.is_some_and(|r|r.contains("\"truncated\":true")){
+        let done:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM truncated_recovery_resolved WHERE signature=?1 AND slot=?2)",params![sig,slot],|r|r.get(0))?;
+        if !done{
+            tx.execute("INSERT OR IGNORE INTO recovery(kind,key,uri,priority) VALUES('truncated_transaction',?1,?2,?3)",params![key,sig,at])?;
+        }
+    }else if matches!(raw["type"].as_str(),Some("transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction")){
+        let native=&raw["rawTransaction"];
+        let pending:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM recovery WHERE kind='truncated_transaction' AND key=?1)",[&key],|r|r.get(0))?;
+        if !pending{return Ok(());}
+        if native["transaction"]["signatures"][0].as_str()==Some(sig)
+            && native["slot"].as_i64().is_none_or(|s|s==slot)
+            && native["meta"].get("err").is_some_and(Value::is_null)
+            && native["meta"]["innerInstructions"].is_array()
+            && report.is_some(){
+            tx.execute("INSERT OR IGNORE INTO truncated_recovery_resolved VALUES(?1,?2,?3)",params![sig,slot,receipt])?;
+            remove_job(tx,"truncated_transaction",&key)?;
+            bump(tx,"truncatedNativeEvidenceRecovered",1)?;
+        }else if raw["recoveryKind"]=="truncated_transaction"{
+            retry(tx,"truncated_transaction",&key,at,"NATIVE_DETAIL_INCOMPLETE")?;
+        }
+    }
+    Ok(())
+}
+pub fn seed_truncated_recovery(directory:&Path,ids:&[i64],commit:bool)->Result<Value>{
+    if ids.is_empty()||ids.len()>64||ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len(){return Err("invalid seed list".into());}
+    if !safe_path(&directory.join(INDEX))?{return Err("existing canonical projection required".into());}
+    let (source,mut db)=open(directory)?;
+    let tx=db.transaction()?;
+    let (cursor,hash):(i64,Option<String>)=tx.query_row("SELECT cursor,hash FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let mut rows=Vec::new();
+    for &id in ids{
+        if id<=source.legacy_boundary()||id>cursor{return Err("seed outside projected live range".into());}
+        let rec=source.raw_live_receipt(id)?.ok_or("receipt missing")?;
+        if source.hash_at(id)?.as_deref()!=Some(rec.hash.as_str()){return Err("seed hash mismatch".into());}
+        let raw:Value=serde_json::from_slice(rec.raw.as_deref().ok_or("raw missing")?)?;
+        if rec.kind!="program_log"||raw["type"]!="program_log"||raw["observedSuccess"]!=true||raw["logRetention"]!="FULL"||!raw.get("err").is_some_and(Value::is_null)||!rec.report.as_deref().is_some_and(|r|r.contains("\"truncated\":true")){return Err("not a successful truncated log".into());}
+        let sig=rec.signature.as_deref().ok_or("signature missing")?;
+        let slot=rec.slot.as_deref().ok_or("slot missing")?;
+        if raw["signature"].as_str()!=Some(sig)||raw["slot"].as_i64().map(|s|s.to_string()).as_deref()!=Some(slot){return Err("seed identity mismatch".into());}
+        truncated_job(&tx,&raw,rec.report.as_deref(),id)?;
+        let key=format!("{sig}:{slot}");
+        let queued:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM recovery WHERE kind='truncated_transaction' AND key=?1)",[&key],|r|r.get(0))?;
+        rows.push(json!({"receipt":id,"signature":sig,"slot":slot,"queued":queued}));
+    }
+    if commit{tx.commit()?;}else{tx.rollback()?;}
+    Ok(json!({"phase":"RUST.4-FULL-C.10-SEED","committed":commit,"projectionCursor":cursor,"checkpointHash":hash,"results":rows,"coverageComplete":false,"executionReady":false}))
+}
+
 fn advance(source:&impl EvidenceRead,db:&mut Connection,cursor:i64,profile:&mut ProjectionWriter)->Result<i64>{
     let stage=Instant::now();let receipts=source.receipts_after(cursor)?;profile.source_read.record(stage);
     if receipts.is_empty(){return Ok(cursor);}
     let stage=Instant::now();let tx=db.transaction()?;
     for rec in &receipts {
+        if ((rec.kind=="program_log"&&rec.report.as_deref().is_some_and(|r|r.contains("\"truncated\":true")))
+            ||matches!(rec.kind.as_str(),"transaction_detail"|"native_full_transaction"|"wallet_reconciliation_transaction"))
+            && rec.raw.is_some(){
+            truncated_job(&tx,&serde_json::from_slice(rec.raw.as_deref().expect("checked"))?,rec.report.as_deref(),rec.id)?;
+        }
         if rec.events==0{
             if let Some(raw)=&rec.raw{apply_special(&tx,&serde_json::from_slice(raw)?,rec.id)?;}
             continue;
@@ -497,7 +558,8 @@ fn snapshot(source:&impl EvidenceRead,db:&Connection,cursor:i64)->Result<Snapsho
         )
         SELECT kind,key,uri,priority FROM hot
         UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='vaults' AND priority>=?1-120000 ORDER BY priority DESC,next_at,key LIMIT 24)
-        UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)")?;
+        UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='metadata' ORDER BY priority DESC,next_at,key LIMIT 64)
+        UNION ALL SELECT kind,key,uri,priority FROM (SELECT kind,key,uri,priority FROM recovery WHERE next_at<=?1 AND kind='truncated_transaction' ORDER BY priority,next_at,key LIMIT 128)")?;
         let rows=s.query_map([at],|r|Ok(Job{kind:r.get(0)?,key:r.get(1)?,uri:r.get(2)?,priority:r.get(3)?}))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
     };
     let mints={
@@ -644,6 +706,21 @@ pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:w
 mod tests{
     use super::*;
     use serde_json::json;
+    #[test]fn truncated_acquisition_is_durable_and_idempotent(){
+        let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(MIGRATION_2).unwrap();db.execute_batch("CREATE TABLE truncated_recovery_resolved(signature TEXT NOT NULL,slot INTEGER NOT NULL,receipt_id INTEGER NOT NULL,PRIMARY KEY(signature,slot));").unwrap();
+        let sig=bs58::encode([7_u8;64]).into_string();
+        let raw=json!({"type":"program_log","signature":sig,"slot":42,"at":1000,"observedSuccess":true,"err":null,"logRetention":"FULL"});
+        let report=r#"{"events":[],"truncated":true}"#;
+        let tx=db.transaction().unwrap();
+        truncated_job(&tx,&raw,Some(report),1).unwrap();
+        truncated_job(&tx,&raw,Some(report),2).unwrap();
+        assert_eq!(tx.query_row("SELECT count(*) FROM recovery WHERE kind='truncated_transaction'",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+        let detail=json!({"type":"transaction_detail","signature":sig,"slot":42,"at":2000,"rawTransaction":{"slot":42,"transaction":{"signatures":[sig]},"meta":{"err":null,"innerInstructions":[]}}});
+        truncated_job(&tx,&detail,Some(report),3).unwrap();
+        truncated_job(&tx,&raw,Some(report),4).unwrap();
+        assert_eq!(tx.query_row("SELECT count(*) FROM recovery WHERE kind='truncated_transaction'",[],|r|r.get::<_,i64>(0)).unwrap(),0);
+        assert_eq!(tx.query_row("SELECT receipt_id FROM truncated_recovery_resolved",[],|r|r.get::<_,i64>(0)).unwrap(),3);
+    }
     #[test]fn timestamp_admission_and_amounts(){
         assert_eq!(stamp(&json!({"timestamp":"100"}),100_000),Some(100_000));
         assert!(stamp(&json!({"timestamp":"101"}),100_000).is_none());

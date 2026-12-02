@@ -18,9 +18,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let result = runtime.block_on(async move {
         let listener = TcpListener::bind(config.bind).await?;
         let (stop_tx,stop_rx) = watch::channel(false);
-        let collector = config.live.clone().map(|settings|tokio::spawn(
-            meme_engine::ingestion::run(settings,storage.clone(),state.compute(),state.ingestion(),stop_rx)));
         let token_monitor=state.tokens().expect("storage initialized");
+        let collector = config.live.clone().map(|settings|tokio::spawn(
+            meme_engine::ingestion::run(settings,storage.clone(),state.compute(),state.ingestion(),stop_rx,token_monitor.clone())));
         let index=tokio::task::spawn_blocking({
             let dir=config.storage_directory.clone();let monitor=token_monitor.clone();let hot=state.ingestion().hot_memory();let stop=stop_tx.subscribe();
             move||{if let Err(e)=meme_engine::tokens::run(&dir,monitor.clone(),hot.clone(),stop){
