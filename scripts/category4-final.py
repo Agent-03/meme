@@ -65,7 +65,7 @@ def main():
     if subprocess.check_output(["git","status","--porcelain","--untracked-files=no"],cwd=APP,text=True).strip():p.error("tracked source must be clean")
     root=args.root.resolve();root.mkdir(parents=True);os.chdir(APP)
     head=subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip()
-    checks={};steps={};errors=[];process=None;engine_log=None;source_paths={};stop_ok=False
+    checks={};steps={};errors=[];process=None;engine_log=None;source_paths={};stop_ok=False;cancelled=False
     def run(name,command):
         print("START",name,flush=True)
         with (root/(name+".log")).open("x") as out:
@@ -145,7 +145,16 @@ def main():
             for side,amount in (("buy_budget","1000000000"),("sell_base","100000000000")):
                 cli=json.loads(subprocess.check_output([str(APP/"target/release/meme-quote-research"),str(args.directory),"1796174732025",mint,pool,side,amount,"20,93,0,0","external"],timeout=60))
                 api=get("liquidity/quote-research?"+urllib.parse.urlencode({"mint":mint,"pool":pool,"side":side,"amount_raw":amount,"rates":"20,93,0,0","routing":"external","as_of_ms":1796174732025}))
-                vals.append({"side":side,"exact":cli==api,"cli":cli,"api":api})
+                # The live writer can advance between reads. Compare the same
+                # fixed as-of anchor and economic fields, independently bind
+                # each returned cursor/hash to retained archive evidence.
+                def bound(v):
+                    path=args.directory/"meme-live-locator-v1.sqlite"
+                    with sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True) as db:
+                        row=db.execute("SELECT sha256 FROM location WHERE id=?",(v["projectionCursor"],)).fetchone()
+                    return row is not None and row[0]==v["checkpointHash"]
+                strip=lambda v:{k:x for k,x in v.items() if k not in ("projectionCursor","checkpointHash")}
+                vals.append({"side":side,"exact":bound(cli) and bound(api) and cli["status"]=="CONDITIONAL_RESEARCH_QUOTE" and strip(cli)==strip(api),"cli":cli,"api":api})
             save(root/"quote-api-parity.json",vals);checks["quoteApiParity"]=all(v["exact"] for v in vals)
         except Exception as exc:errors.append("quote API parity: "+type(exc).__name__);checks["quoteApiParity"]=False
         if not wait_cohort(reserve):raise RuntimeError("reserve cohort incomplete within bound")
@@ -163,6 +172,7 @@ def main():
         py("network-costs","category4-network-costs.py","--development",DEV,"--output",root/"network.json","--execute")
         checks["networkFeeAndTipComponents"]=evidence(root/"network.json","priorityFeeAndTipQualificationPassed")
     except (Exception,KeyboardInterrupt) as exc:
+        cancelled=isinstance(exc,KeyboardInterrupt)
         errors.append(type(exc).__name__+": "+str(exc)[:500])
     finally:
         if process is not None:
@@ -173,7 +183,7 @@ def main():
     checks["collectorStoppedCleanly"]=stop_ok
     # Offline qualification can proceed even when a separate simulation or
     # sustained gate fails. Do not repair or rewrite a prospective cohort.
-    if stop_ok and no_engine() and (root/"reserve-cohort/plan.json").is_file():
+    if not cancelled and stop_ok and no_engine() and (root/"reserve-cohort/plan.json").is_file():
         try:
             reserve=root/"reserve-cohort";plan=read(reserve/"plan.json")
             if cursor(args.directory)[0]>=plan["throughInclusive"]:

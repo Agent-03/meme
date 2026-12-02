@@ -13,6 +13,7 @@ def load(name,file):
 g=load("gap","category4-gap-history.py")
 nr=load("replay","category4-native-replay.py")
 r=nr.r;h=g.h;a=g.a
+model=load('model_v2','category4-model-v2.py')
 GAP_SHA="ec36e165be0ed504644d17f87edeb7f2967271ba0e5b169eeafc83fb04d1a2e3"
 QUAL_SHA="5c02b36d00e907bf6c955f5006c30dd7bf75a39fc6652e4239049f66292e772d"
 CURSOR=13752867
@@ -65,7 +66,8 @@ def replay(db,cases,gap):
             # scoped native parent, never from price/counter residuals.
             if f.get("ix_name") not in (None,parent):raise ValueError("parent disagreement")
             model_fields=normalized|{"ix_name":parent}
-            step=r.trade_step(e["name"],slot,key,model_fields,tuple(t))
+            original_step=r.trade_step(e["name"],slot,key,model_fields,tuple(t))
+            step=model.trade_step(e["name"],slot,key,model_fields,tuple(t),parent)
             pre=[ep[k]["pre"] for k in ("base","quote")]
             post=[ep[k]["post"] for k in ("base","quote")]
             if step is None:issues.append({"signature":sig,"reason":"FROZEN_MODEL_UNSUPPORTED","parent":parent,
@@ -73,7 +75,7 @@ def replay(db,cases,gap):
             elif (step["preBase"],step["preRawQuote"],step["baseDelta"],step["quoteDelta"])!=(pre[0],pre[1],post[0]-pre[0],post[1]-pre[1]):
                 issues.append({"signature":sig,"reason":"MODEL_NATIVE_DELTA_MISMATCH","step":step,"pre":pre,"post":post})
             rows.append({"signature":sig,"slot":slot,"pre":pre,"post":post,"step":step,"key":key,
-                         "receipt":rid,"parent":parent,"payloadSha256":ph})
+                         "receipt":rid,"parent":parent,"payloadSha256":ph,"originalModelSupported":original_step is not None})
         ordered=order(p,c,rows)
         comp=None;exact=False
         if ordered is not None and not issues:
@@ -190,7 +192,7 @@ def main():
          "replay":replay_rows,"fiveFieldExactIntervals":sum(x["allFiveFieldsExact"] for x in replay_rows),
          "pending":pending_rows,"refused":refused_report,**scope,"rpcRequests":0,**dict.fromkeys(a.FLAGS,False),
          "limitations":["Retrospective native endpoint ordering, not original causal knowledge or chain-wide ordering proof.",
-                        "Frozen trade model unchanged; native-parent binding supplies missing instruction metadata only; unsupported routing remains unresolved.",
+                        "Original frozen model preserved; new native-scoped documented retained multi-hop candidate is separately labeled and compared to native endpoints; unsupported routes remain unresolved.",
                         "Opaque LP tails and sweep scopes are diagnostic, never admitted by this report. No projection writes, RPC, or qualification promotion."]}
     h.write_json(args.root/"report.json",out)
     print(json.dumps(out|{"pending":{k:v for k,v in pending_rows.items() if k!="groups"},"report":str(args.root/"report.json")},indent=2))

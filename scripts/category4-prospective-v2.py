@@ -17,6 +17,7 @@ ledger=load("ledger","category4-simulation-ledger.py")
 r=nr.r;m=nr.m;h=nr.h;ev=nr.ev
 native=load('settlement_v2','category4-settlement-v2.py')
 nr.native=native # process-local; old scripts remain byte-for-byte frozen
+model=load('model_v2','category4-model-v2.py')
 MIN_ACTIVE=50;MIN_POOLS=20;MIN_DISCRIMINATING=10
 RPC_CAP=512
 TARGET_CAP=2048
@@ -240,7 +241,9 @@ def run(args):
             if not pool:global_unknown.append(slot);continue
             if pool not in pools:continue
             t=(mint,pair,quote,side,b,q) if rid is not None and rid<=plan["canonicalRowid"] and not json.loads(body).get("admission",{}).get("retrospectiveRepair",False) and AFTER<er<=THROUGH and AFTER<tr<=THROUGH and kind==r.r.a.AMM else None
-            market[pool].append((slot,r.trade_step(name,slot,k,f,t)))
+            admission=json.loads(body).get("admission",{})
+            parent=admission.get("nativeParent") if admission.get("kind")=="SCOPED_SUCCESSFUL_TRANSACTION_SWAP_CPI" and not admission.get("retrospectiveRepair") else None
+            market[pool].append((slot,model.trade_step(name,slot,k,f,t,parent)))
     for pool,ss in pools.items():
         local_scope=[slot for slot,z in scoped_blocks if nr.may_touch(z,identities[pool])]
         ss.sort(key=lambda w:w["receipt"]);rows=sorted(market[pool]+fees[pool],key=lambda x:x[0]);slots=[s for s,_ in rows]
