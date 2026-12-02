@@ -18,4 +18,19 @@ class Tests(unittest.TestCase):
         with self.assertRaises(ValueError):m.extensions(b,82,1,m.LEGACY)
         with self.assertRaises(ValueError):m.extensions(b[:-1],82,1,m.TOKEN22)
         with self.assertRaises(ValueError):m.extensions(b+b[166:],82,1,m.TOKEN22)
+    def test_saved_summary_no_mutation_and_digest(self):
+        import copy
+        raw={"context":{"slot":1},"value":[]}
+        capture={"rawResponse":raw,"responseSha256":m.a.digest(m.a.h.stable(raw)),
+                 "inspection":{"accounts":{"pool":{"fields":{"protocol_fees":1,"other":2}}}}}
+        report={"phase":"RUST.4-FULL-A.4-B.1","failure":{"previous":{"pool":"p"},"current":{},"comparison":{},"steps":[]},
+                "failureMarketEvidence":[],"accountCaptures":[capture],"rpcRequests":2,"rpcStopped":None}
+        before=copy.deepcopy(report)
+        result=m.summarize(report,Path("saved.json"))
+        self.assertEqual(result["failure"]["pool"],"p")
+        self.assertNotIn("rawResponse",result["accountCaptures"][0])
+        self.assertEqual(result["accountCaptures"][0]["inspection"]["accounts"]["pool"]["fields"],{"protocol_fees":1})
+        self.assertEqual(report,before)
+        capture["responseSha256"]="bad"
+        with self.assertRaises(ValueError):m.summarize(report,Path("saved.json"))
 if __name__=="__main__":unittest.main()

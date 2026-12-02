@@ -165,12 +165,36 @@ def rpc(key,keys,min_slot,index):
         return ("SUCCESS",v["result"]) if isinstance(v.get("result"),dict) else ("INVALID_RESULT",None)
     except urllib.error.HTTPError as e:return "HTTP_"+str(e.code),None
     except (ValueError,OSError,TypeError):return "TRANSPORT_OR_RESPONSE_ERROR",None
+def summarize(out,path):
+    if out["phase"]!="RUST.4-FULL-A.4-B.1":raise ValueError("wrong report phase")
+    failure=out["failure"]
+    previous=failure["previous"];current=failure["current"]
+    summary=[]
+    fields={"flat_fees","fee_tiers","stable_fee_tiers","exotic_flat_fees","lp_fee_basis_points","protocol_fee_basis_points","coin_creator_fee_basis_points","disable_flags","buyback_basis_points","creator_fee_bps","protocol_fees","creator_fees","virtual_quote_reserves","is_cashback_coin","is_mayhem_mode","is_holder_reward"}
+    for original in out["accountCaptures"]:
+        if "rawResponse" in original and a.digest(a.h.stable(original["rawResponse"]))!=original["responseSha256"]:raise ValueError("saved response digest mismatch")
+        x={k:v for k,v in original.items() if k!="rawResponse"}
+        if "inspection" in x:
+            y=dict(x["inspection"])
+            y["accounts"]={k:({kk:vv for kk,vv in z.items() if kk!="fields"}|({"fields":{kk:vv for kk,vv in z["fields"].items() if kk in fields}} if "fields" in z else {})) for k,z in y["accounts"].items()}
+            x["inspection"]=y
+        summary.append(x)
+    return {"phase":out["phase"],"failure":{"pool":previous["pool"],"previous":previous,"current":current,"comparison":failure["comparison"],"steps":failure["steps"]},
+            "failureMarketRows":len(out["failureMarketEvidence"]),"accountCaptures":summary,"rpcRequests":out["rpcRequests"],"rpcStopped":out["rpcStopped"],"report":str(path)}
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"));p.add_argument("--prior",type=Path,required=True)
-    p.add_argument("--archive",type=Path,required=True);p.add_argument("--replay",type=Path,required=True);p.add_argument("--output",type=Path,required=True)
+    p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"));p.add_argument("--prior",type=Path)
+    p.add_argument("--archive",type=Path);p.add_argument("--replay",type=Path);p.add_argument("--output",type=Path)
     p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true")
+    p.add_argument("--summarize",type=Path,help="Print an existing capture without RPC or database reads")
     args=p.parse_args()
+    if args.summarize is not None:
+        if args.execute or any(v is not None for v in (args.prior,args.archive,args.replay,args.output)):p.error("--summarize is a standalone offline mode")
+        if args.summarize.is_symlink() or not args.summarize.is_file():p.error("invalid report path")
+        print(json.dumps(summarize(json.loads(args.summarize.read_text()),args.summarize),indent=2))
+        return
+    if any(v is None for v in (args.prior,args.archive,args.replay,args.output)):p.error("capture requires --prior, --archive, --replay and --output")
     if args.output.exists() or args.output.resolve().is_relative_to(args.directory.resolve()):p.error("unsafe output")
     manifest,anchors,identities,_,_,_,_=a.inventory(args)
     v=json.loads(args.replay.read_text())
@@ -216,12 +240,6 @@ def main():
             "Current account captures are not historical state and cannot qualify historical quotes.",
             "Pinned layouts and opaque token extension types do not establish current fee selection, token semantics, deployed binary or executable quotes."]}
     args.output.parent.mkdir(parents=True,exist_ok=True)
-    with args.output.open("x") as f:json.dump(out,f,indent=2)
-    # Keep console compact but include every concrete blocker.
-    summary=[{k:v for k,v in x.items() if k!="rawResponse"} for x in results]
-    for x in summary:
-        if "inspection" in x:
-            y=x["inspection"];y["accounts"]={k:({kk:vv for kk,vv in z.items() if kk!="fields"}|({"fields":{kk:vv for kk,vv in z["fields"].items() if kk in ("flat_fees","fee_tiers","stable_fee_tiers","exotic_flat_fees","lp_fee_basis_points","protocol_fee_basis_points","coin_creator_fee_basis_points","disable_flags","buyback_basis_points","creator_fee_bps","protocol_fees","creator_fees","virtual_quote_reserves","is_cashback_coin","is_mayhem_mode","is_holder_reward")}} if "fields" in z else {})) for k,z in y["accounts"].items()}
-    print(json.dumps({"phase":out["phase"],"failure":{"pool":f["pool"],"previous":f,"current":c,"comparison":failure["comparison"],"steps":failure["steps"]},
-                      "failureMarketRows":len(market),"accountCaptures":summary,"rpcRequests":requests,"rpcStopped":stopped,"report":str(args.output)},indent=2))
+    with args.output.open("x") as handle:json.dump(out,handle,indent=2)
+    print(json.dumps(summarize(out,args.output),indent=2))
 if __name__=="__main__":main()

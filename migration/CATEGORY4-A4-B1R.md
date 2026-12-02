@@ -1,0 +1,2 @@
+# Category 4 A.4/B.1R — saved capture summary recovery
+AWS capture reached final print after exclusive JSON write; file handle shadowed previous anchor variable. Preserve saved report and use standalone --summarize PATH offline, checking response digests and not modifying report. Fix summary to read anchors from report and avoid mutating nested fields. Four tests expected; no repeated RPC needed if saved report exists. Capture success itself remains unconfirmed until output reviewed.
