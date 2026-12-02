@@ -67,7 +67,7 @@ fn extract(raw:&Value,report:&Value,sig:&str,slot:i64)->Option<Vec<Candidate>>{
         let mut stack=vec![root];
         for (inner,ix) in instructions.iter().enumerate(){
             let height=usize::try_from(ix["stackHeight"].as_u64()?).ok()?;
-            if height<2||height>64||height>stack.len()+1{return None;}
+            if !(2..=64).contains(&height)||height>stack.len()+1{return None;}
             stack.truncate(height-1);
             if ix["programId"]==PUMPSWAP{
                 if let Some(bytes)=data(ix){
