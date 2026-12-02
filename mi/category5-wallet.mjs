@@ -32,6 +32,25 @@ export function flows(rows){
   if(r.side==='buy'){x.buyCount++;x.buyQuote+=BigInt(r.quoteRaw);x.buyBase+=BigInt(r.baseRaw)}else{x.sellCount++;x.sellQuote+=BigInt(r.quoteRaw);x.sellBase+=BigInt(r.baseRaw)}}
  return Object.fromEntries(Object.entries(out).sort(([a],[b])=>a.localeCompare(b)).map(([q,x])=>[q,Object.fromEntries(Object.entries(x).map(([k,v])=>[k,typeof v==='bigint'?String(v):v]))]));
 }
+// Convert the actual emitted profile's exact quote/side buckets into the independent
+// canonical conservation schema. Never infer profile totals from its input rows.
+export function profileFlowBuckets(p){
+ need(Number.isSafeInteger(p.observations)&&p.observations>0&&p.rawFlows&&typeof p.rawFlows==='object'&&!Array.isArray(p.rawFlows),'invalid profile count/flows');
+ const buckets={};let count=0;
+ const quantity=s=>typeof s==='string'&&/^(0|[1-9][0-9]{0,31})$/.test(s);
+ for(const [sym,x] of Object.entries(p.rawFlows)){
+  need(['SOL','USDC'].includes(sym)&&x&&typeof x==='object','invalid profile quote bucket');
+  for(const side of ['buy','sell']){
+   const events=x[side+'Count'],base=x[side+'Base'],quote=x[side+'Quote'];
+   need(Number.isSafeInteger(events)&&events>=0&&quantity(base)&&quantity(quote),'invalid exact profile flow');
+   need(events===0?base==='0'&&quote==='0':BigInt(base)>0n&&BigInt(quote)>0n,'inconsistent profile flow');
+   if(events)buckets[sym+':'+side]={events,base:BigInt(base),quote:BigInt(quote)};
+   count+=events;need(Number.isSafeInteger(count),'profile count overflow');
+  }
+ }
+ need(count===p.observations,'profile flow count mismatch');
+ return buckets;
+}
 export function profile(wallet,rows,marks,asof){
  need(rows.length>0&&rows.every(r=>r.wallet===wallet),'wrong wallet population');
  const accounting=accountObservedTrades(rows),behavior=fingerprint(rows,accounting),research=researchSummary(wallet,rows,behavior,accounting);

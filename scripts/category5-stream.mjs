@@ -10,9 +10,9 @@ import {createGzip} from 'node:zlib';
 import {pipeline} from 'node:stream/promises';
 import {once} from 'node:events';
 import {fileURLToPath} from 'node:url';
-import {profile,nativeRecord,nativeProfile,forwardWindow,need,raw,key,SOL,USDC} from '../mi/category5-wallet.mjs';
+import {profile,nativeRecord,nativeProfile,forwardWindow,profileFlowBuckets,need,raw,key,SOL,USDC} from '../mi/category5-wallet.mjs';
 import {decodeTransactionEvents} from '../mi/native-decoder.mjs';
-const VERSION='RUST-CATEGORY5-STREAM-1',HERE=path.dirname(fileURLToPath(import.meta.url)),BIN=path.resolve(HERE,'../target/release'),MAX_WALLET=50000,MAX_NATIVE=250000;
+const VERSION='RUST-CATEGORY5-STREAM-2',HERE=path.dirname(fileURLToPath(import.meta.url)),BIN=path.resolve(HERE,'../target/release'),DEFAULT_WALLET_ROWS=500000,HARD_WALLET_ROWS=1000000,MAX_NATIVE_WALLET=50000,MAX_NATIVE=250000;
 const json=x=>JSON.stringify(x),read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
 const sha=s=>createHash('sha256').update(s).digest('hex');
 const ordered=x=>Array.isArray(x)?x.map(ordered):x&&typeof x==='object'?Object.fromEntries(Object.keys(x).sort().map(k=>[k,ordered(x[k])])):x;
@@ -80,7 +80,7 @@ async function nativeAudit(source,h,recent,writer){
   for(const [sig,r] of rs)if(conflicts.has(sig))rs.set(sig,{wallet,signature:sig,slot:r.slot,status:'CONFLICTING_NATIVE_RECEIPTS'});
   const records=[...rs.values()];
   for(const r of records){missing+=Number(r.status==='MISSING_TRANSACTION');direct+=Number(r.status==='SINGLE_SWAP_CASH_FLOW_CANDIDATE'&&r.canonicalEventBound===true);mediated+=Number(r.mediated?.qualified===true&&r.canonicalEventBound===true);usdc+=Number(!!r.usdcAccountFlow)}
-  if(records.length>MAX_WALLET){excluded++;await writer.put({wallet,status:'NATIVE_HISTORY_BUDGET_EXCLUDED',records:records.length});continue}
+  if(records.length>MAX_NATIVE_WALLET){excluded++;await writer.put({wallet,status:'NATIVE_HISTORY_BUDGET_EXCLUDED',records:records.length});continue}
   const p=nativeProfile(records);matchedSales+=p.matchedSales;partial+=p.partialTransactions;profiled++;
   // Derived balances/roles/receipt hashes, not full source transactions.
   await writer.put({wallet,records,profile:p});
@@ -91,19 +91,25 @@ async function capture(o){
  const source=fs.realpathSync(o.directory),root=newRoot(o.root,source),baseline=o.baseline?fs.realpathSync(o.baseline):null,prior=baseline?verifyRoot(baseline):null,cohort=baseline?read(path.join(baseline,'cohort.json')):null;
  const impl=implementation();if(prior)need(json(ordered(impl))===json(ordered(prior.implementationSha256)),'frozen implementation changed');
  const max=int(o['max-trades']??20000000,1,20000000),span=int(o['native-span']??500000,1,1000000);
+ const maxWalletRows=int(o['max-wallet-rows']??prior?.processing?.maxWalletRows??DEFAULT_WALLET_ROWS,1,HARD_WALLET_ROWS);
+ if(prior)need(maxWalletRows===prior.processing.maxWalletRows,'frozen wallet row budget changed; new baseline required');
  const writer=gzWriter(path.join(root,'wallet-profiles.ndjson.gz')),nativeWriter=gzWriter(path.join(root,'native-profiles.ndjson.gz'));
- let h=null,end=null,launchCount=0,markCount=0,recentCount=0,seenCount=0,walletCount=0,excluded=0,excludedRows=0,profiled=0,group=[],current=null,groupCount=0;
+ let h=null,end=null,launchCount=0,markCount=0,recentCount=0,seenCount=0,walletCount=0,profiled=0,group=[],current=null,groupCount=0,largestWalletRows=0,largeWallets=0,groupTotals={};
  const launches=new Map(),marks=new Map(),recent=new Map(),top=[],totals={},profileTotals={},forward=[];
  const metrics={withIntervals:0,withHolding:0,withLaunchAge:0,withSizing:0,withPatterns:0,systematicCandidates:0,consistencySampleWallets:0,descriptiveEligible:0,rawMatchedSOL:0,rawMatchedUSDC:0,rawMarkedSOL:0,rawMarkedUSDC:0};
  const selected=new Map((cohort?.wallets??[]).map(w=>[w.wallet,w]));
  async function flush(){
   if(current===null)return;walletCount++;
-  if(groupCount>MAX_WALLET){excluded++;excludedRows+=groupCount;await writer.put({wallet:current,status:'PROFILE_ROW_BUDGET_EXCLUDED',observations:groupCount});return}
   need(group.length===groupCount,'wallet group mismatch');
+  largestWalletRows=Math.max(largestWalletRows,groupCount);largeWallets+=Number(groupCount>50000);
   const proof=prefixHash(group,h.canonicalRowid);
   const walletMarks={};for(const r of group){const k=json([r.mint,r.quoteSymbol]);if(marks.has(k))walletMarks[k]=marks.get(k)}
   const p=profile(current,group,walletMarks,h.asOfMs);
-  sumFlows(profileTotals,group);profiled++;
+  need(p.wallet===current&&p.observations===groupCount,'generated profile identity/count mismatch');
+  const buckets=profileFlowBuckets(p);
+  need(json(stringFlows(buckets))===json(stringFlows(groupTotals)),'generated profile raw flow mismatch: '+current);
+  for(const [k,b] of Object.entries(buckets)){const a=profileTotals[k]??={events:0,base:0n,quote:0n};a.events+=b.events;a.base+=b.base;a.quote+=b.quote;}
+  profiled++;
   const b=p.behavior,q=p.research.qualification;
   metrics.withIntervals+=Number(b.frequency.intervalSeconds.samples>0);metrics.withHolding+=Number(b.holding.samples>0);metrics.withLaunchAge+=Number(b.entryTiming.samples>0);metrics.withSizing+=Number(b.fixedSizing.byQuote.length>0);metrics.withPatterns+=Number(b.patterns.sideTransitions>0);metrics.systematicCandidates+=Number(p.research.systematic);metrics.consistencySampleWallets+=Number(q.gates.sample&&q.gates.diversity);metrics.descriptiveEligible+=Number(Object.values(q.gates).every(Boolean));
   for(const sym of ['SOL','USDC']){metrics['rawMatched'+sym]+=p.rawLedger.byQuote[sym]?.matched??0;metrics['rawMarked'+sym]+=p.rawLedger.byQuote[sym]?.markedPositions??0}
@@ -127,9 +133,12 @@ async function capture(o){
    if(r.type==='launch'){launchCount++;const old=launches.get(r.mint);if(!launches.has(r.mint))launches.set(r.mint,r);else if(!old||old.eventKey!==r.eventKey)launches.set(r.mint,null);continue}
    if(r.type==='mark'){markCount++;const k=json([r.mint,r.quoteSymbol]),old=marks.get(k);if(!old||old.slot<r.slot)marks.set(k,r);else if(old.slot===r.slot&&old.eventKey!==r.eventKey)marks.set(k,{...old,ambiguous:true});continue}
    const v=validateRow(r,h);
-   if(current!==v.wallet){need(current===null||current<v.wallet,'wallet stream not grouped');await flush();current=v.wallet;group=[];groupCount=0;need(key(current),'invalid wallet key')}
-   groupCount++;seenCount++;sumFlows(totals,[v]);
-   if(groupCount<=MAX_WALLET){const l=launches.get(v.mint);if(l&&l.receiptId<=v.receiptId&&l.slot<=v.slot&&l.receivedAt<=v.receivedAt&&l.chainAt<=v.chainAt)v.launchEvidence={...l,source:'NATIVE_CREATE_EVENT'};group.push(v)}
+   if(current!==v.wallet){need(current===null||current<v.wallet,'wallet stream not grouped');await flush();current=v.wallet;group=[];groupCount=0;groupTotals={};need(key(current),'invalid wallet key')}
+   groupCount++;seenCount++;need(groupCount<=maxWalletRows,'wallet '+current+' exceeds --max-wallet-rows '+maxWalletRows+'; no partial profile or acceptance report (raise within hard bound or implement external-memory profile)');
+   sumFlows(totals,[v]);sumFlows(groupTotals,[v]);
+   const l=launches.get(v.mint);if(l&&l.receiptId<=v.receiptId&&l.slot<=v.slot&&l.receivedAt<=v.receivedAt&&l.chainAt<=v.chainAt)v.launchEvidence={...l,source:'NATIVE_CREATE_EVENT'};
+   // The native evidence window retains the payload separately; the full wallet profile does not need it.
+   const {payload:unusedPayload,...compactRow}=v;void unusedPayload;group.push(compactRow);
    if(v.receiptId>h.nativeAfterExclusive){need(typeof v.payload==='string','recent payload unavailable');recentCount++;need(recentCount<=MAX_NATIVE,'bounded native witness budget exceeded; reduce --native-span (no silent truncation)');
     let rs=recent.get(v.signature);if(!rs){rs=[];recent.set(v.signature,rs)}rs.push(v);
    }
@@ -146,14 +155,15 @@ async function capture(o){
   console.error('A/C: deriving bounded native transaction evidence directly from archive');
   const native=await nativeAudit(source,h,recent,nativeWriter);await nativeWriter.close();recent.clear();
   console.error('D: finalizing compressed derived intelligence and manifest');
-  const integrity={canonicalPopulationExact:seenCount===end.canonicalRows&&(!cohort?seenCount===h.canonicalRows:walletCount===selected.size),walletPartitionExact:profiled+excluded===walletCount,independentRawFlowsExact:json(ordered(stringFlows(totals)))===json(ordered(end.rawFlows)),profileRawFlowsExact:excluded===0&&json(ordered(stringFlows(profileTotals)))===json(ordered(end.rawFlows)),nativeDerivationErrors:native.errors===0,nativeReceiptConflicts:native.conflicts===0,cohortPrefixExact:!cohort||forward.length===selected.size&&forward.every(r=>r.prefixParity)};
+  const integrity={canonicalPopulationExact:seenCount===end.canonicalRows&&(!cohort?seenCount===h.canonicalRows:walletCount===selected.size),walletPartitionExact:profiled===walletCount,independentRawFlowsExact:json(ordered(stringFlows(totals)))===json(ordered(end.rawFlows)),profileRawFlowsExact:profiled===walletCount&&json(ordered(stringFlows(profileTotals)))===json(ordered(end.rawFlows)),nativeDerivationErrors:native.errors===0,nativeReceiptConflicts:native.conflicts===0,cohortPrefixExact:!cohort||forward.length===selected.size&&forward.every(r=>r.prefixParity)};
   const artifacts=['wallet-profiles.ndjson.gz','native-profiles.ndjson.gz','cohort.json'];
-  const result={version:VERSION,phase:'RUST.5-STREAMING-WALLET-RESEARCH',snapshot:h,sourceSummary:end,metrics:{...metrics,walletCount,profiled,excluded,excludedRows,seenCount},native,integrity,forward:cohort?{wallets:forward.length,observedWallets:forward.filter(x=>x.futureEvents>0).length,futureEvents:forward.reduce((n,x)=>n+x.futureEvents,0),matchedWalletMintPairs:forward.reduce((n,x)=>n+x.matchedNewMints,0),rows:forward}:null,
+  const result={version:VERSION,phase:'RUST.5-STREAMING-WALLET-RESEARCH',snapshot:h,sourceSummary:end,metrics:{...metrics,walletCount,profiled,excluded:0,excludedRows:0,seenCount,largestWalletRows,largeWallets},processing:{maxWalletRows,hardWalletRows:HARD_WALLET_ROWS,maxNativeWalletRows:MAX_NATIVE_WALLET},rawFlowReconciliation:{canonical:end.rawFlows,profiles:stringFlows(profileTotals)},native,integrity,forward:cohort?{wallets:forward.length,observedWallets:forward.filter(x=>x.futureEvents>0).length,futureEvents:forward.reduce((n,x)=>n+x.futureEvents,0),matchedWalletMintPairs:forward.reduce((n,x)=>n+x.matchedNewMints,0),rows:forward}:null,
     baseline,implementationSha256:impl,artifactSha256:Object.fromEntries(artifacts.map(n=>[n,fileSha(path.join(root,n))])),artifactBytes:Object.fromEntries(artifacts.map(n=>[n,fs.statSync(path.join(root,n)).size])),
     rawExportWritten:false,newSqliteDatabaseWritten:false,sourceDataModified:false,rpcRequests:0,category5Green:false,coverageComplete:false,inventoryVerified:false,netProfitVerified:false,executionReady:false,statisticalEdgeVerified:false,
-    limitations:['The source remains the existing read-only SQLite canonical projection; profiles are compressed research outputs, not a new primary database. Rust streams and independently sums raw quantities; vetted Node algorithms still calculate profiles and native attribution.','Full historical address coverage, exact net accounting and independent qualification remain pending. Native scope is bounded to observed participants in the selected receipt window.','Follow scans the existing source for the frozen cohort only; it does not copy or reprofile the full population. Full incremental production projection is not yet implemented.']};
+    limitations:['The source remains the existing read-only SQLite canonical projection; profiles are compressed research outputs, not a new primary database. Rust streams and independently sums raw quantities; vetted Node algorithms still calculate profiles and native attribution.','Full historical address coverage, exact net accounting and independent qualification remain pending. Native scope is bounded to observed participants in the selected receipt window.','Follow scans the existing source for the frozen cohort only; it does not copy or reprofile the full population. Full incremental production projection is not yet implemented.','Canonical profiles above the former 50k limit are processed intact within the explicit wallet budget; exceeding the budget aborts the capture. Native record limits are separate and remain explicit; profile conservation is not inventory or net-profit verification.']};
+  need(integrity.canonicalPopulationExact&&integrity.walletPartitionExact&&integrity.independentRawFlowsExact&&integrity.profileRawFlowsExact,'canonical/profile reconciliation failed; no acceptance report');
   write(path.join(root,'report.json'),result);console.log(JSON.stringify(result,null,2));return result;
  }catch(e){writer.abort();nativeWriter.abort();throw e}
 }
 const [command,...args]=process.argv.slice(2);
-try{need(command==='capture','usage: category5-stream.mjs capture --directory DIR --root NEW_DIR [--baseline BASE] [--native-span N] [--max-trades N]');const o=opts(args,['directory','root','baseline','native-span','max-trades']);need(o.directory&&o.root,'directory and root required');await capture(o)}catch(e){console.error(e.stack??e);process.exitCode=1}
+try{need(command==='capture','usage: category5-stream.mjs capture --directory DIR --root NEW_DIR [--baseline BASE] [--native-span N] [--max-trades N] [--max-wallet-rows N]');const o=opts(args,['directory','root','baseline','native-span','max-trades','max-wallet-rows']);need(o.directory&&o.root,'directory and root required');await capture(o)}catch(e){console.error(e.stack??e);process.exitCode=1}

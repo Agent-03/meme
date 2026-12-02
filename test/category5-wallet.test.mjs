@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {rawFifo} from '../mi/category5-raw-fifo.mjs';
-import {profile,forwardWindow,flows,validateTrade} from '../mi/category5-wallet.mjs';
+import {profile,forwardWindow,flows,validateTrade,profileFlowBuckets} from '../mi/category5-wallet.mjs';
 const wallet='So11111111111111111111111111111111111111112',mint='EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const make=(n,side,base,quote,extra={})=>({wallet,mint,pair:'p',eventKey:'e'+n,signature:'s'+n,slot:n,receiptId:n,chainAt:n*1000,receivedAt:n*1000,side,baseRaw:String(base),quoteRaw:String(quote),quoteSymbol:'SOL',quoteDecimals:9,baseDecimals:6,grossUsd:Number(quote)/100,program:'pumpfun',segment:'OBSERVED_CAPTURE_GAPS_UNVERIFIED',...extra});
 test('exact raw allocation, two quote assets, integer overflow boundary',()=>{
@@ -34,4 +34,26 @@ test('malformed projection row is refused',()=>assert.throws(()=>validateTrade({
 test('canonical bridge accepts valid exact row and rejects altered event quantities',()=>{
  const r={...make(1,'buy',3,10),type:'trade',pair:wallet,eventKey:'a'.repeat(64),signature:'1'.repeat(64),ordinal:0,oraclePublished:900,payload:'ab'.repeat(8),eventUser:wallet,eventMint:mint,eventBase:'3',eventQuote:'10',name:'TradeEvent'};
  assert.equal(validateTrade(r,1).baseRaw,'3');assert.throws(()=>validateTrade({...r,eventQuote:'11'},1));assert.throws(()=>validateTrade({...r,baseRaw:'03'},1));assert.throws(()=>validateTrade(r,0));
+});
+
+test('emitted profile buckets conserve exact base and quote independently by side',()=>{
+ const p=profile(wallet,[make(1,'buy','9007199254740993','9007199254740993'),make(2,'sell',2,3,{quoteSymbol:'USDC'})],{},3000);
+ assert.deepEqual(profileFlowBuckets(p),{'SOL:buy':{events:1,base:9007199254740993n,quote:9007199254740993n},'USDC:sell':{events:1,base:2n,quote:3n}});
+ assert.throws(()=>profileFlowBuckets({...p,observations:3}),/count mismatch/);
+ const corrupt=structuredClone(p);corrupt.rawFlows.SOL.buyQuote='0';
+ assert.throws(()=>profileFlowBuckets(corrupt),/inconsistent profile flow/);
+ const bad=structuredClone(p);bad.rawFlows.USDC.sellBase='03';
+ assert.throws(()=>profileFlowBuckets(bad),/invalid exact profile flow/);
+});
+test('full wallet profile handles the observed 263502-row population without argument spreading or chunking',()=>{
+ const count=263502,rows=Array.from({length:count},(_,i)=>make(i+1,i%2?'sell':'buy',1,2,{quoteSymbol:i%4<2?'SOL':'USDC',grossUsd:null}));
+ const p=profile(wallet,rows,{},(count+1)*1000);
+ assert.equal(p.observations,count);assert.equal(p.research.lastSeen,count*1000);
+ assert.equal(p.behavior.frequency.distinctTransactions,count);
+ const b=profileFlowBuckets(p);
+ assert.equal(Object.values(b).reduce((n,x)=>n+x.events,0),count);
+ assert.equal(Object.values(b).reduce((n,x)=>n+x.base,0n),BigInt(count));
+ assert.equal(Object.values(b).reduce((n,x)=>n+x.quote,0n),BigInt(count)*2n);
+ assert.equal(p.rawLedger.byQuote.SOL.matched+p.rawLedger.byQuote.USDC.matched,count/2);
+ assert.equal(p.netProfitVerified,false);
 });

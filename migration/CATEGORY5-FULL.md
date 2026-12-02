@@ -35,3 +35,20 @@ node scripts/category5-wallet.mjs accept --baseline "$BASE" --follow "$FOLLOW" -
 
 No claims of successful AWS compilation/live testing yet; fix actual failures after reports, not by changing historical qualification. Status: implementation delivered for supported research scope; acceptance pending; all eleven tracked.
 Integration review: artifact manifests bind binary and research algorithm hashes across baseline/follow. Cohort selects only profile-budget eligible wallets; malformed native decodes are explicit failures. Research filesystem must have at least 5 GiB free (not a full capacity guarantee); verify actual free disk and collector WAL headroom before full snapshots. Full end-to-end build/real validation is not yet observed. The current implementation is a Rust evidence bridge with a Node research sidecar, not a native Rust wallet projection or automated full-address backfill.
+
+## Streaming v2 — oversized-wallet conservation correction
+
+The streaming capture supersedes the legacy SQLite capture commands above. The first streaming run processed 2,364,405 canonical rows but excluded a 263,502-row wallet under the old 50,000-row cap. The exclusion guaranteed a failed profileRawFlowsExact check; the prior run did not establish the absence of any other mismatch.
+
+V2 retains each canonical wallet intact up to an explicit default 500,000-row budget (hard maximum 1,000,000). It does not chunk FIFO, reset behavior or omit high-activity wallets. Exceeding the budget aborts without a final report. This is a bounded in-memory wallet implementation, not an external-memory or incremental native wallet engine. The research summary no longer spreads all timestamps into a function call. Per-wallet conservation is checked from the actual emitted profile's exact integer flow buckets against source rows; aggregate profile totals must match independently computed Rust totals. The report includes both totals and large-wallet diagnostics. The separate bounded native receipt scope and 50,000-record native wallet guard remain unchanged and explicitly reported.
+
+Use a fresh v2 baseline: v1 artifact/implementation hashes and frozen cohort membership cannot be mixed with v2. Preserve the v1 outputs for provenance. The seven-day clock restarts at the new cohort selection. No changes to source SQLite, ZSTD archives, RPC, or trading. Full independent inventory, fees, transfer, USDC net accounting, and prospective coverage remain unqualified.
+
+```sh
+node --check scripts/category5-stream.mjs
+node --test test/mi4-wallet.test.mjs test/mi4-fingerprint.test.mjs test/mi4-discovery.test.mjs test/mi4-history.test.mjs test/mi-disc4r1.test.mjs test/category5-wallet.test.mjs
+BASE="/srv/meme-radar/research/category5-stream-v2-$(date +%Y%m%d-%H%M%S)"
+node --max-old-space-size=4096 scripts/category5-stream.mjs capture --directory /srv/meme-radar/data/rust3 --root "$BASE" --max-trades 20000000 --native-span 500000
+```
+
+Check actual memory availability before running. Report must show zero canonical exclusions, exact population/partition and Rust/Node/profile flow reconciliation. New test fixtures are not AWS qualification; category5Green remains false. No new roadmap tasks.
