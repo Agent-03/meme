@@ -495,7 +495,7 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
             else if let Ok(job)=jobs.try_recv(){job}
             else if let Some(job)=durable{job}
             else{tokio::select!{biased;_=stop.changed()=>break,j=jobs.recv()=>match j{Some(j)=>j,None=>break},_=tokio::time::sleep(Duration::from_millis(250))=>continue}};
-        prefer_durable=!matches!(job,RpcJob::Truncated(_, _));
+        prefer_durable = !matches!(job,RpcJob::Truncated(_, _));
         if let RpcJob::Truncated(sig,slot)=&job{attempted.insert(format!("{sig}:{slot}"),at+Duration::from_secs(30));}
         if Instant::now()<next{
             tokio::select!{_=stop.changed()=>{m.update(|s|s.rpc_abandoned_on_stop+=1);break;},_=tokio::time::sleep_until(next)=>{}}
