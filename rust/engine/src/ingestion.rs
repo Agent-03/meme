@@ -562,7 +562,8 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
         match rpc_wire(&client,&settings.key,&job).await{
             Ok((wire,v))=>{
                 if let Some(item)=rpc_item(&job,&wire,&v,now()){
-                    m.update(|s|{s.rpc_success+=1;if targeted{s.wallet_target_success+=1;}if matches!(job,RpcJob::Oracle(_)){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}});
+                    m.update(|s|{s.rpc_success+=1;if targeted{s.wallet_target_success+=1;}
+                        if matches!(job,RpcJob::Oracle(_)){s.oracle_receipts+=1;if item.oracle.is_none(){s.oracle_rejected+=1;}}});
                     enqueue(&tx,&m,item).await?;
                 }else{
                     m.update(|s|{s.rpc_errors+=1;if targeted{s.wallet_target_errors+=1;}});
@@ -572,7 +573,8 @@ async fn rpc_worker(settings:Settings,mut jobs:mpsc::Receiver<RpcJob>,tx:mpsc::S
                 }
             }
             Err(reason)=>{
-                m.update(|s|{s.rpc_errors+=1;if targeted{s.wallet_target_errors+=1;}if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
+                m.update(|s|{s.rpc_errors+=1;if targeted{s.wallet_target_errors+=1;}
+                    if reason=="RPC_RATE_LIMITED"{s.rpc_rate_limited+=1;}});
                 if reason=="RPC_RATE_LIMITED"{next=Instant::now()+Duration::from_secs(60);}
                 if let RpcJob::Truncated(sig,slot)=&job{enqueue(&tx,&m,truncated_error(sig,*slot,reason)).await?;}
                 let identity=match &job{RpcJob::Transaction(sig)|RpcJob::Targeted(sig,_)|RpcJob::Truncated(sig,_)=>json!({"signature":sig}),RpcJob::Oracle(symbol)=>json!({"symbol":symbol})};
