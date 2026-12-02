@@ -55,7 +55,8 @@ def replay(db,cases,gap):
                 FROM event e JOIN trade t ON t.key=e.key WHERE e.signature=? AND e.slot=? AND e.program='pumpswap' AND json_extract(e.body,'$.payload')=?""",(sig,slot,payload)).fetchall()
             if len(matches)!=1:issues.append({"signature":sig,"reason":"CANONICAL_TRADE_MISSING_OR_AMBIGUOUS"});continue
             key,rid,body,*t,kind=matches[0];body=json.loads(body)
-            if body["fields"]!=f or kind!=r.r.a.AMM or not parent:raise ValueError("projected native event mismatch")
+            normalized={k:str(f[k]) if ty in ("u64","i64","i128") else f[k] for k,ty in g.s.EVENTS[e["name"]]["fields"]}
+            if body["fields"]!=normalized or kind!=r.r.a.AMM or not parent:raise ValueError("projected native event mismatch")
             ph=a.digest(bytes.fromhex(payload))
             if ph in REPAIRED:
                 if body.get("admission",{}).get("retrospectiveRepair") is not True:raise ValueError("repair provenance missing")
@@ -63,7 +64,7 @@ def replay(db,cases,gap):
             # A SellEvent may lack ix_name; derive only from independently
             # scoped native parent, never from price/counter residuals.
             if f.get("ix_name") not in (None,parent):raise ValueError("parent disagreement")
-            model_fields=f|{"ix_name":parent}
+            model_fields=normalized|{"ix_name":parent}
             step=r.trade_step(e["name"],slot,key,model_fields,tuple(t))
             pre=[ep[k]["pre"] for k in ("base","quote")]
             post=[ep[k]["post"] for k in ("base","quote")]
