@@ -9,6 +9,7 @@ pub mod liquidity;
 pub mod amm_economics;
 pub mod fee_research;
 mod reserve_research;
+pub mod sequential_research;
 mod token_identity;
 pub mod token_recovery;
 
