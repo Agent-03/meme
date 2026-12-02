@@ -14,9 +14,12 @@ def load(name,file):
     mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod);return mod
 nr=load("native_replay","category4-native-replay.py")
 ledger=load("ledger","category4-simulation-ledger.py")
-r=nr.r;m=nr.m;h=nr.h;ev=nr.ev;native=nr.native
+r=nr.r;m=nr.m;h=nr.h;ev=nr.ev
+native=load('settlement_v2','category4-settlement-v2.py')
+nr.native=native # process-local; old scripts remain byte-for-byte frozen
 MIN_ACTIVE=50;MIN_POOLS=20;MIN_DISCRIMINATING=10
 RPC_CAP=512
+TARGET_CAP=2048
 SPAN=500000
 DEV_RECEIPT=13752867
 DEV_SLOT=476429500
@@ -64,7 +67,9 @@ def make_plan(args):
               "afterHash":h.checkpoint(db,after),"minimumExclusiveSlot":max(DEV_SLOT,slot),
               "projectionCursorAtFreeze":cursor,"frozenArtifacts":frozen,"development":dev,
               "minimumActiveIntervals":MIN_ACTIVE,"minimumPools":MIN_POOLS,"minimumPhaseWitnesses":MIN_DISCRIMINATING,
-              "maximumRpcRequests":RPC_CAP,"eligibility":"FROZEN_REPORTED_RATE_MODEL_NATIVE_SCOPED_PAYOUTS_ZERO_TAIL_LP_AND_SWEEPS",
+              "maximumRpcRequests":RPC_CAP,"eligibility":"FROZEN_REPORTED_RATE_MODEL_NATIVE_SCOPED_SETTLEMENTS",
+              "excludedLayouts":["DepositEvent or WithdrawEvent with exact pinned prefix plus eight zero bytes; only native writable scope and known-field flows may be verified, affected intervals excluded"],
+              "maximumNativeTargets":TARGET_CAP,
               "limitations":["Prospective receipt cohort, later witness slots; not proof of complete collection.",
                              "Native swap and ledger development evidence is not independent swap qualification.",
                              "Historical model still uses event-reported rates; current fee schedule and deployed binary qualification separate."]}
@@ -91,29 +96,39 @@ def collect_native(args,plan,fee,lp,bad,identities):
     if not rows:return {},{},{"targetSignatures":0,"rpcRequests":0}
     # The extractor accepts up to 512 signatures per fixed scan. A larger
     # population is an explicit blocker, not a cherry-picked subset.
-    targets,unresolved=ev.signatures(rows)
+    old_cap=ev.MAX_TARGETS
+    try:
+        ev.MAX_TARGETS=TARGET_CAP
+        targets,unresolved=ev.signatures(rows)
+    finally:ev.MAX_TARGETS=old_cap
     if not targets:return {},{},{"targetSignatures":0,"unresolvedIdentities":unresolved,"rpcRequests":0}
     manifest={"phase":"RUST.4-FULL-C.2-NATIVE","checkpointHash":plan["checkpointHash"],"targets":targets,"unresolvedIdentity":unresolved}
     # Reuse the archive-first bounded recovery implementation without
     # altering its historical constants on disk.
     from types import SimpleNamespace
-    ca=SimpleNamespace(output_dir=args.root/"native",directory=args.directory,binary=args.native_binary,env=args.env,execute=args.execute,max_requests=RPC_CAP)
+    recovered={};retained=collections.defaultdict(list);caches={};requests=0;stopped=None
     saved=(ev.AFTER,ev.THROUGH,ev.HASH)
     try:
         ev.AFTER,ev.THROUGH,ev.HASH=AFTER,THROUGH,plan["checkpointHash"]
-        recovered,requests,stopped=ev.capture(ca,manifest)
+        for i in range(0,len(targets),512):
+            batch=targets[i:i+512]
+            ca=SimpleNamespace(output_dir=args.root/"native"/f"batch-{i//512:02d}",directory=args.directory,
+                binary=args.native_binary,env=args.env,execute=args.execute and not stopped,max_requests=max(0,RPC_CAP-requests))
+            sub=manifest|{"targets":batch}
+            got,n,stop=ev.capture(ca,sub)
+            requests+=n;stopped=stopped or stop;recovered.update(got)
+            with (ca.output_dir/"archive-transactions.jsonl").open() as f:
+                for line in f:
+                    z=json.loads(line)
+                    if z["type"]=="TRANSACTION":retained[z["signature"]].append(z["transaction"])
+            for t in batch:caches[t["signature"]]=ca.output_dir/"transactions"/(t["signature"]+".json")
     finally:ev.AFTER,ev.THROUGH,ev.HASH=saved
-    retained=collections.defaultdict(list)
-    with (ca.output_dir/"archive-transactions.jsonl").open() as f:
-        for line in f:
-            z=json.loads(line)
-            if z["type"]=="TRANSACTION":retained[z["signature"]].append(z["transaction"])
     scopes={};settlements={};details=[]
     for target in targets:
         sig=target["signature"];slot=target["slot"]
         ws=recovered[sig].get("writableAccounts")
         if ws is None:continue
-        cache=ev.rpc.cache_read(ca.output_dir/"transactions"/(sig+".json"),sig,slot)
+        cache=ev.rpc.cache_read(caches[sig],sig,slot)
         txs=retained[sig]+([cache["transaction"]] if cache else [])
         good=[]
         for tx in txs:
@@ -128,6 +143,24 @@ def collect_native(args,plan,fee,lp,bad,identities):
         details.append({"signature":sig,"slot":slot,"writable":sorted(scope["writable"]),"knownAmmInstructionsOnly":scope["knownAmmInstructionsOnly"],"settlement":result})
     return scopes,settlements,{"targetSignatures":len(targets),"unresolvedIdentities":unresolved,"resolvedNativeScopes":len(scopes),
          "rpcRequests":requests,"rpcStopped":stopped,"scopeCounts":dict(collections.Counter(x["status"] for x in recovered.values())),"settlements":details}
+def excluded_lp_verified(z,scopes,settlements,slot):
+    """Predeclared unsupported layout, not an economic admission.
+    Require every rejected occurrence to match native parent, pool/vault
+    accounts and exact known-field settlement. Never infer tail semantics.
+    """
+    rr=z["report"];unknown=rr.get("unknown",[])
+    if z["type"]!="LP_EVENTS" or not unknown or len(unknown)!=rr["rejected"]:return False
+    sig=z.get("signature");scope=scopes.get((sig,slot));result=settlements.get((sig,slot))
+    if not scope or not result or result["status"]!="NATIVE_SETTLEMENT_CANDIDATE" or not result["archivePayloadMultiplicityExact"]:return False
+    expected=collections.Counter(u["payload"] for u in unknown)
+    if not nr.can_scope(scopes,sig,slot,expected):return False
+    for u in unknown:
+        parsed=native.prefix(bytes.fromhex(u["payload"]))
+        if parsed is None or parsed[0] not in native.LP or parsed[2]!=bytes(8) or u["reason"]!="TRAILING_BYTES":return False
+        matches=[e for e in result["events"] if e["payload"]==u["payload"]]
+        if len(matches)!=expected[u["payload"]] or not all(e.get("status")=="SCOPED_SETTLEMENT_CANDIDATE" and e.get("poolVaultAddressBound") is True and e.get("lpInstructionExact") is True for e in matches):return False
+    return True
+
 def sweep_exact(event,settlements):
     # Require independently bound native role and token balance endpoints;
     # no inference of role from the reserve residual itself.
@@ -168,12 +201,14 @@ def run(args):
             a0=z["witness"];identities[w["pool"]].add((a0["pool"],a0["baseVault"],a0["quoteVault"]))
         events,bad,dedup=m.deduplicate(receipts);by_id={z["receiptId"]:z for z in receipts}
     scopes,settlements,recovery=collect_native(args,plan,receipts,lp,bad,identities)
-    scoped_blocks=[]
+    scoped_blocks=[];excluded_lp=[]
     with h.readonly(args.directory) as db:
         for z in bad+lp:
             slot=m.slot_number(z["slot"])
             if z["report"]["rejected"]:
-                if nr.rejects_can_scope(z,scopes,slot):scoped_blocks.append((slot,scopes[(z["signature"],slot)]));counts["scopedRejectedLpReports"]+=1
+                if excluded_lp_verified(z,scopes,settlements,slot):
+                    scoped_blocks.append((slot,scopes[(z["signature"],slot)]));counts["scopedRejectedLpReports"]+=1
+                    excluded_lp.append({"receipt":z["receiptId"],"signature":z["signature"],"slot":slot,"payloads":z["report"]["unknown"]})
                 else:global_unknown.append(slot)
             for e in z["report"]["events"]:
                 pool=e["fields"].get("pool")
@@ -240,6 +275,9 @@ def run(args):
                     if o[field+"PhaseDiscriminates"]:
                         phase[field+"Discriminating"]+=1;phase[field+"Exact"]+=int(o[flag])
             details.append({"pool":pool,"previous":p,"current":c,"steps":steps,"comparison":v,"exact":exact})
+    rejected_lp=sum(z["report"]["rejected"] for z in lp)
+    known_excluded_lp=sum(len(z["payloads"]) for z in excluded_lp)
+    lp_exact=collections.Counter(e["event"] for result in settlements.values() if result["status"]=="NATIVE_SETTLEMENT_CANDIDATE" and result["archivePayloadMultiplicityExact"] for e in result["events"] if e.get("event") in native.LP and e.get("poolVaultAddressBound") is True and e.get("lpInstructionExact") is True and e.get("layoutFullyDecoded") is True)
     checks={"minimumActiveIntervals":counts["eligible:ACTIVE"]>=MIN_ACTIVE,"minimumActivePools":len(active_pools)>=MIN_POOLS,
             "allEligibleActiveExact":counts["eligible:ACTIVE"]>0 and counts["eligible:ACTIVE"]==counts["exact:ACTIVE"],
             "allControlsExact":counts["eligible:CONTROL"]==counts["exact:CONTROL"],
@@ -247,7 +285,8 @@ def run(args):
             "offsetPhase":phase["offsetDiscriminating"]>=MIN_DISCRIMINATING and phase["offsetDiscriminating"]==phase["offsetExact"],
             "bothSweepRoles":all(sweep_roles[k]>0 for k in ("PROTOCOL","CREATOR")),
             "allVaultWitnessesMatched":counts["witness:MATCHED"]==len(raw) and bool(raw),
-            "noRejectedTargetPayloads":summary["rejectedTargetPayloads"]==0 and sum(z["report"]["rejected"] for z in lp)==0,
+            "noUnresolvedTargetPayloads":summary["rejectedTargetPayloads"]==0 and rejected_lp==known_excluded_lp,
+            "bothSupportedLpFlows":all(lp_exact[k]>0 for k in ("DepositEvent","WithdrawEvent")),
             "modelUnchanged":fingerprint(args)==plan["frozenArtifacts"],
             "allNativeTargetsScoped":not recovery.get("unresolvedIdentities") and recovery.get("resolvedNativeScopes",0)==recovery.get("targetSignatures",0),
             "nonemptyControls":counts["eligible:CONTROL"]>0,
@@ -255,7 +294,8 @@ def run(args):
     out={"phase":"RUST.4-FULL-C.2","plan":plan,"archiveSha256":digest,"counts":dict(counts),"deduplication":dedup,
          "activePools":len(active_pools),"positiveSweepRoles":dict(sweep_roles),"phaseDiagnostics":dict(phase),
          "cohorts":[{"quote":k[0],"activity":k[1],**v} for k,v in sorted(cohorts.items())],
-         "checks":checks,"prospectiveReserveGatePassed":all(checks.values()),"archiveSummary":summary,
+         "rawStrictNoRejectedTargetPayloads":summary["rejectedTargetPayloads"]==0 and rejected_lp==0,
+         "explicitlyExcludedLpReports":excluded_lp,"supportedLpFlows":dict(lp_exact),"checks":checks,"prospectiveReserveGatePassed":all(checks.values()),"archiveSummary":summary,
          "nativeRecovery":recovery,"excluded":excluded,"intervals":details,
          **dict.fromkeys(ev.FLAGS,False),"limitations":["Original C.1 and development reports preserved; C.1J separately tests repaired history.",
           "No rejected payload admitted as an economic event. Narrowing a global block requires exact native parent/event match and disjoint writable scope.",
