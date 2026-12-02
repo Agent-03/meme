@@ -86,7 +86,7 @@ def main():
     recovery=off["historicalRecovery"]
     supplemental={"historicalMigration":migration(reports["historicalMigration"]),"liveMigration":migration(reports["liveMigration"]),"independentCurveSimulation":curve_ok,"independentAmmSimulation":amm_ok,"networkFeeAndTipComponents":network_ok,"prospectiveReserveQualification":reserve_ok}
     consolidated=original|supplemental
-    extra={"frozenSourceAndBinariesUnchanged":frozen,"c10SustainedArchiveMemory":all(sustained[k] is True for k in ("arch8Passed","mem5mPassed","sustainedHardeningGatePassed","archiveOperationalGatePassed")),"fourMissingSwapsRecovered":len(recovery)==4 and all(x["nativeReceipt"] is not None and x["pendingRecovery"] is None and len(x["matches"])==1 and x["matches"][0]["state"] in ("CANONICAL","CANONICAL_TRADE") for x in recovery)}
+    extra={"frozenSourceAndBinariesUnchanged":frozen,"c10SustainedArchiveMemory":all(sustained[k] is True for k in ("arch8Passed","mem5mPassed","sustainedHardeningGatePassed","archiveOperationalGatePassed")),"fourMissingSwapsRecovered":len(recovery)==4 and len({(x["signature"],x["slot"]) for x in recovery})==3 and all(type(x["nativeReceipt"]) is int and x["pendingRecovery"] is None and len(x["matches"])==1 and x["matches"][0]["state"]=="TRADE" and x["matches"][0]["receipt"]==x["nativeReceipt"] for x in recovery) and len({x["matches"][0]["eventKey"] for x in recovery})==4}
     # Original positive-only AMM/curve/reserve flags never promoted.
     # Supplemental outcome/layout evidence has a different qualification
     # population, and inferred LP counter state is not independently anchored.
