@@ -8,6 +8,7 @@ pub mod activity;
 pub mod liquidity;
 pub mod amm_economics;
 pub mod fee_research;
+mod reserve_research;
 mod token_identity;
 pub mod token_recovery;
 

@@ -251,11 +251,18 @@ pub fn read_at(directory:&Path,q:Query,historical_at:Option<i64>)->Result<Option
         }
     }
     let markets:Vec<_>=groups.values().map(|v|series(v,asof,launch.as_ref())).collect();
-    let migration=migration::read(&tx,&q.mint,cursor,asof)?;tx.commit()?;
+    let migration=migration::read(&tx,&q.mint,cursor,asof)?;
+    // Optional research enrichment must not change the existing trade-derived model or suppress its results.
+    let account_reserve_candidates=match crate::reserve_research::read(&tx,directory,&q.mint,cursor,asof){
+        Ok(v)=>v,Err(e)=>{tracing::warn!(error=%e,"account reserve research unavailable");
+            json!({"status":"ACCOUNT_RESERVE_RESEARCH_UNAVAILABLE","accounts":[],"feeLiabilitiesVerified":false,
+                "spendableQuoteVerified":false,"coverageComplete":false,"executionReady":false})}
+    };
+    tx.commit()?;
     Ok(Some(json!({"phase":"RUST.7-PRODUCTION","scope":"OBSERVED_LIQUIDITY_INTELLIGENCE","mint":q.mint,"asOfMs":asof,
         "projectionCursor":cursor,"checkpointHash":hash,"canonicalRowid":rowid,"windowMs":WINDOW,"rowsRead":n,"rowBudget":LIMIT,
         "retrospective":historical_at.is_some(),"observationState":if n==0{"NO_RECENT_TRADE_EVIDENCE"}else{"OBSERVED"},
-        "series":markets,"migration":migration,"queryMs":started.elapsed().as_secs_f64()*1000.0,"coverageComplete":false,"executionReady":false,
+        "series":markets,"migration":migration,"accountReserveCandidates":account_reserve_candidates,"queryMs":started.elapsed().as_secs_f64()*1000.0,"coverageComplete":false,"executionReady":false,
         "reserveAdjustmentVerified":false,"feeScheduleVerified":false,"orderingVerified":false})))
 }
 #[cfg(test)]

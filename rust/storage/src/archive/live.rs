@@ -401,8 +401,13 @@ impl Reader{
     }
     pub fn legacy_boundary(&self)->i64{self.boundary}
     /// Real-evidence offline stress replay includes even zero-event receipts.
-    pub fn raw_live_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{self.read_live(cursor,true).map_err(convert)}
-    fn read_live(&self,cursor:i64,retain_all:bool)->Result<Vec<Receipt>>{
+    pub fn raw_live_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{self.read_live(cursor,true,1024).map_err(convert)}
+    /// Retrieve one live archived receipt using the same segment and raw hash checks as replay.
+    pub fn raw_live_receipt(&self,id:i64)->std::result::Result<Option<Receipt>,StorageError>{
+        if id<=self.boundary{return Ok(None);}
+        Ok(self.read_live(id-1,true,1).map_err(convert)?.into_iter().next().filter(|r|r.id==id))
+    }
+    fn read_live(&self,cursor:i64,retain_all:bool,record_limit:usize)->Result<Vec<Receipt>>{
         let Some(locator)=&self.locator else{return Ok(vec![]);};
         require(cursor>=self.boundary&&cursor>=0,"invalid replay cursor")?;
         // Anchor at a published locator watermark. Aggregate several small
@@ -411,8 +416,7 @@ impl Reader{
         let high=self.high_water()?;
         let mut cursor=cursor;let mut out=Vec::new();let mut weight=0_usize;
         let mut cache=self.cache.borrow_mut();
-        const REPLAY_RECORDS:usize=1024;
-        while out.len()<REPLAY_RECORDS&&cursor<high{
+        while out.len()<record_limit&&cursor<high{
             let p=locator.query_row("SELECT s.first_id,s.last_id,s.previous_id,s.previous_hash,s.digest,s.events,s.stored_bytes
                 FROM location l JOIN segment s ON s.first_id=l.segment_first WHERE l.id>?1 ORDER BY l.id LIMIT 1",
                 [cursor],pointer_row).optional()?.ok_or_else(||invalid("published locator range missing"))?;
@@ -425,7 +429,7 @@ impl Reader{
             }
             let s=cache.as_ref().expect("segment loaded");
             let after=cursor;
-            for r in s.records.iter().filter(|r|r.id>after as u64).take(REPLAY_RECORDS-out.len()){
+            for r in s.records.iter().filter(|r|r.id>after as u64).take(record_limit-out.len()){
                 require(r.id==cursor as u64+1&&r.id<=high as u64,"archive receipt discontinuity")?;
                 let p=Prepared::from_raw(r.raw.clone())?;
                 require(p.hash==hex::encode(r.sha),"replay hash mismatch")?;
@@ -457,7 +461,7 @@ impl EvidenceRead for Reader{
     }
     fn receipts_after(&self,cursor:i64)->std::result::Result<Vec<Receipt>,StorageError>{
         if cursor<self.boundary||self.locator.is_none(){let rows=self.legacy.receipts_after(cursor)?;if !rows.is_empty()||self.locator.is_none(){return Ok(rows);}}
-        self.read_live(cursor,false).map_err(convert)
+        self.read_live(cursor,false,1024).map_err(convert)
     }
 }
 
