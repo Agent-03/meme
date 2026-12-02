@@ -16,7 +16,11 @@ spec=importlib.util.spec_from_file_location("getter",HERE/"category4-fee-getter.
 g=importlib.util.module_from_spec(spec);spec.loader.exec_module(g)
 m=g.m;a=g.a;n=m.n
 SCHEMA=json.loads((HERE.parent/"rust/decoder/category4-swap-instructions.json").read_text())
-EVENTS=json.loads((HERE.parent/"rust/decoder/schema.json").read_text())["schemas"]["pumpswap"]
+EVENT_REGISTRY=json.loads((HERE.parent/"rust/decoder/schema.json").read_text())
+EVENTS=EVENT_REGISTRY["schemas"]["pumpswap"]
+EVENT_BLOB=EVENT_REGISTRY["blobs"]["pumpswap"]
+OPAQUE_LAYOUT="AUDIT_OBSERVED_OPAQUE_TAIL_8"
+OPAQUE_LENGTHS={"BuyEvent":{497,500,508,512,515},"SellEvent":{449}}
 ZERO="11111111111111111111111111111111"
 SYSTEM=ZERO
 MAX=2**64-1
@@ -32,12 +36,13 @@ def load_event(payload):
             for k,t in layout["fields"]:
                 if t=="string":
                     size=r.read("u32")
-                    if size>256:return None
+                    if size>1024:return None
                     fields[k]=r.take(size).decode("utf-8")
                 else:fields[k]=r.read(t)
-            if r.i!=len(payload):return None
+            tail=payload[r.i:]
+            if tail and (len(tail)!=8 or len(payload) not in OPAQUE_LENGTHS[name]):return None
         except (ValueError,UnicodeError):return None
-        return name,fields
+        return name,fields,{"schemaBlob":EVENT_BLOB,"layout":OPAQUE_LAYOUT if tail else None,"opaqueTailHex":tail.hex() if tail else None}
     return None
 def template(tx,w):
     if not a.rpc.identity(tx,w["signature"],w["slot"]):return None
@@ -83,21 +88,25 @@ def economics(base,raw,offset,supply,tiers,amount,buy,creator):
     payment=gross+sum(fees) if buy else gross-sum(fees)
     if not 0<gross<=MAX or not 0<payment<=MAX or not buy and gross>raw:return None
     return {"baseAmount":amount,"gross":gross,"rates":rr,"fees":fees,"payment":payment,"marketCapRaw":str(cap)}
+def message_keys(t):
+    roles=SCHEMA["instructions"][t["instruction"]]["accounts"];k=t["roles"];payer=k["user"]
+    rw=[k[r["name"]] for r in roles if r["writable"] and k[r["name"]]!=payer]
+    ro=[k[r["name"]] for r in roles if not r["writable"]]
+    keys=[payer]+rw+ro
+    if len(set(keys))!=len(keys) or len(keys)>32 or m.AMM not in ro or any(not a.key(x) for x in keys):raise ValueError("invalid simulation keys")
+    return keys,len(ro)
 def wire(t,amount,limit):
     # ONLY a zero-signature, zero-blockhash simulation message. No signed
     # transaction, exported wire, or sendTransaction code path.
     name=t["instruction"];roles=SCHEMA["instructions"][name]["accounts"];k=t["roles"]
     if name not in ("buy_v2","sell_v2") or not 0<amount<=MAX or not 0<=limit<=MAX:raise ValueError("unsupported simulation")
-    payer=k["user"];rw=[k[r["name"]] for r in roles if r["writable"] and k[r["name"]]!=payer]
-    ro=[k[r["name"]] for r in roles if not r["writable"]]
-    keys=[payer]+rw+ro
-    if len(set(keys))!=len(keys) or len(keys)>32 or m.AMM not in ro or any(not a.key(x) for x in keys):raise ValueError("invalid simulation keys")
+    keys,readonly=message_keys(t)
     data=bytes(SCHEMA["instructions"][name]["discriminator"])+struct.pack("<QQ",amount,limit)
-    msg=bytes([1,0,len(ro)])+g.shortvec(len(keys))+b"".join(n.decode(x) for x in keys)+bytes(32)
+    msg=bytes([1,0,readonly])+g.shortvec(len(keys))+b"".join(n.decode(x) for x in keys)+bytes(32)
     msg+=bytes([1,keys.index(m.AMM)])+g.shortvec(len(roles))+bytes(keys.index(k[r["name"]]) for r in roles)+g.shortvec(len(data))+data
     return base64.b64encode(bytes([1])+bytes(64)+msg).decode()
 def simulate(secret,encoded,keys,slot,index):
-    body=json.dumps({"jsonrpc":"2.0","id":index,"method":"simulateTransaction","params":[encoded,{"encoding":"base64","commitment":"confirmed","sigVerify":False,"replaceRecentBlockhash":True,"minContextSlot":slot,"accounts":{"encoding":"base64","addresses":keys}}]}).encode()
+    body=json.dumps({"jsonrpc":"2.0","id":index,"method":"simulateTransaction","params":[encoded,{"encoding":"base64","commitment":"confirmed","sigVerify":False,"replaceRecentBlockhash":True,"minContextSlot":slot,"innerInstructions":True,"accounts":{"encoding":"base64","addresses":keys}}]}).encode()
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self,*args,**kwargs):return None
     req=urllib.request.Request("https://mainnet.helius-rpc.com/?"+urllib.parse.urlencode({"api-key":secret}),data=body,headers={"Content-Type":"application/json"})
@@ -110,15 +119,16 @@ def simulate(secret,encoded,keys,slot,index):
         return ("SUCCESS",v["result"]) if isinstance(v.get("result"),dict) else ("INVALID_RESULT",None)
     except urllib.error.HTTPError as e:return "HTTP_"+str(e.code),None
     except (ValueError,TypeError,OSError):return "TRANSPORT_OR_RESPONSE_ERROR",None
-def event_from_logs(logs):
-    # Require successful, balanced runtime stack. Accept only direct AMM
-    # Program data, never strings printed by another program.
+def log_payloads(logs):
+    # Require a balanced, successful AMM invocation. Missing logs cannot
+    # establish execution scope, even when the RPC provides inner instructions.
     if not isinstance(logs,list) or len(logs)>2048:return None
-    stack=[];events=[]
+    stack=[];events=[];roots=[]
     for line in logs:
         if not isinstance(line,str):return None
         if line.startswith("Program ") and " invoke [" in line:
             p=line.split(" ");stack.append(p[1])
+            if len(stack)==1:roots.append(p[1])
         elif line.startswith("Program ") and line.endswith(" success"):
             p=line.split(" ")[1]
             if not stack or stack.pop()!=p:return None
@@ -126,9 +136,40 @@ def event_from_logs(logs):
         elif line.startswith("Program data: ") and stack and stack[-1]==m.AMM:
             try:b=base64.b64decode(line[14:],validate=True)
             except ValueError:return None
-            e=load_event(b)
-            if e:events.append(e)
-    return events[0] if not stack and len(events)==1 else None
+            if b[:8] in (bytes(EVENTS["BuyEvent"]["discriminator"]),bytes(EVENTS["SellEvent"]["discriminator"])):
+                if load_event(b) is None:return None
+                events.append(b)
+    return events if not stack and roots==[m.AMM] else None
+def event_from_logs(logs):
+    events=log_payloads(logs)
+    return load_event(events[0]) if events is not None and len(events)==1 else None
+def simulation_event(t,v):
+    logs=log_payloads(v.get("logs"))
+    if logs is None or len(logs)>1:return None
+    groups=v.get("innerInstructions")
+    if groups is None:
+        return (load_event(logs[0]),"SCOPED_LOG_ONLY") if len(logs)==1 else None
+    if not isinstance(groups,list) or len(groups)>1:return None
+    keys,_=message_keys(t);events=[]
+    for group in groups:
+        if not isinstance(group,dict) or group.get("index")!=0 or not isinstance(group.get("instructions"),list):return None
+        for ix in group["instructions"]:
+            if not isinstance(ix,dict):return None
+            if "programIdIndex" in ix:
+                idx=ix["programIdIndex"]
+                if type(idx)!=int or not 0<=idx<len(keys):return None
+                program=keys[idx]
+            else:program=ix.get("programId")
+            if program!=m.AMM:continue
+            data=n.decode(ix.get("data"))
+            if not data.startswith(n.CPI):continue
+            payload=data[len(n.CPI):]
+            if payload[:8] not in (bytes(EVENTS["BuyEvent"]["discriminator"]),bytes(EVENTS["SellEvent"]["discriminator"])):continue
+            if ix.get("stackHeight")!=2 or load_event(payload) is None:return None
+            events.append(payload)
+    if len(events)>1 or logs and events and logs!=events:return None
+    if events:return load_event(events[0]),"DIRECT_CPI_AND_LOG" if logs else "DIRECT_CPI"
+    return (load_event(logs[0]),"SCOPED_LOG_ONLY") if len(logs)==1 else None
 def context(t,result,extra):
     k=t["roles"];keys=list(k.values())+extra
     slot=result.get("context",{}).get("slot");values=result.get("value")
@@ -155,9 +196,9 @@ def compare(t,pre,post,pred):
     k=t["roles"];slot,by,ins,ub,uq,_=pre
     v=post.get("value",{});ss=post.get("context",{}).get("slot")
     if not isinstance(v,dict) or "err" not in v or v["err"] is not None:return {"status":"SIMULATION_REJECTED","slot":ss,"error":v.get("err") if isinstance(v,dict) else None,"logs":(v.get("logs") or [])[-12:] if isinstance(v,dict) else []}
-    e=event_from_logs(v.get("logs"))
+    e=simulation_event(t,v)
     if e is None:return {"status":"SIMULATION_EVENT_UNAVAILABLE","slot":ss}
-    name,f=e;buy=t["instruction"]=="buy_v2"
+    (name,f,layout),event_source=e;buy=t["instruction"]=="buy_v2"
     p=ins["accounts"];pf=p["pool"]["fields"];x=int(p["baseVault"]["amountRaw"]);y=int(p["quoteVault"]["amountRaw"])
     keys=list(by);vals=v.get("accounts")
     if not isinstance(vals,list) or len(vals)!=len(keys):return {"status":"POST_ACCOUNTS_UNAVAILABLE","slot":ss}
@@ -189,7 +230,10 @@ def compare(t,pre,post,pred):
         "poolBaseDelta":int(b["amountRaw"])-x==-sgn*amount,
         "poolQuoteDeltaConditional":int(q["amountRaw"])-y==sgn*pred["payment"]-bb,
         "counterDeltaConditional":pp["protocol_fees"]-pf["protocol_fees"]==dp and pp["creator_fees"]-pf["creator_fees"]==dc and pp["virtual_quote_reserves"]-pf["virtual_quote_reserves"]==-dp-dc}
-    return {"status":"MATCHED_STATE_SWAP_CANDIDATE" if all(checks.values()) else "SWAP_UNRECONCILED","slot":ss,"checks":checks,
+    exact=all(checks.values())
+    status=("MATCHED_STATE_KNOWN_FIELDS_ONLY" if layout["opaqueTailHex"] is not None else "MATCHED_STATE_SWAP_CANDIDATE") if exact else "SWAP_UNRECONCILED"
+    return {"status":status,"slot":ss,"checks":checks,"knownEconomicsExact":exact,
+            "eventLayout":layout,"eventSource":event_source,"eventLayoutFullyDecoded":layout["opaqueTailHex"] is None,
             "nativeEvent":f,"observedBuybackRaw":str(bb),"buybackIndependentVerified":False,
             "allTransactionCostsVerified":False}
 def candidate(row,cursor,preferred=None):
@@ -209,12 +253,14 @@ def candidate(row,cursor,preferred=None):
         parsed=load_event(bytes.fromhex(payload))
         if parsed is None or parsed[0]!=("BuyEvent" if side=="buy" else "SellEvent"):return None,"PINNED_EVENT_LAYOUT"
         if not a.key(mint) or not a.key(pool):return None,"ADDRESS_INVALID"
-        # Validate independently decoded event identities rather than accepting
-        # payload solely because the projected row matches the selector.
-        for k in ("pool","user","user_base_token_account","user_quote_token_account","protocol_fee_recipient"):
-            if parsed[1][k]!=f.get(k):return None,"PAYLOAD_IDENTITY"
+        # Reproduce the exact Rust NativeEvent representation, including the
+        # opaque suffix marker, before using an event as a template witness.
+        name,fields,layout=parsed
+        if b.get("name")!=name or b.get("program")!="pumpswap" or any(b.get(k)!=val for k,val in layout.items()):return None,"PROJECTED_LAYOUT_MISMATCH"
+        normalized={k:str(fields[k]) if ty in ("u64","i64","i128") else fields[k] for k,ty in EVENTS[name]["fields"]}
+        if normalized!=f:return None,"PAYLOAD_FIELDS_MISMATCH"
     except (ValueError,TypeError,KeyError,AttributeError):return None,"MALFORMED_EVENT"
-    return {"pool":pool,"mint":mint,"quoteMint":q,"side":side,"signature":sig,"slot":slot,"receipt":rid,"key":key,"fields":f,"payload":payload},None
+    return {"pool":pool,"mint":mint,"quoteMint":q,"side":side,"signature":sig,"slot":slot,"receipt":rid,"key":key,"fields":f,"payload":payload,"eventLayout":layout},None
 
 def selections(db,pools,cursor):
     """Fill at most two candidates per quote/side. Preferred pools first,
@@ -235,6 +281,7 @@ def selections(db,pools,cursor):
         seen.add(v["signature"]);sizes[group]+=1
         out.append(v|{"selectionSource":source})
         diag[source+":selected"]+=1
+        if v.get("eventLayout",{}).get("opaqueTailHex") is not None:diag[source+":selectedOpaqueTail"]+=1
     cols="t.key,e.signature,t.slot,t.receipt_id,e.body,t.mint,t.pair,t.side,t.quote_symbol"
     for w in pools:
         for side in ("buy","sell"):
@@ -248,7 +295,7 @@ def selections(db,pools,cursor):
     # Read a hard-bounded recent rowid window, not an unbounded search for a
     # passing result. Later RPC failures never change this frozen selection.
     if len(out)<8:
-        last=db.execute("SELECT coalesce(max(rowid),0) FROM trade").fetchone()[0]
+        last=db.execute("SELECT coalesce(max(rowid),0) FROM trade WHERE receipt_id<=?",(cursor,)).fetchone()[0]
         rows=db.execute("SELECT "+cols+""" FROM trade t JOIN event e ON e.key=t.key
             WHERE t.rowid>? AND t.rowid<=? AND t.receipt_id<=? AND t.price_kind='AMM_EXECUTION_PRICE'
             ORDER BY t.rowid DESC LIMIT 20000""",(max(0,last-20000),last,cursor))
@@ -261,7 +308,7 @@ def selections(db,pools,cursor):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument("--directory",type=Path,default=Path("/srv/meme-radar/data/rust3"));p.add_argument("--fee-report",type=Path,required=True)
-    p.add_argument("--output",type=Path,required=True);p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
+    p.add_argument("--output",type=Path,required=True);p.add_argument("--selection-report",type=Path,help="Reuse the original empty-run cursor for a reproducible corrected selection");p.add_argument("--env",type=Path,default=Path(".env"));p.add_argument("--execute",action="store_true");args=p.parse_args()
     if args.output.exists() or args.output.resolve().is_relative_to(args.directory.resolve()):p.error("unsafe output")
     prior=json.loads(args.fee_report.read_text())
     if prior["phase"]!="RUST.4-FULL-B.2" or prior["feeIdlBlob"]!=g.FEE_IDL:raise ValueError("wrong fee report")
@@ -273,6 +320,11 @@ def main():
     if len(pools)!=2 or {z["quoteMint"] for z in pools}!={m.SOL,m.USDC}:raise ValueError("need both quote witnesses")
     with a.h.readonly(args.directory) as db:
         cursor=db.execute("SELECT cursor FROM checkpoint WHERE id=1").fetchone()[0]
+        if args.selection_report is not None:
+            old=json.loads(args.selection_report.read_text())
+            if old["phase"]!="RUST.4-FULL-B.3R" or old["candidateCount"]!=0 or old["feeReportSha256"]!=a.digest(args.fee_report.read_bytes()) or old["projectionCursor"]>cursor:raise ValueError("wrong empty selection report")
+            cursor=old["projectionCursor"]
+            if a.h.checkpoint(db,cursor)!=old["checkpointHash"]:raise ValueError("selection checkpoint changed")
         checkpoint=a.h.checkpoint(db,cursor)
         rows,selection_diagnostics,selection_groups=selections(db,pools,cursor)
     if len(rows)>8:raise ValueError("sample limit")
@@ -313,16 +365,20 @@ def main():
             limit=pred["payment"] if buy else pred["payment"]
             encoded=wire(t,amount,limit)
         except (ValueError,KeyError,TypeError,AttributeError,OverflowError) as err:entry["status"]="PRECONDITION_UNAVAILABLE";entry["reason"]=str(err);continue
+        entry["simulationAttempted"]=True
         requests+=1;status,sim=simulate(secret,encoded,keys,slot,requests);entry["status"]=status
         if status in STOP:stop=status
         if status!="SUCCESS":continue
         entry["rawSimulation"]=sim;entry["verification"]=compare(t,pre,sim,pred);entry["status"]=entry["verification"]["status"]
-    out={"phase":"RUST.4-FULL-B.3R","selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
-         "candidateCount":len(rows),"simulationAttempts":sum("rawSimulation" in x for x in results),
+    out={"phase":"RUST.4-FULL-B.3S","selectionDiagnostics":selection_diagnostics,"selectionGroups":selection_groups,
+         "candidateCount":len(rows),"simulationAttempts":sum(x.get("simulationAttempted",False) for x in results),
+         "knownEconomicsExactCases":sum(x.get("verification",{}).get("knownEconomicsExact",False) for x in results),
          "auditStatus":"NO_ELIGIBLE_CANDIDATES" if not rows else "CANDIDATES_EVALUATED" if args.execute else "PLAN_ONLY",
          "feeReportSha256":a.digest(args.fee_report.read_bytes()),"projectionCursor":cursor,"checkpointHash":checkpoint,
          "manifestSha256":a.digest(a.h.stable(rows)),"counts":dict(collections.Counter(x["status"] for x in results)),"rpcRequests":requests,"rpcStopped":stop,
          "results":results,**dict.fromkeys(a.FLAGS,False),"limitations":["Direct v2 standard-base amounts only; unsigned simulation using observed public accounts; no signing or submission.",
+           "Rust admitted opaque eight-byte suffix lengths are reproduced exactly; unknown fields remain uninterpreted. Such simulation cases can establish known-field parity only, not full layout qualification.",
+           "Original empty-run cursor can be reused; projected row population may still include later backfills. Not an independent holdout.",
            "Same slot plus exact event prestate/config/mint checks required. No claim of full bank-state equivalence across slots.",
            "Pool accounting conditional on native-observed buyback amount. No independent buyback or all-in cost qualification.",
            "Canonical legacy USDC issuer authorities are separately reported; initialized account/extension checks do not eliminate issuer risk. Missing accounts, failed simulations and mismatches retained."]}

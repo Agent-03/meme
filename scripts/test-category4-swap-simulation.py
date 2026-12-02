@@ -51,4 +51,58 @@ class Tests(unittest.TestCase):
             self.assertEqual(rows,[]);self.assertEqual(diag["recent:NON_RETAINED_ROUTE"],1)
             self.assertEqual(sum(x["selected"] for x in groups),0)
         db.close()
+    def event_fixture(self,name="BuyEvent",ix="buy_v2"):
+        import json
+        schema=m.EVENTS[name];payload=bytes(schema["discriminator"]);fields={}
+        pool=m.m.b58(bytes([7])*32)
+        for k,ty in schema["fields"]:
+            if ty=="pubkey":
+                val=pool if k=="pool" else m.ZERO
+                payload+=m.n.decode(val)
+            elif ty=="string":
+                val=ix;raw=val.encode();payload+=len(raw).to_bytes(4,"little")+raw
+            elif ty=="bool":val=False;payload+=bytes(1)
+            else:
+                val=0;payload+=bytes(int(ty[1:])//8)
+                if ty in ("u64","i64","i128"):val="0"
+            fields[k]=val
+        return pool,payload,fields
+    def test_opaque_tail_exact_rust_lengths(self):
+        for name,ix in (("BuyEvent","buy_v2"),("BuyEvent","buy_exact_quote_in_v2"),("SellEvent","")):
+            _,payload,_=self.event_fixture(name,ix)
+            self.assertIsNotNone(m.load_event(payload))
+            parsed=m.load_event(payload+bytes(range(8)))
+            self.assertIsNotNone(parsed)
+            self.assertEqual(parsed[2]["layout"],m.OPAQUE_LAYOUT)
+            self.assertEqual(parsed[2]["opaqueTailHex"],bytes(range(8)).hex())
+            self.assertIsNone(m.load_event(payload+b"x"))
+            self.assertIsNone(m.load_event(payload+bytes(9)))
+        _,payload,_=self.event_fixture("BuyEvent","weird")
+        self.assertIsNone(m.load_event(payload+bytes(8)))
+    def test_candidate_requires_full_projected_payload_parity(self):
+        import json
+        pool,payload,f=self.event_fixture()
+        b={"name":"BuyEvent","program":"pumpswap","schemaBlob":m.EVENT_BLOB,"payload":(payload+bytes(8)).hex(),"fields":f,"layout":m.OPAQUE_LAYOUT,"opaqueTailHex":bytes(8).hex()}
+        sig=m.m.b58(bytes([1])*64);mint=m.m.b58(bytes([2])*32)
+        def check():return m.candidate(("key",sig,10,20,json.dumps(b),mint,pool,"buy","SOL"),20)
+        self.assertIsNotNone(check()[0])
+        b["opaqueTailHex"]="01"*8
+        self.assertEqual(check()[1],"PROJECTED_LAYOUT_MISMATCH")
+        b["opaqueTailHex"]=bytes(8).hex();f["lp_fee"]="1"
+        self.assertEqual(check()[1],"PAYLOAD_FIELDS_MISMATCH")
+    def test_native_cpi_event_and_log_agreement(self):
+        _,payload,_=self.event_fixture()
+        roles=m.SCHEMA["instructions"]["buy_v2"]["accounts"]
+        k={r["name"]:m.m.b58(bytes([i+1])*32) for i,r in enumerate(roles)};k["program"]=m.m.AMM
+        t={"instruction":"buy_v2","roles":k};keys,_=m.message_keys(t)
+        logs=["Program "+m.m.AMM+" invoke [1]","Program "+m.m.AMM+" success"]
+        ix={"programIdIndex":keys.index(m.m.AMM),"data":m.m.b58(m.n.CPI+payload),"stackHeight":2}
+        v={"logs":logs,"innerInstructions":[{"index":0,"instructions":[ix]}]}
+        self.assertEqual(m.simulation_event(t,v)[1],"DIRECT_CPI")
+        logs.insert(1,"Program data: "+base64.b64encode(payload).decode())
+        self.assertEqual(m.simulation_event(t,v)[1],"DIRECT_CPI_AND_LOG")
+        ix["stackHeight"]=3
+        self.assertIsNone(m.simulation_event(t,v))
+        ix["stackHeight"]=2;logs[1]="Program data: "+base64.b64encode(payload[:-1]+b"\x01").decode()
+        self.assertIsNone(m.simulation_event(t,v))
 if __name__=="__main__":unittest.main()
