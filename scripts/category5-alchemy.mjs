@@ -343,13 +343,14 @@ function audit(root,out,nonceResearch=false){
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.
-function qualificationAudit(root,out,routing=false){
- const ctx=load(root,false),{dir,plan}=ctx,a=parentAudit(ctx,routing?'audit-inventory-v7.json':'audit-inventory-v6.json');
+function qualificationAudit(root,out,mode=false){
+ const latest=mode==='lifecycle',routing=mode===true;
+ const ctx=load(root,false),{dir,plan}=ctx,a=parentAudit(ctx,latest?'audit-inventory-v10.json':routing?'audit-inventory-v7.json':'audit-inventory-v6.json');
  need(out&&!fs.existsSync(path.join(dir,'.collector-lock')),'qualified frozen cohort and output required');
  const dest=path.resolve(out),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[plan.source,plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external audit path required');
  const c=canonical(plan),seen=new Map(plan.wallets.map(w=>[w,new Set()])),identities=new Map(),statuses={},reasons={},diagnostics=[];
- let tradeRows=0,participants=0,qualifiedParticipants=0;const routeRecords=[],nonceUnresolved=[];
+ let tradeRows=0,participants=0,qualifiedParticipants=0;const routeRecords=[],nonceUnresolved=[],remaining=[];
  const st=inspect(ctx,(wallet,item,proof)=>{
   const {sig,tx}=item,k=txKey(sig,tx.slot),observed=c.rows.get(wallet).get(k)??[];
   const hash=sha(json(ordered(tx)));
@@ -358,7 +359,7 @@ function qualificationAudit(root,out,routing=false){
   if(!observed.length)return;
   need(!seen.get(wallet).has(k),'duplicate canonical participant');
   seen.get(wallet).add(k);tradeRows+=observed.length;participants++;
-  const decoded=decodeTransactionEvents(tx),r=nativeRecord(tx,wallet,sig,tx.slot,observed,decoded,{nonceResearch:routing});
+  const decoded=decodeTransactionEvents(tx),r=nativeRecord(tx,wallet,sig,tx.slot,observed,decoded,{nonceResearch:latest?'lifecycle':routing});
   add(statuses,r.status);add(reasons,r.qualificationReason??'NO_REASON');
   if(['SINGLE_SWAP_CASH_FLOW_CANDIDATE','MEDIATED_SWAP_CASH_FLOW_CANDIDATE'].includes(r.status)){qualifiedParticipants++;return}
   if(r.status==='SWAP_WITH_EXTERNAL_TRANSFERS')return;
@@ -370,13 +371,31 @@ function qualificationAudit(root,out,routing=false){
     nonceUnresolved.push({wallet,signature:sig,slot:tx.slot,providerReceipt:proof,side:e?.fields.is_buy?'buy':'sell',fields:e?.fields??null,observedCash:r.walletAndTouchedTokenAccountsLamportDelta,networkFee:tx.meta.fee,outerInstructions:tx.transaction.message.instructions,innerInstructions:tx.meta.innerInstructions});
    }
   }
+  if(latest&&['LIFECYCLE_OUTER_EVIDENCE_INCOMPLETE','LIFECYCLE_TOKEN_EVIDENCE_INCOMPLETE','UNCLASSIFIED_DIRECT_INSTRUCTION','UNSUPPORTED_MEDIATED_VENUE','MULTIPLE_OUTER_INSTRUCTIONS'].includes(r.qualificationReason)){
+   const msg=tx.transaction.message,m=tx.meta,owned=new Set(r.balance?.tokenDeltas?.flatMap(t=>t.accounts.map(a=>a.address))??[]);
+   const changedAccounts=msg.accountKeys.flatMap((k,i)=>owned.has(k.pubkey)&&m.preBalances[i]!==m.postBalances[i]?[{address:k.pubkey,preLamports:String(m.preBalances[i]),postLamports:String(m.postBalances[i]),preTokenBalances:m.preTokenBalances.filter(b=>b.accountIndex===i),postTokenBalances:m.postTokenBalances.filter(b=>b.accountIndex===i)}]:[]);
+   const ixShape=i=>({program:i.programId,type:i.parsed?.type??null,depth:i.stackHeight??null,ownedAccountTouch:!!(i.accounts?.some(a=>owned.has(a))||Object.values(i.parsed?.info??{}).some(a=>owned.has(a))),parsed:i.parsed??null,...(!i.parsed?{accounts:i.accounts??[],data:i.data??null}:{})});
+   const outer=msg.instructions.map(ixShape),inner=(m.innerInstructions??[]).map(g=>({index:g.index,instructions:g.instructions.map(ixShape)}));
+   const events=decoded.events.filter(e=>e.fields.user===wallet&&(e.program==='pumpfun'&&e.name==='TradeEvent'||e.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(e.name))).map(e=>({program:e.program,name:e.name,fields:e.fields}));
+   const shapeIx=i=>({program:i.program,type:i.type,depth:i.depth,ownedAccountTouch:i.ownedAccountTouch});
+   const shape={reason:r.qualificationReason,side:observed.length===1?observed[0].side:null,outer:outer.map(shapeIx),inner:inner.map(g=>({index:g.index,instructions:g.instructions.map(shapeIx)})),changedAccountCount:changedAccounts.length};
+   remaining.push({shape,wallet,signature:sig,slot:tx.slot,providerReceipt:proof,feeLamports:m.fee,cashLamports:r.walletAndTouchedTokenAccountsLamportDelta,events,changedAccounts,outer,inner,preTokenBalances:m.preTokenBalances,postTokenBalances:m.postTokenBalances});
+  }
   diagnostics.push({shape:qualificationShape(tx,wallet,r,decoded,observed),witness:{wallet,signature:sig,slot:tx.slot,providerReceipt:proof}});
  });
  need(st.attempted===a.report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'qualification journal incomplete');
- need([...c.rows].every(([w,m])=>seen.get(w).size===m.size)&&participants===a.report.canonical.matchedParticipants&&tradeRows===a.report.canonical.matchedTradeRows&&qualifiedParticipants===a.report.canonicalQualification.qualifiedParticipants&&json(ordered(statuses))===json(ordered(a.report.canonicalQualification.statuses))&&json(ordered(reasons))===json(ordered(a.report.canonicalQualification.reasons)),'canonical qualification differs from frozen V6 audit');
+ need([...c.rows].every(([w,m])=>seen.get(w).size===m.size)&&participants===a.report.canonical.matchedParticipants&&tradeRows===a.report.canonical.matchedTradeRows&&qualifiedParticipants===a.report.canonicalQualification.qualifiedParticipants&&json(ordered(statuses))===json(ordered(a.report.canonicalQualification.statuses))&&json(ordered(reasons))===json(ordered(a.report.canonicalQualification.reasons)),'canonical qualification differs from selected frozen audit');
  const grouped=groupQualification(diagnostics);
  need(grouped.participantRecords===participants-qualifiedParticipants-(statuses.SWAP_WITH_EXTERNAL_TRANSFERS??0),'rejection partition mismatch');
  const result={version:'CATEGORY5-QUALIFICATION-DIAGNOSTICS-1',scope:'CANONICAL_PARTICIPANT_REJECTIONS_DIAGNOSTIC_ONLY',planSha256:ctx.planSha256,parentAuditSha256:a.hash,journalSha256:st.journalSha256,slotWindow:a.report.slotWindow,canonicalParticipants:participants,canonicalTradeRows:tradeRows,qualifiedParticipants,externalPaymentParticipants:statuses.SWAP_WITH_EXTERNAL_TRANSFERS??0,statuses,reasons,...grouped,auditRpcRequests:0,inventoryVerified:false,netProfitVerified:false,category5Green:false,limitations:['Shape counts are participant observations, not independent transactions. Issues can overlap and are descriptive, not sufficient qualification rules.','Root programs and nested venue calls are instruction evidence, not independent trader or route attribution. No accounting classifications changed.']};
+ if(latest){
+  need(a.report.accountingExperiment?.version==='CATEGORY5-MEDIATED-LIFECYCLE-1'&&a.report.accountingExperiment.journalSha256===st.journalSha256,'V10 journal binding changed');
+  const groups=new Map();
+  for(const r of remaining){const k=json(r.shape),g=groups.get(k)??{shape:r.shape,count:0,example:{wallet:r.wallet,signature:r.signature,slot:r.slot,providerReceipt:r.providerReceipt}};g.count++;groups.set(k,g)}
+  const targets=['LIFECYCLE_OUTER_EVIDENCE_INCOMPLETE','LIFECYCLE_TOKEN_EVIDENCE_INCOMPLETE','UNCLASSIFIED_DIRECT_INSTRUCTION','UNSUPPORTED_MEDIATED_VENUE','MULTIPLE_OUTER_INSTRUCTIONS'];
+  need(remaining.length===targets.reduce((n,k)=>n+(reasons[k]??0),0),'target diagnostic partition mismatch');
+  result.version='CATEGORY5-REMAINING-QUALIFICATION-1';result.remainingResearch={count:remaining.length,groups:[...groups.values()].sort((a,b)=>b.count-a.count),records:remaining,accountingChanged:false};
+ }
  if(routing){
   need(a.report.accountingExperiment?.journalSha256===st.journalSha256,'V7 journal binding changed');
   const groups=new Map();
@@ -385,7 +404,7 @@ function qualificationAudit(root,out,routing=false){
  }
  immutable(dest,result);
  const topByReason=grouped.reasons.map(g=>({reason:g.reason,shapes:grouped.shapes.filter(h=>h.shape.reason===g.reason).slice(0,3)}));
- console.log(JSON.stringify({...result,shapes:undefined,shapeCount:grouped.shapes.length,topByReason:routing?undefined:topByReason,routingResearch:routing?{...result.routingResearch,records:undefined,nonceUnresolved:nonceUnresolved.slice(0,1)}:undefined},null,2));
+ console.log(JSON.stringify({...result,shapes:undefined,shapeCount:grouped.shapes.length,topByReason:routing||latest?undefined:topByReason,remainingResearch:latest?{count:remaining.length,groupCount:result.remainingResearch.groups.length,topGroups:grouped.reasons.map(g=>({reason:g.reason,groups:result.remainingResearch.groups.filter(h=>h.shape.reason===g.reason).slice(0,2)})).filter(g=>g.groups.length)}:undefined,routingResearch:routing?{...result.routingResearch,records:undefined,nonceUnresolved:nonceUnresolved.slice(0,1)}:undefined},null,2));
 }
 
 function selectTargets(report,n,selection=BACKFILL_ALL){
@@ -700,5 +719,5 @@ function selfTest(){
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='audit-mediated')audit(args[0],args[1],true);else if(cmd==='audit-mediated-buy-sell')audit(args[0],args[1],'buy-sell');else if(cmd==='audit-lighthouse')audit(args[0],args[1],'clock');else if(cmd==='audit-lifecycle')audit(args[0],args[1],'lifecycle');else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='routing-audit')qualificationAudit(args[0],args[1],true);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|audit-mediated|audit-mediated-buy-sell|audit-lighthouse|audit-lifecycle|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|routing-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='audit-mediated')audit(args[0],args[1],true);else if(cmd==='audit-mediated-buy-sell')audit(args[0],args[1],'buy-sell');else if(cmd==='audit-lighthouse')audit(args[0],args[1],'clock');else if(cmd==='audit-lifecycle')audit(args[0],args[1],'lifecycle');else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='routing-audit')qualificationAudit(args[0],args[1],true);else if(cmd==='remaining-audit')qualificationAudit(args[0],args[1],'lifecycle');else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|audit-mediated|audit-mediated-buy-sell|audit-lighthouse|audit-lifecycle|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|routing-audit|remaining-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
