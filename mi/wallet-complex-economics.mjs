@@ -41,12 +41,25 @@ export function complexEconomics(tx,wallet,r,decoded,observed){
   if(![TOKEN,T22].includes(i.programId))continue;
   if(!['transfer','transferChecked','transferCheckedWithFee'].includes(type)){tokenIssues.push(issue(n,'NON_TRANSFER_TOKEN_OPERATION',refs));continue}
   const x=stable.get(z.source),y=stable.get(z.destination),checked=type!=='transfer',amount=checked?z.tokenAmount?.amount:z.amount,explicit=type==='transferCheckedWithFee',fee=explicit?z.feeAmount?.amount:'0';
-  if(!x||!y||z.source===z.destination||x.mint!==y.mint||x.program!==i.programId||y.program!==i.programId||x.decimals!==y.decimals||!raw(amount)||!raw(fee)||BigInt(amount)<=0n||BigInt(fee)>BigInt(amount)||checked&&(z.mint!==x.mint||z.tokenAmount?.decimals!==x.decimals)||explicit&&(i.programId!==T22||z.feeAmount.decimals!==x.decimals)||!key(z.authority)||!idx.has(z.authority)){
-   tokenIssues.push(issue(n,'UNPROVEN_TRANSFER_ENDPOINT_OR_QUANTITY',refs));continue;
+  // Some successful parsed CPI transfers encode the authority twice:
+  // multisigAuthority and one identical signer. Preserve that representation
+  // without inferring a multisig configuration or ownership relationship.
+  const directAuthority=z.authority!==undefined&&z.multisigAuthority===undefined&&z.signers===undefined;
+  const repeatedAuthority=z.authority===undefined&&Array.isArray(z.signers)&&z.signers.length===1&&z.signers[0]===z.multisigAuthority;
+  const authority=directAuthority?z.authority:repeatedAuthority?z.multisigAuthority:null;
+  let blocker=null;
+  if(!x||!y)blocker='TOKEN_ENDPOINT_NOT_STABLE';
+  else if(z.source===z.destination)blocker='SELF_TRANSFER_UNSUPPORTED';
+  else if(x.mint!==y.mint||x.program!==i.programId||y.program!==i.programId||x.decimals!==y.decimals)blocker='TOKEN_ENDPOINT_IDENTITY_CONFLICT';
+  else if(!raw(amount)||!raw(fee)||BigInt(amount)<=0n||BigInt(fee)>BigInt(amount))blocker='TOKEN_RAW_QUANTITY_INVALID';
+  else if(checked&&(z.mint!==x.mint||z.tokenAmount?.decimals!==x.decimals)||explicit&&(i.programId!==T22||z.feeAmount?.decimals!==x.decimals))blocker='TOKEN_CHECKED_QUANTITY_OR_FEE_CONFLICT';
+  else if(!key(authority)||!idx.has(authority))blocker='TOKEN_AUTHORITY_REPRESENTATION_UNSUPPORTED';
+  if(blocker){
+   tokenIssues.push({...issue(n,'UNPROVEN_TRANSFER_ENDPOINT_OR_QUANTITY',refs),blocker,source:z.source??null,destination:z.destination??null,sourcePrePresent:pre.has(z.source),sourcePostPresent:post.has(z.source),destinationPrePresent:pre.has(z.destination),destinationPostPresent:post.has(z.destination)});continue;
   }
   const debit=BigInt(amount),credit=debit-BigInt(fee);
   inc(ledger,z.source,-debit);inc(ledger,z.destination,credit);
-  legs.push({order:n.order,outer:n.outer,parentOrder:n.parent?.order??null,parentProgram:n.parent?.ix.programId??null,source:z.source,destination:z.destination,sourceOwner:x.owner,destinationOwner:y.owner,authority:z.authority,mint:x.mint,decimals:x.decimals,program:i.programId,encoding:type,debitRaw:amount,creditRaw:credit.toString(),explicitFeeRaw:fee});
+  legs.push({order:n.order,outer:n.outer,parentOrder:n.parent?.order??null,parentProgram:n.parent?.ix.programId??null,source:z.source,destination:z.destination,sourceOwner:x.owner,destinationOwner:y.owner,authority,...(repeatedAuthority?{authorityEncoding:'REPEATED_SINGLE_SIGNER'}:{}),mint:x.mint,decimals:x.decimals,program:i.programId,encoding:type,debitRaw:amount,creditRaw:credit.toString(),explicitFeeRaw:fee});
  }
  const balanceRows=[...stable].map(([account,b])=>({account,owner:b.owner,mint:b.mint,decimals:b.decimals,program:b.program,preRaw:b.preRaw,postRaw:b.postRaw,observedDeltaRaw:b.delta.toString(),transferDeltaRaw:(ledger.get(account)??0n).toString(),residualRaw:(b.delta-(ledger.get(account)??0n)).toString(),lamportDelta:lam(account).toString()}));
  const balances=new Map(balanceRows.map(b=>[b.account,b]));
@@ -64,7 +77,7 @@ export function complexEconomics(tx,wallet,r,decoded,observed){
  const explicitFees=legs.filter(l=>l.encoding==='transferCheckedWithFee').map(l=>({...l,endpointReconciled:exactLeg(l)}));
  // Ordinary Token-2022 instructions may omit withheld fees. A residual is
  // only a candidate, never a fee admission without historical mint state.
- const implicitCandidates=balanceRows.filter(b=>b.program===T22&&BigInt(b.residualRaw)<0n&&legs.some(l=>l.destination===b.account&&l.encoding!=='transferCheckedWithFee')).map(b=>({account:b.account,mint:b.mint,unexplainedShortfallRaw:(-BigInt(b.residualRaw)).toString(),feeVerified:false}));
+ const implicitCandidates=balanceRows.filter(b=>b.program===T22&&BigInt(b.residualRaw)<0n&&legs.some(l=>l.destination===b.account&&l.encoding!=='transferCheckedWithFee')).map(b=>({account:b.account,mint:b.mint,unexplainedShortfallRaw:(-BigInt(b.residualRaw)).toString(),unresolvedTokenOperationsTouchAccount:tokenIssues.filter(i=>i.accounts.includes(b.account)).map(i=>i.order),feeVerified:false}));
  const eventRows=[],used=new Set(),allEvents=decoded.events.filter(trade),eventMultiplicity=new Map();
  for(const e of allEvents){const k=JSON.stringify([e.program,e.payload]);eventMultiplicity.set(k,(eventMultiplicity.get(k)??0)+1)}
  for(const [eventIndex,e] of allEvents.entries()){

@@ -50,3 +50,11 @@ test('nonpayer flat intermediary has an exact event leg but no cycle or wallet-p
  msg.accountKeys[0].signer=true;msg.accountKeys[ti].signer=false;
  const v=complexEconomics(tx,w,r,decoded,observed);assert.equal(v.intermediary.status,'RECONCILED_FLAT_INTERMEDIARY_ACTIVITY');assert.equal(v.cycle.status,'UNRESOLVED');assert.equal(v.netProfitVerified,false);
 });
+
+test('repeated single signer authority is preserved; mismatched and ambiguous authority representations fail closed',()=>{
+ const {tx,r,decoded,observed,nested}=fixture(),z=nested[6].parsed.info,run=()=>complexEconomics(tx,w,r,decoded,observed);
+ delete z.authority;z.multisigAuthority=w;z.signers=[w];
+ const v=run();assert.equal(v.cycle.status,'EXACT_OBSERVED_SOL_CYCLE');assert.equal(v.graph.transfers.find(l=>l.source===b).authorityEncoding,'REPEATED_SINGLE_SIGNER');
+ z.signers=[pool];const mismatch=run();assert.notEqual(mismatch.cycle.status,'EXACT_OBSERVED_SOL_CYCLE');assert.ok(mismatch.graph.tokenIssues.some(i=>i.blocker==='TOKEN_AUTHORITY_REPRESENTATION_UNSUPPORTED'));
+ z.signers=[w];z.authority=w;assert.notEqual(run().cycle.status,'EXACT_OBSERVED_SOL_CYCLE');
+});
