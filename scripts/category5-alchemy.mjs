@@ -463,6 +463,84 @@ function auditBackfill(root,out){
  console.log(JSON.stringify({...report,targets:targets.map(({replay,...t})=>({...t,replay:replay&&Object.fromEntries(Object.entries(replay).filter(([k])=>!['outcomes','positions','originalSalesComparison'].includes(k)).map(([k,v])=>[k,k==='paymentRecovery'?{...v,comparisons:undefined}:v]))}))},null,2));
 }
 
+// Consolidate original strict sale identities only. Supplementary scenarios
+// are kept on the same identity, never added to cohort sensitivity totals.
+const saleIdentity=(wallet,o)=>json([wallet,o.signature,o.slot,o.transactionIndex,o.account,o.mint,o.quantityRaw,o.proceedsLamports]);
+const saleKey=(wallet,o)=>json([wallet,o.signature,o.slot,o.account,o.mint]);
+const FULL='FULL_KNOWN_ACCOUNT_FIFO';
+function mergeStrictSale(entry,wallet,o,source){
+ need(saleIdentity(wallet,entry.original)===saleIdentity(wallet,o),'consolidated sale identity mismatch');
+ need(['FULL_KNOWN_ACCOUNT_FIFO','MIXED_UNKNOWN_BASIS','UNKNOWN_BASIS'].includes(o.classification),'invalid sale classification');
+ if(o.classification!==FULL){need(entry.strict.classification!==FULL,'previously matched sale lost');return}
+ need(typeof o.conditionalPnlLamports==='string'&&/^-?\d+$/.test(o.conditionalPnlLamports)&&o.knownBasisQuantityRaw===o.quantityRaw&&o.unknownBasisQuantityRaw==='0'&&typeof o.knownConsumedCostLamports==='string'&&BigInt(o.proceedsLamports)-BigInt(o.knownConsumedCostLamports)===BigInt(o.conditionalPnlLamports),'invalid matched cost conservation');
+ if(entry.strict.classification===FULL)need(entry.strict.conditionalPnlLamports===o.conditionalPnlLamports,'previously matched sale P&L changed');
+ else {entry.strict=o;entry.strictSource=source}
+}
+function summarizeConsolidated(rows){
+ const matched=rows.filter(x=>x.strict.classification===FULL),pnl=matched.map(x=>BigInt(x.strict.conditionalPnlLamports)),holding=matched.map(x=>x.strict.holdingSeconds).filter(safe).sort((a,b)=>a-b);
+ const sum=(f)=>matched.length?matched.reduce((n,x)=>n+BigInt(x.strict[f]),0n).toString():null;
+ return {originalSales:rows.length,strictMatchedSales:matched.length,strictRecoveredSales:matched.filter(x=>x.original.classification!==FULL).length,strictUnknownSales:rows.filter(x=>x.strict.classification==='UNKNOWN_BASIS').length,strictMixedSales:rows.filter(x=>x.strict.classification==='MIXED_UNKNOWN_BASIS').length,paymentScenarioOnlySales:rows.filter(x=>x.strict.classification!==FULL&&x.paymentScenario).length,unresolvedUnderBoth:rows.filter(x=>x.strict.classification!==FULL&&!x.paymentScenario).length,conditionalMatchedPnlLamports:sum('conditionalPnlLamports'),matchedCostLamports:sum('knownConsumedCostLamports'),matchedProceedsLamports:sum('proceedsLamports'),positiveMatchedSales:pnl.filter(n=>n>0n).length,negativeMatchedSales:pnl.filter(n=>n<0n).length,flatMatchedSales:pnl.filter(n=>n===0n).length,holdingSecondsObserved:holding.length,medianQuantityWeightedLotAgeSeconds:holding.length?(holding[(holding.length-1)>>1]+holding[holding.length>>1])/2:null};
+}
+function consolidate(finalRoot,out){
+ const last=load(finalRoot),p=load(last.plan.parentRoot,false),a=parentAudit(p,last.plan.parentAuditFile);
+ need(last.plan.selection===BACKFILL_OPEN&&out,'usage: consolidate FINAL_OPENING_ROOT OUTPUT');
+ const dest=path.resolve(out),parent=fs.realpathSync(path.dirname(dest));
+ need(!fs.existsSync(dest)&&[p.dir,p.plan.source,p.plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external consolidation path required');
+ const checkJournal=(ctx,report)=>{
+  const st=inspect(ctx);
+  need(st.attempted===report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'consolidation journal incomplete');
+  return {attempts:st.attempted,journalSha256:st.journalSha256};
+ };
+ const baseJournal=checkJournal(p,a.report),sources=[],entries=new Map();
+ const baseSource={planSha256:p.planSha256,auditSha256:a.hash};
+ for(const w of a.report.wallets)for(const o of w.inventoryReplay?.outcomes??[]){
+  const k=saleKey(w.wallet,o);need(!entries.has(k),'duplicate original sale identity');
+  entries.set(k,{wallet:w.wallet,original:o,strict:o,strictSource:baseSource,paymentScenario:null});
+ }
+ const chain=[];
+ let ctx=last,expectedHash=null;
+ for(let depth=0;;depth++){
+  need(depth<=2,'consolidation ancestry depth exceeded');
+  const name=ctx.plan.selection===BACKFILL_OPEN?'backfill-audit.json':'backfill-audit-v3.json',b=fs.readFileSync(path.join(ctx.dir,name)),r=JSON.parse(b),hash=sha(b);
+  need((expectedHash===null||hash===expectedHash)&&r.planSha256===ctx.planSha256&&r.parentPlanSha256===p.planSha256&&r.parentAuditSha256===a.hash&&r.slotWindow.lower===ctx.plan.lowerSlot&&r.slotWindow.upper===p.plan.upperSlot&&Object.values(r.checks??{}).length===4&&Object.values(r.checks).every(x=>x===true)&&r.parentSaleComparison?.identityMismatches===0&&r.parentSaleComparison?.previouslyMatchedNowUnmatched===0&&r.parentSaleComparison?.previouslyMatchedChangedPnl===0,'unqualified consolidation source');
+  need(json(r.targets.map(({wallet,account,mint,unknownSales})=>({wallet,account,mint,unknownSales})))===json(ctx.plan.targets),'source target membership mismatch');
+  chain.unshift({report:r,source:{planSha256:ctx.planSha256,auditSha256:hash,...checkJournal(ctx,r)}});
+  if(ctx.plan.selection!==BACKFILL_OPEN)break;
+  expectedHash=ctx.plan.previousBackfillAuditSha256;ctx=load(ctx.plan.previousBackfillRoot);
+ }
+ for(const {report:r,source} of chain){
+  sources.push(source);
+  for(const t of r.targets){
+   need(t.usable&&t.derivationErrors===0&&t.ownerBarriers===0&&t.replay&&t.replay.continuityResets===0&&t.replay.partialEvidenceBarriers===0,'unqualified target replay');
+   const outcomes=new Map();
+   for(const o of t.replay.outcomes){
+    if(o.slot<p.plan.lowerSlot)continue;
+    const k=saleKey(t.wallet,o);need(!outcomes.has(k),'duplicate backfill sale');outcomes.set(k,o);
+   }
+   const original=[...entries.values()].filter(e=>e.wallet===t.wallet&&e.original.account===t.account&&e.original.mint===t.mint);
+   need(original.length===t.replay.originalSalesComparison.length,'original sale comparison incomplete');
+   for(const e of original){
+    const o=outcomes.get(saleKey(t.wallet,e.original));
+    need(o,'original sale absent from backfill');
+    mergeStrictSale(e,t.wallet,o,source);
+   }
+   for(const q of t.replay.paymentRecovery?.comparisons??[]){
+    if(!q.scenarioMatched)continue;
+    const e=entries.get(saleKey(t.wallet,q));
+    need(e&&q.identityMatched&&e.original.quantityRaw===q.quantityRaw&&e.original.classification!==FULL&&typeof q.includingPnlLamports==='string'&&typeof q.excludingPnlLamports==='string'&&BigInt(q.excludingPnlLamports)>=BigInt(q.includingPnlLamports),'invalid supplementary scenario identity');
+    if(e.paymentScenario)need(e.paymentScenario.includingPnlLamports===q.includingPnlLamports&&e.paymentScenario.excludingPnlLamports===q.excludingPnlLamports,'supplementary outcome changed');
+    e.paymentScenario={...q,source};
+   }
+  }
+ }
+ const rows=[...entries.values()],wallets=a.report.wallets.map(w=>({wallet:w.wallet,participantRole:participantRole(w.wallet),...summarizeConsolidated(rows.filter(e=>e.wallet===w.wallet))}));
+ const summary=summarizeConsolidated(rows);
+ const targetKeys=new Set(chain[0].report.targets.map(t=>json([t.wallet,t.account,t.mint])));
+ const targeted=summarizeConsolidated(rows.filter(e=>e.original.classification!==FULL&&targetKeys.has(json([e.wallet,e.original.account,e.original.mint]))));
+ const report={version:'CATEGORY5-CONSOLIDATED-SALES-1',scope:'FROZEN_ORIGINAL_STRICT_SALE_MEMBERSHIP_CONDITIONAL_ACCOUNT_FIFO_NOT_WALLET_NET_PROFIT',base:{...baseSource,...baseJournal,cohortSha256:p.plan.cohortSha256,slotWindow:a.report.slotWindow},sources,summary,targeted,selectedWallets:wallets.length,walletsWithMatchedSales:wallets.filter(w=>w.strictMatchedSales>0).length,wallets,rows,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Only original strict sale membership; no additional historical sales admitted. Supplemental payment scenarios may overlap original cohort sensitivity and are not additive to it.','Audit artifacts and raw journals validated; no independent provider coverage or full wallet ledger. Matched-sale P&L excludes unresolved inventory, other wallet flows and unallocated costs.','Holding time is quantity-weighted lot age per matched sale, summarized by median; not a complete holding-period distribution. No performance consistency or trader independence claim.']};
+ immutable(dest,report);console.log(JSON.stringify({...report,rows:undefined,wallets:wallets.filter(w=>w.originalSales>0)},null,2));
+}
+
 // A documented address is classified narrowly; every other address remains unresolved.
 // The role partition is supplementary. Do not mutate the activity cohort or prior audits.
 function roleAudit(root,out){
@@ -527,9 +605,17 @@ function selfTest(){
  assert.equal(openingTargets({targets:[openingFixture]}).length,1);
  assert.equal(openingTargets({targets:[{...openingFixture,replay:{...openingFixture.replay,paymentRecovery:{scenarioMatched:1}}}]}).length,0);
  assert.equal(openingTargets({targets:[{...openingFixture,replay:{...openingFixture.replay,targetTrace:{unqualifiedMovements:1,firstObservation:{preRaw:'10'}}}}]}).length,0);
+ const originalSale={signature:'s',slot:1,transactionIndex:0,account:'a',mint:'m',quantityRaw:'10',proceedsLamports:'120',classification:'UNKNOWN_BASIS'};
+ const entry={original:originalSale,strict:originalSale};
+ const recoveredSale={...originalSale,classification:FULL,knownBasisQuantityRaw:'10',unknownBasisQuantityRaw:'0',knownConsumedCostLamports:'100',conditionalPnlLamports:'20',holdingSeconds:5};
+ mergeStrictSale(entry,wallet,recoveredSale,{});
+ assert.equal(summarizeConsolidated([entry]).strictRecoveredSales,1);
+ assert.equal(summarizeConsolidated([entry]).conditionalMatchedPnlLamports,'20');
+ assert.throws(()=>mergeStrictSale(entry,wallet,{...recoveredSale,quantityRaw:'11'},{}));
+ assert.throws(()=>mergeStrictSale(entry,wallet,originalSale,{}));
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|consolidate|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
