@@ -39,11 +39,16 @@ test('AMM lifecycle admits exact nested seeded base opening and direct seeded qu
  const rename=(x,from,to)=>JSON.parse(JSON.stringify(x).replaceAll(from,to));
  {
   const seed='base-fixture',address=deriveSeed(seed),{tx,opts,roles}=rename(fixture(true,false,true),b,address),m=tx.meta,msg=tx.transaction.message,i=msg.accountKeys.findIndex(k=>k.pubkey===address),rent=1488440;
+  // Fund the synthetic payer before the transaction: the opening rent alone
+  // exceeds the original fixture's 1,000,000 lamport wallet balance.
+  m.preBalances[0]+=10000000;m.postBalances[0]+=10000000;
   m.preTokenBalances=m.preTokenBalances.filter(r=>r.accountIndex!==i);m.preBalances[i]=0;m.postBalances[i]=rent;m.postBalances[0]-=rent;
+  assert.ok(m.postBalances[0]>=0,'synthetic payer must remain solvent');
   const g=m.innerInstructions[0];g.instructions.unshift(parsed(SYS,2,'createAccountWithSeed',{base:wallet,source:wallet,newAccount:address,owner:TOKEN,seed,space:165,lamports:rent}),parsed(TOKEN,2,'initializeAccount3',{account:address,mint,owner:wallet}));logs(tx);
   const run=()=>inspectAmmWsol(tx,opts,roles,{lifecycle:true});assert.equal(inspectAmmWsol(tx,opts,roles).qualified,false);
   const r=run();assert.equal(r.qualified,true,r.reason);assert.equal(r.eventFeeReconciliation.baseLifecycle.rentDeltaLamports,String(rent));
   g.instructions[0].parsed.info.seed='wrong';assert.equal(run().qualified,false);
+  g.instructions[0].parsed.info.seed=seed;m.postBalances[0]=-1;assert.equal(run().reason,'AMM_ACCOUNT_EVIDENCE');
  }
  for(const buy of [true,false]){
   const seed='quote-fixture',address=deriveSeed(seed),{tx,opts,roles}=rename(fixture(buy,true,true),q,address),msg=tx.transaction.message,m=tx.meta,rent=1488440,venue=m.innerInstructions.at(-1).instructions;
