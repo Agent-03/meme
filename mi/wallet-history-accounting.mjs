@@ -106,7 +106,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
  const ix=msg.instructions;
  if(!Array.isArray(ix))return out;
  const direct=msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)&&ix.filter(i=>[PUMP,AMM].includes(i.programId)).length===1;
- if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
+ if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch,slotGuard:lighthouseSlotGuard});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
  const owned=new Set(r.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
  const wrapped=new Set(r.tokenDeltas.filter(t=>t.mint===SOL).flatMap(t=>t.accounts.map(a=>a.address)));
  // A parsed associated-account create can establish transient wrapped SOL
@@ -121,7 +121,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
   if(seeded.has(index)){administrative.push(seeded.get(index));continue}
-  if(nonceResearch==='clock'){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
+  if(['clock','lifecycle'].includes(nonceResearch)){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
   // Existing third-party ATA: successful idempotent check with no CPI.
   // Matching pre/post ownership is required; a later swap may change tokens
   // and lamports, but this instruction itself cannot fund an account.

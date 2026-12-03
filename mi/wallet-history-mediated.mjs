@@ -1,7 +1,8 @@
 // DISC.4: conservatively qualify one program-mediated native SOL Pump.fun swap.
 // No program, signer or fee payer is assumed to own another account.
 // The scope is a single asset account's observed cash flow, not entity profit.
-import {base58Decode} from './native-decoder.mjs';
+import {base58Decode,base58Encode} from './native-decoder.mjs';
+import {createHash} from 'node:crypto';
 const PUMP='6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 const AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
 const SYSTEM='11111111111111111111111111111111';
@@ -26,7 +27,7 @@ export function executionRoles(tx,wallet){
   transactionFeeLamports:safe(tx?.meta?.fee)?String(tx.meta.fee):null,
   feePaidByAssetAccount:account(keys[0])===wallet,commonOwnershipVerified:false};
 }
-export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,base,quote,nonceResearch=false}){
+export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,base,quote,nonceResearch=false,slotGuard=null}){
  const m=tx.meta,msg=tx.transaction.message,roles=executionRoles(tx,wallet);
  const fail=reason=>({qualified:false,reason,roles});
  if(event.program!=='pumpfun')return fail('UNSUPPORTED_MEDIATED_VENUE');
@@ -37,7 +38,26 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  if(!balance||balance.tokenEvidencePartial||!Array.isArray(balance.tokenDeltas)||balance.tokenDeltas.some(t=>t.mint!==change.mint&&t.delta!=='0'))return fail('TOKEN_EVIDENCE_INCOMPLETE');
  // No wrapped quote or rent changes in the first mediated qualification path.
  const owned=new Set(balance.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
- if(!owned.size||[...owned].some(a=>{const i=keys.indexOf(a);return i<0||!safe(m.preBalances[i])||m.preBalances[i]!==m.postBalances[i]}))return fail('OWNED_ACCOUNT_LAMPORT_CHANGE');
+ if(!owned.size||[...owned].some(a=>{const i=keys.indexOf(a);return i<0||!safe(m.preBalances[i])||!safe(m.postBalances[i])}))return fail('OWNED_ACCOUNT_LAMPORT_CHANGE');
+ const changed=[...owned].filter(a=>m.preBalances[keys.indexOf(a)]!==m.postBalances[keys.indexOf(a)]);
+ let lifecycle=null;
+ if(changed.length){
+  if(nonceResearch!=='lifecycle'||changed.length!==1||!roles.assetAccountSigner||!roles.feePaidByAssetAccount||change.mint===SOL||change.accounts.length!==1||change.accounts[0].address!==changed[0])return fail('OWNED_ACCOUNT_LAMPORT_CHANGE');
+  const address=changed[0],i=keys.indexOf(address),pre=m.preTokenBalances.filter(b=>b.accountIndex===i),post=m.postTokenBalances.filter(b=>b.accountIndex===i),acct=change.accounts[0];
+  const noCpi=j=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==j||Array.isArray(g.instructions)&&g.instructions.length===0);
+  const matches=msg.instructions.map((ix,index)=>({ix,index})).filter(({ix})=>ix.parsed?.info?.account===address||ix.parsed?.info?.newAccount===address);
+  if(matches.length!==1)return fail('LIFECYCLE_OUTER_EVIDENCE_INCOMPLETE');
+  const {ix,index}=matches[0],info=ix.parsed.info,tokenRow=side==='buy'?post[0]:pre[0],program=tokenRow?.programId;
+  if(![TOKEN,TOKEN22].includes(program)||tokenRow.owner!==wallet||tokenRow.mint!==change.mint||tokenRow.uiTokenAmount?.decimals!==change.decimals||!noCpi(index)||ix.stackHeight!==1)return fail('LIFECYCLE_TOKEN_EVIDENCE_INCOMPLETE');
+  if(side==='buy'){
+   if(ix.programId!==SYSTEM||ix.parsed.type!=='createAccountWithSeed'||info.source!==wallet||info.base!==wallet||info.owner!==program||typeof info.seed!=='string'||Buffer.byteLength(info.seed)>32||!safe(info.space)||info.space<165||!safe(info.lamports)||info.lamports<=0||m.preBalances[i]!==0||m.postBalances[i]!==info.lamports||pre.length!==0||post.length!==1||acct.preRaw!=='0'||acct.postRaw!==base||tokenRow.uiTokenAmount.amount!==base)return fail('LIFECYCLE_CREATE_PROOF_MISMATCH');
+   const derived=base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(info.seed)).update(base58Decode(program)).digest());
+   if(derived!==address)return fail('LIFECYCLE_SEED_MISMATCH');
+  }else{
+   if(ix.programId!==program||ix.parsed.type!=='closeAccount'||info.owner!==wallet||info.destination!==wallet||m.preBalances[i]<=0||m.postBalances[i]!==0||pre.length!==1||post.length!==0||acct.preRaw!==base||acct.postRaw!=='0'||tokenRow.uiTokenAmount.amount!==base)return fail('LIFECYCLE_CLOSE_PROOF_MISMATCH');
+  }
+  lifecycle={type:side==='buy'?'MEDIATED_SEEDED_ACCOUNT_CREATE_INTERNAL_RENT':'MEDIATED_ACCOUNT_CLOSE_INTERNAL_RENT',account:address,program,index,rentDeltaLamports:(BigInt(m.postBalances[i])-BigInt(m.preBalances[i])).toString()};
+ }
  // Opt-in research path, restricted to signed payer, canonical nonce,
  // unchanged owned account lamports, and explicit isolated outer payments.
  const administrative=[],externalTransfers=[];
@@ -53,6 +73,8 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
     administrative.push({type:'DURABLE_NONCE_ADVANCE_NO_BALANCE_CHANGE',account:info.nonceAccount});nonceAccepted=true;return false;
    }
   }
+  if(nonceAccepted&&lifecycle&&index===lifecycle.index){administrative.push(lifecycle);return false}
+  if(nonceAccepted&&lifecycle&&typeof slotGuard==='function'){const guard=slotGuard(tx,index);if(guard){administrative.push(guard);return false}}
   if(nonceAccepted&&ix.programId===SYSTEM&&ix.parsed?.type==='transfer'&&ix.stackHeight===1&&info?.source===wallet&&key(info.destination)&&info.destination!==wallet&&!owned.has(info.destination)&&info.destination!==administrative[0].account&&keys.includes(info.destination)&&safe(info.lamports)&&info.lamports>0&&noInner(index)){
    external+=BigInt(info.lamports);externalTransfers.push({destination:info.destination,lamports:String(info.lamports)});return false;
   }
@@ -61,17 +83,25 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  if(roots.length!==1)return fail('MULTIPLE_OUTER_INSTRUCTIONS');
  const {ix:root,index:rootIndex}=roots[0];
  if(!key(root.programId)||[PUMP,AMM,SYSTEM,TOKEN,TOKEN22,FEE].includes(root.programId)||root.stackHeight!==1||!Array.isArray(root.accounts)||!root.accounts.includes(wallet))return fail('UNSUPPORTED_EXECUTION_ROOT');
+ if(lifecycle&&(!nonceAccepted||!root.accounts.includes(lifecycle.account)||(side==='buy'?lifecycle.index>=rootIndex:lifecycle.index<=rootIndex)))return fail('LIFECYCLE_ORDER_MISMATCH');
  const groups=m.innerInstructions;
  if(!Array.isArray(groups)||groups.length!==1||groups[0].index!==rootIndex||!Array.isArray(groups[0].instructions))return fail('INNER_GROUP_INCOMPLETE');
  const instructions=groups[0].instructions;
  // The single trading CPI must be the first child of the outer executor.
  // Subsequent sibling calls may only be executor self-event emissions.
- const tradeIx=instructions[0];
+ let tradeOffset=0;
+ if(lifecycle&&side==='buy'){
+  const init=instructions[0],info=init?.parsed?.info;
+  if(init?.programId!==lifecycle.program||init.stackHeight!==2||init.parsed?.type!=='initializeAccount3'||info?.account!==lifecycle.account||info.owner!==wallet||info.mint!==change.mint)return fail('LIFECYCLE_INITIALIZATION_MISMATCH');
+  tradeOffset=1;
+ }
+ const tradeIx=instructions[tradeOffset];
  if(tradeIx?.programId!==PUMP||tradeIx.stackHeight!==2||!Array.isArray(tradeIx.accounts)||!tradeIx.accounts.includes(wallet)||!tradeIx.accounts.includes(change.mint))return fail('MISSING_NESTED_TRADE');
  const eventBytes=CPI+event.payload;
  let eventProof=0,baseTransfers=0,baseNet=0n,closed=false;
  const venueNativeTransfers=[];
- for(const ix of instructions.slice(1)){
+ if(lifecycle&&!tradeIx.accounts.includes(lifecycle.account))return fail('LIFECYCLE_TRADE_ACCOUNT_MISMATCH');
+ for(const ix of instructions.slice(tradeOffset+1)){
   if(ix.stackHeight===2){
    closed=true;
    if(ix.programId!==root.programId||!hex(ix)?.startsWith(CPI)||!Array.isArray(ix.accounts)||ix.accounts.some(a=>a===wallet||owned.has(a)))return fail('UNCLASSIFIED_EXECUTOR_SIBLING');
@@ -84,6 +114,7 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
   if([TOKEN,TOKEN22].includes(ix.programId)&&ix.parsed?.type==='transferChecked'&&info?.mint===change.mint&&raw(info.tokenAmount?.amount)&&info.tokenAmount.decimals===change.decimals){
    const source=owned.has(info.source),destination=owned.has(info.destination);
    if(source===destination||!key(info.source)||!key(info.destination)||source&&info.authority!==wallet)return fail('UNATTRIBUTED_TOKEN_TRANSFER');
+   if(lifecycle&&(ix.programId!==lifecycle.program||(source?info.source:info.destination)!==lifecycle.account))return fail('LIFECYCLE_TRANSFER_MISMATCH');
    const other=source?info.destination:info.source,otherIndex=keys.indexOf(other);
    const counterparty=[...(m.preTokenBalances||[]),...(m.postTokenBalances||[])].some(b=>b.accountIndex===otherIndex&&b.mint===change.mint&&key(b.owner)&&b.owner!==wallet);
    if(!counterparty)return fail('COUNTERPARTY_TOKEN_EVIDENCE_MISSING');
@@ -116,7 +147,7 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
    if(expectedCash<=0n)return fail('NONCE_RESEARCH_NONPOSITIVE_PROCEEDS');
    reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_SELL_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_SELL';
   }else{
-   if(!['buy-sell','clock'].includes(nonceResearch)||f.ix_name!=='buy_exact_quote_in'||f.quote_transfer_fee!=='0'||f.block0_fee!=='0')return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+   if(!['buy-sell','clock','lifecycle'].includes(nonceResearch)||f.ix_name!=='buy_exact_quote_in'||f.quote_transfer_fee!=='0'||f.block0_fee!=='0')return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
    const spend=BigInt(quote)+venueFees;
    const transfer=venueNativeTransfers[0];
    if(venueNativeTransfers.length!==1||transfer.source!==wallet||transfer.destination===wallet||!tradeIx.accounts.includes(transfer.destination)||BigInt(transfer.lamports)!==spend)return fail('NONCE_RESEARCH_BUY_VENUE_TRANSFER_MISMATCH');
@@ -125,9 +156,9 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
   }
   eventFeeReconciliation={grossQuoteLamports:quote,eventFeeLamports:f.fee,creatorFeeLamports:f.creator_fee,networkFeeLamports:fee.toString(),explicitExternalLamports:external.toString(),expectedCashLamports:expectedCash.toString(),...(side==='buy'?{venueSpendLamports:(BigInt(quote)+venueFees).toString(),venueTransfer:venueNativeTransfers[0]}:{})};
  }
- if(BigInt(cash)!==expectedCash||balance.walletNativeLamportDelta!==cash)return fail('EXACT_SOL_FLOW_MISMATCH');
+ if(BigInt(cash)!==expectedCash||(lifecycle?BigInt(balance.walletNativeLamportDelta)+BigInt(lifecycle.rentDeltaLamports)!==expectedCash:balance.walletNativeLamportDelta!==cash))return fail('EXACT_SOL_FLOW_MISMATCH');
  return {qualified:true,reason,roles,executor:root.programId,rootIndex,venueProgram:PUMP,...(nonceAccepted?{nonceResearch:true,administrative,externalTransfers,externalTransferLamports:external.toString(),eventFeeReconciliation}:{}),
-  baseTransferCount:baseTransfers,eventProofCount:eventProof,assetAccountCashFlowLamports:cash,
+  ...(lifecycle?{lifecycleResearch:lifecycle}:{}),baseTransferCount:baseTransfers,eventProofCount:eventProof,assetAccountCashFlowLamports:cash,
   participantNetworkFeeLamports:fee.toString(),thirdPartyNetworkFeeLamports:roles.feePaidByAssetAccount?'0':roles.transactionFeeLamports,
   externalEconomicCostsVerified:false,commonOwnershipVerified:false};
 }

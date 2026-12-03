@@ -446,3 +446,39 @@ test('opt-in Lighthouse admits only exact accountless slot upper bound',()=>{
  b[11]=5;b.writeBigUInt64LE(BigInt(x.slot-1),3);ix.data=base58Encode(b);assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');
  b.writeBigUInt64LE(BigInt(x.slot+1),3);ix.data=base58Encode(b);x.meta.innerInstructions.push({index:1,instructions:[{programId:zero}]});assert.equal(lighthouseSlotGuard(x,1),null);
 });
+
+test('mediated lifecycle proves seeded creation and closing rent without treating rent as trade cost',()=>{
+ const tokenProgram='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',seed='fixture',address=base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(seed)).update(base58Decode(tokenProgram)).digest());
+ for(const side of ['buy','sell']){
+  const buy=side==='buy',x=mediatedTx(buy?1:2,side),msg=x.transaction.message,m=x.meta,nonce=pk(19),sysvar='SysvarRecentB1ockHashes11111111111111111111',quote=buy?1000000000:1200000000,rent=2039280;
+  [msg.accountKeys[0],msg.accountKeys[1]]=[{pubkey:wallet,signer:true},{pubkey:pk(12),signer:false}];msg.accountKeys[2].pubkey=address;
+  const root=msg.instructions[0],g=m.innerInstructions[0];root.accounts=root.accounts.map(k=>k===token?address:k);g.instructions[0].accounts=g.instructions[0].accounts.map(k=>k===token?address:k);
+  const info=g.instructions[1].parsed.info;if(buy)info.destination=address;else info.source=address;
+  const rows=buy?m.postTokenBalances:m.preTokenBalances;rows[0].programId=tokenProgram;
+  if(buy){m.preTokenBalances.shift();m.preBalances[2]=0}else{m.postTokenBalances.shift();m.postBalances[2]=0}
+  m.postBalances[0]=m.preBalances[0]+(buy?-quote-3000-rent:quote-3000+rent)-m.fee;m.postBalances[1]=m.preBalances[1];
+  msg.accountKeys.push({pubkey:nonce,signer:false},{pubkey:sysvar,signer:false});m.preBalances.push(1000000,1);m.postBalances.push(1000000,1);
+  const ni={programId:zero,stackHeight:1,parsed:{type:'advanceNonce',info:{nonceAccount:nonce,nonceAuthority:wallet,recentBlockhashesSysvar:sysvar}}};
+  msg.instructions.unshift(ni);m.logMessages.unshift('Program '+zero+' invoke [1]','Program '+zero+' success');g.index=1;
+  const payload=encode('pumpfun','TradeEvent',{mint,user:wallet,is_buy:buy,ix_name:buy?'buy_exact_quote_in':'sell',sol_amount:quote,quote_mint:zero,quote_amount:quote,token_amount:1000000,fee:1000,creator_fee:2000,timestamp:NOW/1000+1});
+  g.instructions[2].data=base58Encode(Buffer.concat([Buffer.from('e445a52e51cb9a1d','hex'),payload]));
+  if(buy){
+   msg.instructions.splice(1,0,{programId:zero,stackHeight:1,parsed:{type:'createAccountWithSeed',info:{base:wallet,source:wallet,newAccount:address,owner:tokenProgram,seed,space:165,lamports:rent}}});g.index=2;
+   g.instructions[0].accounts.push(pk(15));
+   g.instructions.splice(2,0,{programId:zero,stackHeight:3,parsed:{type:'transfer',info:{source:wallet,destination:pk(15),lamports:quote+3000}}});
+   g.instructions.unshift({programId:tokenProgram,stackHeight:2,parsed:{type:'initializeAccount3',info:{account:address,mint,owner:wallet}}});
+   m.logMessages.splice(2,0,'Program '+zero+' invoke [1]','Program '+zero+' success');
+   m.logMessages.splice(5,0,'Program '+tokenProgram+' invoke [2]','Program '+tokenProgram+' success');
+   m.logMessages.splice(10,0,'Program '+zero+' invoke [3]','Program '+zero+' success');
+  }else{
+   msg.instructions.push({programId:tokenProgram,stackHeight:1,parsed:{type:'closeAccount',info:{account:address,owner:wallet,destination:wallet}}});
+   m.logMessages.push('Program '+tokenProgram+' invoke [1]','Program '+tokenProgram+' success');
+  }
+  const research=mode=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot,nonceResearch:mode});
+  assert.equal(research('clock').status,'ACCOUNT_CHANGES_ONLY');
+  const r=research('lifecycle');assert.equal(r.status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE',r.qualificationReason);
+  assert.equal(r.trade.cashLamports,String(buy?quote+3000+m.fee:quote-3000-m.fee));
+  assert.equal(r.mediated.lifecycleResearch.rentDeltaLamports,String(buy?rent:-rent));
+  m.postBalances[0]++;assert.equal(research('lifecycle').status,'ACCOUNT_CHANGES_ONLY');
+ }
+});

@@ -1,0 +1,5 @@
+# Category 5 — mediated account lifecycle experiment
+
+V9 validated on AWS: 42 tests passed, 35 additional strict direct buys and 35 more fully matched strict sales, 74 total; 290 sensitivity matches, 678 strict and 524 external candidates, 513 remaining canonical unqualified. BriL… conditional 539,828,305 lamports across 37 matches, no unknown strict sales in window. No net profit claim.
+
+V10 opt-in audit-lifecycle recognizes exactly one changed owned non-native account with canonical signed payer nonce, explicit seeded create funded at final account rent and exact nested initialization before buy, or full liquidation and outer close returning rent to same wallet. Match derived address, token program and owner/mint/balance proofs; exact nested token transfer, event and cash flow; exclude arbitrary outer instructions, allow exact Lighthouse slot guard under previous source-based rule; no transient wrapped SOL. Retain all V9 direct guard and mediated evidence unchanged, maintain previous replay modes and backfill parent. External payments remain separate. AWS validation pending; no RPC.
