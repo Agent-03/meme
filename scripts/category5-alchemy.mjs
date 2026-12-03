@@ -15,6 +15,11 @@ const VERSION='CATEGORY5-ALCHEMY-1',CU=100,MAX_BODY=32*1024*1024;
 const MAYHEM_VAULT='BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s';
 const ROLE_VERSION='CATEGORY5-ROLE-1',BACKFILL_ALL='UNKNOWN_BASIS_TOKEN_ACCOUNTS',BACKFILL_OTHER='UNKNOWN_BASIS_TOKEN_ACCOUNTS_EXCLUDING_DOCUMENTED_MAYHEM_V1';
 const isBackfill=selection=>[BACKFILL_ALL,BACKFILL_OTHER].includes(selection);
+const COHORT_ALL='FIRST_N_FROZEN_ACTIVITY_COHORT_NOT_PROFIT_RANKING',COHORT_OTHER='FIRST_N_FROZEN_ACTIVITY_COHORT_EXCLUDING_DOCUMENTED_MAYHEM_V1';
+function cohortMembers(cohort,selection,n){
+ need([COHORT_ALL,COHORT_OTHER].includes(selection),'unknown cohort selection');
+ return cohort.wallets.map(w=>w.wallet).filter(w=>selection!==COHORT_OTHER||w!==MAYHEM_VAULT).slice(0,n);
+}
 const participantRole=wallet=>wallet===MAYHEM_VAULT?'DOCUMENTED_PUMP_MAYHEM_SOL_VAULT':'UNRESOLVED_PARTICIPANT_ROLE';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const json=x=>JSON.stringify(x),read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
@@ -38,14 +43,17 @@ function verifyBaseline(base){
  return {report,cohort,hash:sha(b)};
 }
 function init(args){
- const [directory,baseline,root,walletCount='4',pages='2',requests='8',span='10000']=args;
- need(directory&&baseline&&root,'usage: init DIRECTORY BASELINE NEW_ROOT [WALLETS=4] [PAGES_PER_WALLET=2] [MAX_REQUESTS=8] [SLOT_SPAN=10000]');
+ const [directory,baseline,root,walletCount='4',pages='2',requests='8',span='10000',mode='all']=args;
+ need(['all','non-mayhem'].includes(mode),'mode must be all or non-mayhem');
+ const selection=mode==='non-mayhem'?COHORT_OTHER:COHORT_ALL;
+ need(directory&&baseline&&root,'usage: init DIRECTORY BASELINE NEW_ROOT [WALLETS=4] [PAGES_PER_WALLET=2] [MAX_REQUESTS=8] [SLOT_SPAN=10000] [all|non-mayhem]');
  const source=fs.realpathSync(directory),base=fs.realpathSync(baseline),dest=path.resolve(root),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&parent!==source&&!parent.startsWith(source+path.sep)&&parent!==base&&!parent.startsWith(base+path.sep),'new external evidence directory required');
  const {report,cohort,hash}=verifyBaseline(base),n=int(walletCount,1,64),p=int(pages,1,100),max=int(requests,1,512),width=int(span,1,1000000);
- need(max<=n*p&&max>=n,'request budget must allow one page per wallet and not exceed planned pages');
+ const wallets=cohortMembers(cohort,selection,n);
+ need(wallets.length===n&&max<=n*p&&max>=n,'wallet count or request budget exceeds selected cohort');
  const upper=cohort.cutoffSlot;need(safe(upper)&&upper>=width,'invalid historical slot bound');
- const plan={version:VERSION,source,baseline:base,cohortSha256:hash,baselineCursor:cohort.cursor,baselineCheckpointHash:cohort.checkpointHash,baselineSource:report.snapshot.source,selection:'FIRST_N_FROZEN_ACTIVITY_COHORT_NOT_PROFIT_RANKING',wallets:cohort.wallets.slice(0,n).map(w=>w.wallet),lowerSlot:upper-width+1,upperSlot:upper,maxPagesPerWallet:p,maxRequests:max,estimatedMaxCU:max*CU,pageSize:100,createdAt:new Date().toISOString()};
+ const plan={version:VERSION,source,baseline:base,cohortSha256:hash,baselineCursor:cohort.cursor,baselineCheckpointHash:cohort.checkpointHash,baselineSource:report.snapshot.source,selection,wallets,lowerSlot:upper-width+1,upperSlot:upper,maxPagesPerWallet:p,maxRequests:max,estimatedMaxCU:max*CU,pageSize:100,createdAt:new Date().toISOString()};
  fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
  immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
 }
@@ -59,7 +67,7 @@ function load(root,allowBackfill=true){
   int(plan.targets?.length,1,8);
   need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection))&&json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill target membership changed');
  }else{
-  need(plan.selection==='FIRST_N_FROZEN_ACTIVITY_COHORT_NOT_PROFIT_RANKING'&&Array.isArray(plan.wallets)&&plan.wallets.length>=1&&plan.wallets.length<=64&&json(plan.wallets)===json(v.cohort.wallets.slice(0,plan.wallets.length).map(w=>w.wallet)),'plan wallet membership changed');
+  need([COHORT_ALL,COHORT_OTHER].includes(plan.selection)&&Array.isArray(plan.wallets)&&plan.wallets.length>=1&&plan.wallets.length<=64&&json(plan.wallets)===json(cohortMembers(v.cohort,plan.selection,plan.wallets.length)),'plan wallet membership changed');
  }
  int(plan.maxPagesPerWallet,1,100);int(plan.maxRequests,1,512);need(plan.estimatedMaxCU===plan.maxRequests*CU&&plan.pageSize===100,'plan budget changed');
  return {dir,plan,planSha256:sha(planBytes),attempts:path.join(dir,'attempts')};
@@ -196,7 +204,7 @@ function audit(root,out){
   catch{e={status:'DERIVATION_ERROR'};}
   records.get(wallet).push({...e,wallet,signature:sig,slot:tx.slot,transactionIndex:tx.transactionIndex,providerReceipt:proof,canonicalRows:observed.length});
  });
- const wallets=[];
+ const wallets=[],canonicalQualification={statuses:{},reasons:{},qualifiedParticipants:0,qualifiedTradeRows:0};
  for(const [wallet,rows] of records){
   const state=st.states.get(wallet),observed=c.rows.get(wallet),present=new Set(rows.map(r=>txKey(r.signature,r.slot)));
   let matchedCanonical=0,missingCanonical=0,matchedRows=0,missingRows=0;
@@ -208,17 +216,20 @@ function audit(root,out){
    let r=rows[i];
    if(conflicts.has(txKey(r.signature,r.slot)))r=rows[i]={wallet,signature:r.signature,slot:r.slot,status:'CONFLICTING_PROVIDER_TRANSACTION'};
    add(statuses,r.status);if(r.qualificationReason)add(reasons,r.qualificationReason);
+   if(r.canonicalRows>0){add(canonicalQualification.statuses,r.status);add(canonicalQualification.reasons,r.qualificationReason??'NO_REASON');if(['SINGLE_SWAP_CASH_FLOW_CANDIDATE','MEDIATED_SWAP_CASH_FLOW_CANDIDATE'].includes(r.status)){canonicalQualification.qualifiedParticipants++;canonicalQualification.qualifiedTradeRows+=r.canonicalRows;}}
    direct+=Number(r.status==='SINGLE_SWAP_CASH_FLOW_CANDIDATE');mediated+=Number(r.status==='MEDIATED_SWAP_CASH_FLOW_CANDIDATE');usdc+=Number(!!r.usdcAccountFlow);
    failed+=Number(r.status==='FAILED_TRANSACTION');errors+=Number(r.status==='DERIVATION_ERROR');
   }
   const profile=nativeProfile(rows);
-  const inventoryReplay=state.terminal&&missingCanonical===0&&rows.every(r=>!['DERIVATION_ERROR','CONFLICTING_PROVIDER_TRANSACTION'].includes(r.status))?replayAccountInventory(rows):null;
-  wallets.push({wallet,pages:state.pages,providerTransactions:state.transactions,providerAddressWindowExhausted:state.terminal,ambiguousEnd:state.ambiguousEnd,remainingCursor:state.token!==null,matchedCanonical,missingCanonical,matchedRows,missingRows,conditionalProfile:profile,inventoryReplay,historyComplete:false,inventoryVerified:false,netProfitVerified:false});
+  const inventoryReplay=st.unresolved===0&&Object.keys(st.failures).length===0&&state.terminal&&missingCanonical===0&&rows.every(r=>!['DERIVATION_ERROR','CONFLICTING_PROVIDER_TRANSACTION'].includes(r.status))?replayAccountInventory(rows):null;
+  wallets.push({wallet,participantRole:participantRole(wallet),pages:state.pages,providerTransactions:state.transactions,providerAddressWindowExhausted:state.terminal,ambiguousEnd:state.ambiguousEnd,remainingCursor:state.token!==null,matchedCanonical,missingCanonical,matchedRows,missingRows,conditionalProfile:profile,inventoryReplay,historyComplete:false,inventoryVerified:false,netProfitVerified:false});
  }
- const result={version:VERSION,planSha256:ctx.planSha256,baseline:plan.baseline,cohortSha256:plan.cohortSha256,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},projectionReadCheckpoint:c.checkpoint,acquisition:{attempted:st.attempted,validPages:st.validPages,unresolvedAttempts:st.unresolved,failures:st.failures,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,providerParticipantTransactions:matched+extra,uniqueSignatureSlotPairs:identity.size,duplicateParticipantOccurrences:matched+extra-identity.size},canonical:{matchedParticipants:matched,missingParticipants:wallets.reduce((n,w)=>n+w.missingCanonical,0),additionalAddressTransactions:extra,matchedTradeRows:wallets.reduce((n,w)=>n+w.matchedRows,0),missingTradeRows:wallets.reduce((n,w)=>n+w.missingRows,0)},statuses,reasons,qualification:{direct,mediated,usdc,failed,derivationErrors:errors,conflictingTransactions:conflicts.size},wallets,checks:{validProviderPages:st.validPages>0,allSelectedWalletsObserved:wallets.every(w=>w.pages>0),allAddressWindowsExhausted:wallets.every(w=>w.providerAddressWindowExhausted),allKnownCanonicalParticipantsRecovered:wallets.every(w=>w.missingCanonical===0),zeroConflicts:conflicts.size===0,zeroDerivationErrors:errors===0},coverageComplete:false,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Separate compressed immutable provider page receipts; logical dedup by signature and slot, not physical dedup across provider pages. No copy of the canonical database or live archive.','Address-index results may omit token-account-only and off-index activity; terminal pagination is not independent proof of complete owned-account history.','Canonical join is current read-only projection bounded to baseline receipt and slot limits, not a historical database snapshot.','Conditional SOL accounting only; missing canonical observations invalidate inventory basis. No lifetime net profit, strategy or execution qualification.','CU estimate uses published per-method cost, not actual dashboard billing; provider account quota is independent of this local run cap.']};
+ const result={version:VERSION,selection:plan.selection,planSha256:ctx.planSha256,baseline:plan.baseline,cohortSha256:plan.cohortSha256,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},projectionReadCheckpoint:c.checkpoint,acquisition:{attempted:st.attempted,validPages:st.validPages,unresolvedAttempts:st.unresolved,failures:st.failures,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,providerParticipantTransactions:matched+extra,uniqueSignatureSlotPairs:identity.size,duplicateParticipantOccurrences:matched+extra-identity.size},canonical:{matchedParticipants:matched,missingParticipants:wallets.reduce((n,w)=>n+w.missingCanonical,0),additionalAddressTransactions:extra,matchedTradeRows:wallets.reduce((n,w)=>n+w.matchedRows,0),missingTradeRows:wallets.reduce((n,w)=>n+w.missingRows,0)},statuses,reasons,qualification:{direct,mediated,usdc,failed,derivationErrors:errors,conflictingTransactions:conflicts.size},wallets,checks:{validProviderPages:st.validPages>0,allSelectedWalletsObserved:wallets.every(w=>w.pages>0),allAddressWindowsExhausted:wallets.every(w=>w.providerAddressWindowExhausted),allKnownCanonicalParticipantsRecovered:wallets.every(w=>w.missingCanonical===0),zeroConflicts:conflicts.size===0,zeroDerivationErrors:errors===0},coverageComplete:false,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Separate compressed immutable provider page receipts; logical dedup by signature and slot, not physical dedup across provider pages. No copy of the canonical database or live archive.','Address-index results may omit token-account-only and off-index activity; terminal pagination is not independent proof of complete owned-account history.','Canonical join is current read-only projection bounded to baseline receipt and slot limits, not a historical database snapshot.','Conditional SOL accounting only; missing canonical observations invalidate inventory basis. No lifetime net profit, strategy or execution qualification.','CU estimate uses published per-method cost, not actual dashboard billing; provider account quota is independent of this local run cap.']};
  result.inventoryReplay={version:INVENTORY_VERSION,scope:'CONDITIONAL_ACCOUNT_LOCAL_NOT_COMPLETE_WALLET',walletsReplayed:wallets.filter(w=>w.inventoryReplay!==null).length};
  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','nonzeroOpeningAccounts','continuityResets','inventoryResets','partialEvidenceBarriers','ambiguousOrderBarriers'])result.inventoryReplay[k]=wallets.reduce((n,w)=>n+(w.inventoryReplay?.[k]??0),0);
  result.inventoryReplay.walletsWithMatchedSales=wallets.filter(w=>(w.inventoryReplay?.fullyMatchedSales??0)>0).length;
+ result.canonicalQualification=canonicalQualification;
+ result.addressWindowQualification={selectedWallets:wallets.length,terminalWallets:wallets.filter(w=>w.providerAddressWindowExhausted).length,nonemptyWallets:wallets.filter(w=>w.providerTransactions>0).length,replayedWalletsWithActivity:wallets.filter(w=>w.inventoryReplay&&w.providerTransactions>0).length,excludedFromInventoryReplay:wallets.filter(w=>w.inventoryReplay===null).map(w=>({wallet:w.wallet,pages:w.pages,providerTransactions:w.providerTransactions,terminal:w.providerAddressWindowExhausted,remainingCursor:w.remainingCursor,missingCanonical:w.missingCanonical})),note:'Partial histories remain acquisition observations only. Conditional account-local outcomes are not complete wallet economics.'};
  result.inventoryReplay.inventoryVerified=false;result.inventoryReplay.netProfitVerified=false;
  immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined},null,2));
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
@@ -355,6 +366,10 @@ function selfTest(){
  assert.equal(selectTargets(special,8,BACKFILL_OTHER)[0].wallet,wallet);
  assert.equal(participantRole(MAYHEM_VAULT),'DOCUMENTED_PUMP_MAYHEM_SOL_VAULT');
  assert.equal(participantRole(wallet),'UNRESOLVED_PARTICIPANT_ROLE');
+ const cohort={wallets:[{wallet:MAYHEM_VAULT},{wallet}]};
+ assert.deepEqual(cohortMembers(cohort,COHORT_ALL,2),[MAYHEM_VAULT,wallet]);
+ assert.deepEqual(cohortMembers(cohort,COHORT_OTHER,2),[wallet]);
+ assert.throws(()=>cohortMembers(cohort,'unrecognized',2));
  assert.throws(()=>validatePage(body([tx],null),{...ticket,wallet:'So11111111111111111111111111111111111111112'},{...plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS'},state));
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
