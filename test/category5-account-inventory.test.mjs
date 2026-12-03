@@ -42,3 +42,22 @@ test('external payments are separate scenarios with identical matched quantities
  records[0].externalNativeTransfers[0].lamports='20';records[0].walletAndTouchedTokenAccountsLamportDelta='-119';
  assert.equal(sensitivity(records).rejectedPaymentRecords,1);
 });
+
+test('target basis diagnostics identify unknown lot source without altering strict FIFO',()=>{
+ const a=rec(1,0,10,'buy','100','a');
+ const b=rec(2,10,20,null,'100','a',{qualificationReason:'EVENT_OR_BALANCE_PROOF_INCOMPLETE'});
+ const c=rec(3,20,25,'buy','50','a');
+ const d=rec(4,0,10,'buy','100','b');
+ const e=rec(5,25,0,'sell','300','a');
+ const rows=[a,b,c,d,e],plain=replay(rows),traced=replay(rows,{traceAccount:{account:'a',mint:'m'}});
+ assert.equal(traced.qualifiedBuys,3);assert.equal(traced.targetTrace.qualifiedBuys,2);
+ assert.equal(traced.targetTrace.unqualifiedMovements,1);
+ assert.equal(traced.targetTrace.firstObservation.preRaw,'0');
+ assert.equal(traced.outcomes[0].classification,'MIXED_UNKNOWN_BASIS');
+ assert.equal(traced.outcomes[0].unknownBasisOrigins[0].signature,'s2');
+ assert.equal(traced.outcomes[0].unknownBasisOrigins[0].quantityRaw,'20');
+ assert.equal(traced.outcomes[0].unknownBasisOrigins[0].qualificationReason,'EVENT_OR_BALANCE_PROOF_INCOMPLETE');
+ assert.equal(traced.conditionalMatchedPnlLamports,plain.conditionalMatchedPnlLamports);
+ const opening=replay([rec(1,10,0,'sell')],{traceAccount:{account:'a',mint:'m'}});
+ assert.equal(opening.outcomes[0].unknownBasisOrigins[0].reason,'NONZERO_FIRST_OBSERVED_BALANCE');
+});

@@ -1,0 +1,5 @@
+# Category 5 — targeted basis diagnostics
+
+Operator expanded backfill: 8/8 exhausted windows, 116 requests, 12/33 original sales recovered; zero missing overlaps or conflicting overlaps. 21 original sales remain unresolved across five target accounts. Recipient registry: Helius 305 transfers / 14,496,443 lamports, Astralane 82 / 31,100,026, unresolved 135 / 47,850,026. Exact documented recipient addresses only, not verified route or payment purpose.
+
+Before extending history, replay existing backfill with optional account-specific diagnostics: first observed balance, target-only qualified buys, unqualified movements, and the origin and quantity of unknown lots consumed in each sale. Preserve conservative FIFO and all original artifacts. The existing qualifiedBuys metric covers all accounts in the wallet records and must not be interpreted as target-specific. Compare original sale identity (signature, slot, account, mint, quantity, proceeds, index) and record previous matched-sale losses or revisions; never merge by aggregate counts alone. No RPC. AWS validation pending. Category 5 remains open.
