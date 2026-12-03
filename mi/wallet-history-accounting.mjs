@@ -52,6 +52,19 @@ function seededAccountSetup(ix,m,keys,wallet,swapIndex,owned){
  return accepted;
 }
 
+// Only exact source-decoded, accountless Lighthouse slot upper bounds.
+// Published source layout is not deployed executable verification.
+export function lighthouseSlotGuard(tx,index){
+ const m=tx?.meta,ix=tx?.transaction?.message?.instructions?.[index];
+ if(m?.err!==null||!Number.isSafeInteger(tx.slot)||tx.slot<0||ix?.programId!=='L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95'||ix.stackHeight!==1||!Array.isArray(ix.accounts)||ix.accounts.length!==0||ix.parsed!==undefined||typeof ix.data!=='string'||!Array.isArray(m.innerInstructions)||m.innerInstructions.some(g=>g.index===index&&(!Array.isArray(g.instructions)||g.instructions.length>0)))return null;
+ const b=base58Decode(ix.data);
+ // Borsh: AssertSysvarClock(15), Silent(0), Slot(0), u64 LE, <=(5).
+ if(!b||b.length!==12||b[0]!==15||b[1]!==0||b[2]!==0||b[11]!==5)return null;
+ const max=b.readBigUInt64LE(3);
+ if(BigInt(tx.slot)>max)return null;
+ return {type:'LIGHTHOUSE_ACCOUNTLESS_SLOT_UPPER_BOUND',maximumSlot:max.toString(),observedSlot:tx.slot,instructionIndex:index,deployedBinaryVerified:false};
+}
+
 export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonceResearch=false}){
  const m=tx?.meta,msg=tx?.transaction?.message;
  if(!m||!msg||tx.slot!==slot||tx.transaction.signatures?.[0]!==signature)return null;
@@ -108,6 +121,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
   if(seeded.has(index)){administrative.push(seeded.get(index));continue}
+  if(nonceResearch==='clock'){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
   // Existing third-party ATA: successful idempotent check with no CPI.
   // Matching pre/post ownership is required; a later swap may change tokens
   // and lamports, but this instruction itself cannot fund an account.

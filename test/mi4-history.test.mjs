@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {PROGRAMS,HeliusCollector} from '../mi/helius-collector.mjs';
 import {NATIVE_SCHEMAS} from '../mi/native-schema.mjs';
 import {base58Encode,base58Decode} from '../mi/native-decoder.mjs';
-import {deriveHistoryEvidence,reconstructHistory,historyFingerprint} from '../mi/wallet-history-accounting.mjs';
+import {deriveHistoryEvidence,reconstructHistory,historyFingerprint,lighthouseSlotGuard} from '../mi/wallet-history-accounting.mjs';
 import {externalPaymentEvidence} from '../mi/wallet-account-inventory.mjs';
 import {selectHistoryCohort,evaluateHistoryCohort} from '../mi/wallet-history-validation.mjs';
 import {WalletStore} from '../mi/wallet-store.mjs';
@@ -431,4 +431,18 @@ test('opt-in nonce exact quote buy needs exact independent nested SOL expenditur
  assert.equal(r.trade.cashLamports,'1000018000');assert.equal(externalPaymentEvidence(r).excludingLamports,'1000008000');
  group.instructions[2].parsed.info.lamports--;assert.equal(research('buy-sell').status,'ACCOUNT_CHANGES_ONLY');
  group.instructions[2].parsed.info.lamports++;m.postBalances[0]++;assert.equal(research('buy-sell').status,'ACCOUNT_CHANGES_ONLY');
+});
+
+test('opt-in Lighthouse admits only exact accountless slot upper bound',()=>{
+ const x=tx(1,'buy'),msg=x.transaction.message,b=Buffer.alloc(12);b[0]=15;b.writeBigUInt64LE(BigInt(x.slot+1),3);b[11]=5;
+ const ix={programId:'L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95',stackHeight:1,accounts:[],data:base58Encode(b)};
+ msg.instructions.push(ix);x.meta.logMessages.push('Program '+ix.programId+' invoke [1]','Program '+ix.programId+' success');
+ const research=()=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot,nonceResearch:'clock'});
+ assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ assert.equal(research().status,'SINGLE_SWAP_CASH_FLOW_CANDIDATE',research().qualificationReason);
+ assert.equal(lighthouseSlotGuard(x,1).maximumSlot,String(x.slot+1));
+ ix.accounts.push(wallet);assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');ix.accounts=[];
+ b[11]=4;ix.data=base58Encode(b);assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');
+ b[11]=5;b.writeBigUInt64LE(BigInt(x.slot-1),3);ix.data=base58Encode(b);assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');
+ b.writeBigUInt64LE(BigInt(x.slot+1),3);ix.data=base58Encode(b);x.meta.innerInstructions.push({index:1,instructions:[{programId:zero}]});assert.equal(lighthouseSlotGuard(x,1),null);
 });

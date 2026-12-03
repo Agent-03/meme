@@ -116,7 +116,7 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
    if(expectedCash<=0n)return fail('NONCE_RESEARCH_NONPOSITIVE_PROCEEDS');
    reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_SELL_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_SELL';
   }else{
-   if(nonceResearch!=='buy-sell'||f.ix_name!=='buy_exact_quote_in'||f.quote_transfer_fee!=='0'||f.block0_fee!=='0')return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+   if(!['buy-sell','clock'].includes(nonceResearch)||f.ix_name!=='buy_exact_quote_in'||f.quote_transfer_fee!=='0'||f.block0_fee!=='0')return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
    const spend=BigInt(quote)+venueFees;
    const transfer=venueNativeTransfers[0];
    if(venueNativeTransfers.length!==1||transfer.source!==wallet||transfer.destination===wallet||!tradeIx.accounts.includes(transfer.destination)||BigInt(transfer.lamports)!==spend)return fail('NONCE_RESEARCH_BUY_VENUE_TRANSFER_MISMATCH');

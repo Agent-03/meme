@@ -1,0 +1,7 @@
+# Category 5 — Lighthouse slot guard experiment
+
+V8 operator validated 41/41 tests, six acquisition checks, 32 retained mediated sells plus 11 purchases. 643 strict and 524 external canonical candidates, 548 unqualified. 39 strict matched sales, 255 sensitivity; haqq6… two matched conditional -163,575,671 lamports. Inclusive sensitivity aggregate declined 92,910,885 lamports; aggregate differences are not necessarily identity-level P&L deltas.
+
+Source: https://github.com/Jac0xb/lighthouse/blob/main/programs/lighthouse/src/instruction.rs ; https://github.com/Jac0xb/lighthouse/blob/main/programs/lighthouse/src/types/assert/clock.rs ; https://github.com/Jac0xb/lighthouse/blob/main/programs/lighthouse/src/types/assert/operator.rs ; https://github.com/Jac0xb/lighthouse/blob/main/programs/lighthouse/src/types/assert/log_level.rs ; https://github.com/Jac0xb/lighthouse/blob/main/programs/lighthouse/src/processor/assert_clock.rs . Exact accountless Borsh instruction 15, silent 0, Slot 0, u64 LE, LessThanOrEqual 5 matches witnesses HRE1FMxtXbMAroFi (max 476651666, actual 476651657) and HRE15mK7wGv3MAtL (max 476651653, actual 476651652). Published source is not deployed executable verification.
+
+V9 opt-in audit-lighthouse admits exact 12-byte accountless outer guard, no CPI, actual slot within limit, existing direct cash-flow checks. No broad program whitelist (memory writes and closes exist). Require unchanged V8 mediated evidence, preserve V6 and V7/V8 modes. No new mediated lifecycle, transient WSOL or multi-hop qualification. AWS validation pending; no RPC.
