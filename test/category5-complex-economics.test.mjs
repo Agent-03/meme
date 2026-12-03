@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {complexEconomics} from '../mi/wallet-complex-economics.mjs';
+import {base58Encode} from '../mi/native-decoder.mjs';
+const k=n=>base58Encode(Buffer.alloc(32,n)),w=k(1),b=k(2),q=k(3),pool=k(4),bv=k(5),qv=k(6),bv2=k(7),qv2=k(8),pool2=k(9),root=k(10),venue2=k(11),fee=k(12),mint=k(13),tip=k(14),ev=k(15),SOL='So11111111111111111111111111111111111111112',SYS='11111111111111111111111111111111',TOKEN='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',T22='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
+function fixture(){
+ const keys=[w,b,q,pool,bv,qv,bv2,qv2,pool2,root,venue2,fee,mint,tip,ev,SOL],preBalances=keys.map(()=>100000),postBalances=[...preBalances],preTokenBalances=[],postTokenBalances=[];
+ const add=(a,m,o,x,y,program=TOKEN)=>{const i=keys.indexOf(a);for(const [list,n] of [[preTokenBalances,x],[postTokenBalances,y]])list.push({accountIndex:i,mint:m,owner:o,programId:program,uiTokenAmount:{amount:String(n),decimals:m===SOL?9:6}});if(m===SOL)postBalances[i]+=y-x};
+ add(b,mint,w,0,0);add(q,SOL,w,1000,1020);add(bv,mint,pool,500,400);add(qv,SOL,pool,1000,1099);add(bv2,mint,pool2,100,200);add(qv2,SOL,pool2,1000,880);add(fee,SOL,k(16),0,1);postBalances[0]-=7;postBalances[keys.indexOf(tip)]+=2;
+ const transfer=(source,destination,authority,amount,m)=>({programId:TOKEN,stackHeight:3,parsed:{type:'transferChecked',info:{source,destination,authority,mint:m,tokenAmount:{amount:String(amount),decimals:m===SOL?9:6}}}});
+ const payload='abcd',nested=[{programId:AMM,stackHeight:2,accounts:[w,b,q,pool]},transfer(bv,b,pool,100,mint),transfer(q,qv,w,99,SOL),transfer(q,fee,w,1,SOL),{programId:AMM,stackHeight:3,accounts:[ev],data:base58Encode(Buffer.from('e445a52e51cb9a1d'+payload,'hex'))},{programId:venue2,stackHeight:2,accounts:keys},transfer(b,bv2,w,100,mint),transfer(qv2,q,pool2,120,SOL)];
+ const tx={transaction:{message:{accountKeys:keys.map((pubkey,i)=>({pubkey,signer:i===0})),instructions:[{programId:root,stackHeight:1,accounts:keys},{programId:SYS,stackHeight:1,parsed:{type:'transfer',info:{source:w,destination:tip,lamports:2}}}]}},meta:{err:null,fee:5,preBalances,postBalances,preTokenBalances,postTokenBalances,innerInstructions:[{index:0,instructions:nested}]}};
+ const decoded={events:[{program:'pumpswap',name:'BuyEvent',payload,fields:{user:w,pool,user_base_token_account:b,user_quote_token_account:q,base_amount_out:'100',quote_amount_in:'100',user_quote_amount_in:'97',lp_fee:'1',protocol_fee:'1',coin_creator_fee:'1',buyback_fee:'1',cashback:'0',ix_name:'buy_exact_quote_in_v2'}}]};
+ const observed=[{wallet:w,program:'pumpswap',payload,mint,side:'buy',quoteSymbol:'SOL',baseRaw:'100',quoteRaw:'100',eventKey:'e1'}];
+ return {tx,decoded,observed,r:{balance:{tokenEvidencePartial:false}},nested};
+}
+test('exact closed SOL cycle reconciles all token endpoints and deducts network and native payments once',()=>{
+ const {tx,r,decoded,observed,nested}=fixture(),run=()=>complexEconomics(tx,w,r,decoded,observed);
+ const v=run();assert.equal(v.graph.ownedExact,true);assert.equal(v.events.records[0].status,'EXACT_PARTICIPANT_LEG');assert.equal(v.cycle.status,'EXACT_OBSERVED_SOL_CYCLE');assert.equal(v.cycle.transactionNetLamports,'13');assert.equal(v.netProfitVerified,false);
+ nested.at(-1).parsed.info.tokenAmount.amount='119';assert.notEqual(run().cycle.status,'EXACT_OBSERVED_SOL_CYCLE');
+});
+test('explicit Token-2022 fee uses gross debit and net credit; implicit residual stays unverified',()=>{
+ const {tx,r,decoded,observed,nested}=fixture(),m=tx.meta,keys=tx.transaction.message.accountKeys.map(k=>k.pubkey),bi=keys.indexOf(b),vi=keys.indexOf(bv),v2=keys.indexOf(bv2);
+ for(const row of [...m.preTokenBalances,...m.postTokenBalances])if([bi,vi,v2].includes(row.accountIndex))row.programId=T22;
+ nested[1].programId=T22;nested[1].parsed.type='transferCheckedWithFee';nested[1].parsed.info.feeAmount={amount:'2',decimals:6};
+ nested[6].programId=T22;nested[6].parsed.info.tokenAmount.amount='98';m.postTokenBalances.find(x=>x.accountIndex===v2).uiTokenAmount.amount='198';
+ const run=()=>complexEconomics(tx,w,r,decoded,observed),v=run();assert.equal(v.fees.status,'EXPLICIT_FEE_RECONCILED');assert.equal(v.fees.explicitFees[0].creditRaw,'98');assert.notEqual(v.events.records[0].status,'EXACT_PARTICIPANT_LEG');
+ nested[1].parsed.type='transferChecked';delete nested[1].parsed.info.feeAmount;const gap=run();assert.equal(gap.fees.status,'UNEXPLAINED_SHORTFALL');assert.equal(gap.fees.implicitCandidates[0].feeVerified,false);
+});
+test('duplicate event identity is not allocated twice and multi-asset vector preserves independent units',()=>{
+ const {tx,r,decoded,observed}=fixture();decoded.events.push({...decoded.events[0]});const v=complexEconomics(tx,w,r,decoded,observed);assert.equal(v.events.records[1].reason,'EVENT_CPI_AMBIGUOUS');assert.equal(v.assets.vector.length,2);assert.equal(v.assets.nonNativeAssetsPriced,false);assert.equal(v.assets.inventoryAdmission,false);
+});
