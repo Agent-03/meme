@@ -2,6 +2,7 @@
 import {decodeTransactionEvents,base58Decode,base58Encode} from './native-decoder.mjs';
 import {createHash} from 'node:crypto';
 import {reconcileTransaction} from './wallet-reconcile.mjs';
+import {inspectAmmWsol} from './wallet-amm-wsol-research.mjs';
 import {executionRoles,inspectMediatedSwap} from './wallet-history-mediated.mjs';
 const SOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
 const PUMP='6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P',AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
@@ -65,7 +66,13 @@ export function lighthouseSlotGuard(tx,index){
  return {type:'LIGHTHOUSE_ACCOUNTLESS_SLOT_UPPER_BOUND',maximumSlot:max.toString(),observedSlot:tx.slot,instructionIndex:index,deployedBinaryVerified:false};
 }
 
-export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonceResearch=false}){
+export function deriveHistoryEvidence(tx,opts){
+ if(opts.nonceResearch!=='amm-lifecycle')return deriveHistory(tx,opts);
+ const previous=deriveHistory(tx,{...opts,nonceResearch:'amm-wsol'});
+ if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION')return previous;
+ return deriveHistory(tx,opts);
+}
+function deriveHistory(tx,{wallet,signature,slot,observed=[],nonceResearch=false}){
  const m=tx?.meta,msg=tx?.transaction?.message;
  if(!m||!msg||tx.slot!==slot||tx.transaction.signatures?.[0]!==signature)return null;
  const keys=msg.accountKeys?.map(k=>typeof k==='string'?k:k?.pubkey);
@@ -100,13 +107,16 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
  const observedSol=compatible.length===1&&compatible[0].quoteSymbol==='SOL'&&(e.program==='pumpfun'?f.mint===change.mint&&[SOL,ZERO].includes(f.quote_mint):change.accounts.some(a=>a.address===f.user_base_token_account));
  const transientQuote=msg.instructions?.some(i=>i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&i.parsed.info?.account===f.user_quote_token_account);
  const ammSol=e.program==='pumpswap'&&change.accounts.some(a=>a.address===f.user_base_token_account)&&(transientQuote||r.tokenDeltas.some(t=>t.mint===SOL&&t.accounts.some(a=>a.address===f.user_quote_token_account)));
- if(!nativeSol&&!observedSol&&!ammSol){out.qualificationReason='QUOTE_ASSET_UNVERIFIED';return out}
+ if(nonceResearch!=='amm-lifecycle'&&!nativeSol&&!observedSol&&!ammSol){out.qualificationReason='QUOTE_ASSET_UNVERIFIED';return out}
  // Only direct single-swap outer transactions, optional compute budget and
  // associated token creation. Reject arbitrary routing/transfer instructions.
  const ix=msg.instructions;
  if(!Array.isArray(ix))return out;
  const direct=msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)&&ix.filter(i=>[PUMP,AMM].includes(i.programId)).length===1;
- if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch,slotGuard:lighthouseSlotGuard});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
+ if(nonceResearch==='amm-lifecycle'){
+  if(e.program!=='pumpswap')return out;
+  out.mediated=inspectAmmWsol(tx,{wallet,event:e,change,balance:r,cash,side,base,quote},out.execution,{lifecycle:true});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;
+ }else if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch,slotGuard:lighthouseSlotGuard});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
  const owned=new Set(r.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
  const wrapped=new Set(r.tokenDeltas.filter(t=>t.mint===SOL).flatMap(t=>t.accounts.map(a=>a.address)));
  // A parsed associated-account create can establish transient wrapped SOL
@@ -117,7 +127,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
  const innerAbsent=index=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==index||Array.isArray(g.instructions)&&g.instructions.length===0);
  const swapIndex=ix.findIndex(x=>[PUMP,AMM].includes(x.programId));
  const seeded=direct?seededAccountSetup(ix,m,keys,wallet,swapIndex,owned):new Map();
- for(const [index,i] of (direct?ix:[]).entries()){
+ for(const [index,i] of (direct&&!out.mediated?.ammLifecycleResearch?ix:[]).entries()){
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
   if(seeded.has(index)){administrative.push(seeded.get(index));continue}

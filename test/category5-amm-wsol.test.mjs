@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {base58Encode} from '../mi/native-decoder.mjs';
+import {createHash} from 'node:crypto';
+import {base58Encode,base58Decode} from '../mi/native-decoder.mjs';
 import {inspectAmmWsol} from '../mi/wallet-amm-wsol-research.mjs';
 const key=n=>base58Encode(Buffer.alloc(32,n)),wallet=key(1),b=key(2),q=key(3),pool=key(4),bv=key(5),qv=key(6),fr=key(7),owner=key(8),mint=key(9),root=key(10),nonce=key(11),ev=key(12),tip=key(13),SOL='So11111111111111111111111111111111111111112',SYS='11111111111111111111111111111111',TOKEN='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',ATA='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA',sysvar='SysvarRecentB1ockHashes11111111111111111111';
 function fixture(buy,transient,exact){
@@ -28,5 +29,28 @@ test('isolated mediated AMM proves persistent and transient WSOL, both buy varia
   const r=run();assert.equal(r.qualified,true,r.reason);assert.equal(r.eventFeeReconciliation.expectedCashLamports,opts.cash);
   const ix=tx.meta.innerInstructions.at(-1).instructions[2],n=ix.parsed.info.tokenAmount.amount;ix.parsed.info.tokenAmount.amount=String(BigInt(n)+1n);assert.equal(run().qualified,false);ix.parsed.info.tokenAmount.amount=n;
   if(transient){const close=tx.transaction.message.instructions.find(i=>i.parsed?.type==='closeAccount');close.parsed.info.destination=tip;assert.equal(run().qualified,false)}
+ }
+});
+
+test('AMM lifecycle admits exact nested seeded base opening and direct seeded quote round trip',()=>{
+ const deriveSeed=seed=>base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(seed)).update(base58Decode(TOKEN)).digest());
+ const parsed=(programId,stackHeight,type,info)=>({programId,stackHeight,parsed:{type,info}});
+ const logs=tx=>{const msg=tx.transaction.message,m=tx.meta;m.logMessages=msg.instructions.flatMap((i,j)=>[[i.programId,1],...(m.innerInstructions.find(g=>g.index===j)?.instructions??[]).map(x=>[x.programId,x.stackHeight])]).map(([p,d])=>'Program '+p+' invoke ['+d+']')};
+ const rename=(x,from,to)=>JSON.parse(JSON.stringify(x).replaceAll(from,to));
+ {
+  const seed='base-fixture',address=deriveSeed(seed),{tx,opts,roles}=rename(fixture(true,false,true),b,address),m=tx.meta,msg=tx.transaction.message,i=msg.accountKeys.findIndex(k=>k.pubkey===address),rent=1488440;
+  m.preTokenBalances=m.preTokenBalances.filter(r=>r.accountIndex!==i);m.preBalances[i]=0;m.postBalances[i]=rent;m.postBalances[0]-=rent;
+  const g=m.innerInstructions[0];g.instructions.unshift(parsed(SYS,2,'createAccountWithSeed',{base:wallet,source:wallet,newAccount:address,owner:TOKEN,seed,space:165,lamports:rent}),parsed(TOKEN,2,'initializeAccount3',{account:address,mint,owner:wallet}));logs(tx);
+  const run=()=>inspectAmmWsol(tx,opts,roles,{lifecycle:true});assert.equal(inspectAmmWsol(tx,opts,roles).qualified,false);
+  const r=run();assert.equal(r.qualified,true,r.reason);assert.equal(r.eventFeeReconciliation.baseLifecycle.rentDeltaLamports,String(rent));
+  g.instructions[0].parsed.info.seed='wrong';assert.equal(run().qualified,false);
+ }
+ for(const buy of [true,false]){
+  const seed='quote-fixture',address=deriveSeed(seed),{tx,opts,roles}=rename(fixture(buy,true,true),q,address),msg=tx.transaction.message,m=tx.meta,rent=1488440,venue=m.innerInstructions.at(-1).instructions;
+  const funding=buy?2000:0,create=[parsed(SYS,1,'transfer',{source:wallet,destination:address,lamports:rent+funding}),parsed(SYS,1,'allocateWithSeed',{account:address,base:wallet,owner:TOKEN,seed,space:165}),parsed(TOKEN,1,'initializeAccount3',{account:address,mint:SOL,owner:wallet})];
+  msg.instructions=[msg.instructions[0],...create,{...venue[0],stackHeight:1},...msg.instructions.slice(-2)];
+  m.innerInstructions=[{index:4,instructions:venue.slice(1).map(i=>({...i,stackHeight:2}))}];logs(tx);
+  const run=()=>inspectAmmWsol(tx,opts,roles,{lifecycle:true}),r=run();assert.equal(r.qualified,true,r.reason);assert.equal(r.eventFeeReconciliation.quoteAccountMode,'TRANSIENT_SEEDED');
+  msg.instructions[2].parsed.info.seed='wrong';assert.equal(run().qualified,false);
  }
 });

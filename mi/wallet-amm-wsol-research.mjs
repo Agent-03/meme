@@ -1,10 +1,11 @@
 // Opt-in, isolated nested PumpSwap with existing base account and either
 // persistent or fully created/closed ATA WSOL. No route or ownership inference.
-import {base58Decode} from './native-decoder.mjs';
+import {base58Decode,base58Encode} from './native-decoder.mjs';
+import {createHash} from 'node:crypto';
 const AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA',PUMP='6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 const SYS='11111111111111111111111111111111',SOL='So11111111111111111111111111111111111111112',ATA='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',TOKEN='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',TOKEN22='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',COMPUTE='ComputeBudget111111111111111111111111111111';
 const safe=x=>Number.isSafeInteger(x)&&x>=0,raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)&&BigInt(x)<=18446744073709551615n,key=x=>typeof x==='string'&&/^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x);
-export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,quote},roles){
+export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,quote},roles,{lifecycle=false}={}){
  const fail=reason=>({qualified:false,reason,roles});
  const m=tx.meta,msg=tx.transaction.message,f=event.fields,buy=side==='buy',b=f.user_base_token_account,q=f.user_quote_token_account,pool=f.pool;
  if(event.program!=='pumpswap'||!['buy','sell'].includes(side)||event.name!==(buy?'BuyEvent':'SellEvent')||f.user!==wallet||!roles.assetAccountSigner||!roles.feePaidByAssetAccount||m.err!==null||!safe(m.fee)||!raw(base)||!raw(quote)||BigInt(base)<=0n||BigInt(quote)<=0n||![b,q,pool].every(key)||new Set([b,q,pool,wallet]).size!==4||change.accounts.length!==1||change.accounts[0].address!==b||balance.tokenEvidencePartial||!Array.isArray(balance.tokenDeltas))return fail('AMM_SCOPE');
@@ -13,25 +14,53 @@ export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,qu
  const rows=(a,post)=> (post?m.postTokenBalances:m.preTokenBalances).filter(x=>x.accountIndex===at(a));
  const row=(a,post,mint,owner,program,decimals)=>{const r=rows(a,post);return r.length===1&&r[0].mint===mint&&r[0].owner===owner&&r[0].programId===program&&r[0].uiTokenAmount?.decimals===decimals&&raw(r[0].uiTokenAmount.amount)?r[0].uiTokenAmount.amount:null};
  const delta=a=>BigInt(m.postBalances[at(a)])-BigInt(m.preBalances[at(a)]);
- const bprogram=rows(b,false)[0]?.programId;
+ const bprogram=(rows(b,false)[0]??(lifecycle?rows(b,true)[0]:null))?.programId;
  if(![TOKEN,TOKEN22].includes(bprogram)||![b,q,pool].every(k=>at(k)>=0))return fail('AMM_BASE_ACCOUNT');
- const bp=row(b,false,change.mint,wallet,bprogram,change.decimals),ba=row(b,true,change.mint,wallet,bprogram,change.decimals);
- if(bp===null||ba===null||delta(b)!==0n||bp!==f.user_base_token_reserves||BigInt(ba)-BigInt(bp)!==(buy?1n:-1n)*BigInt(base)||base!==(buy?f.base_amount_out:f.base_amount_in))return fail('AMM_BASE_BALANCE');
+ let bp=row(b,false,change.mint,wallet,bprogram,change.decimals),ba=row(b,true,change.mint,wallet,bprogram,change.decimals);
+ const baseOpen=lifecycle&&buy&&!rows(b,false).length&&m.preBalances[at(b)]===0&&delta(b)>0n,baseClose=lifecycle&&!buy&&!rows(b,true).length&&m.postBalances[at(b)]===0&&delta(b)<0n;
+ if(baseOpen)bp='0';if(baseClose)ba='0';
+ if(bp===null||ba===null||(!baseOpen&&!baseClose&&delta(b)!==0n)||bp!==f.user_base_token_reserves||BigInt(ba)-BigInt(bp)!==(buy?1n:-1n)*BigInt(base)||base!==(buy?f.base_amount_out:f.base_amount_in))return fail('AMM_BASE_BALANCE');
  const owned=new Set(balance.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
- if(!owned.has(b)||[...owned].some(a=>at(a)<0||a!==q&&delta(a)!==0n)||balance.tokenDeltas.some(t=>t.mint!==change.mint&&t.mint!==SOL&&t.delta!=='0'||t.accounts.some(a=>a.address!==b&&a.address!==q&&a.preRaw!==a.postRaw)))return fail('AMM_OTHER_OWNED_MOVEMENT');
+ if(!owned.has(b)||[...owned].some(a=>at(a)<0||a!==q&&!(lifecycle&&a===b&&(baseOpen||baseClose))&&delta(a)!==0n)||balance.tokenDeltas.some(t=>t.mint!==change.mint&&t.mint!==SOL&&t.delta!=='0'||t.accounts.some(a=>a.address!==b&&a.address!==q&&a.preRaw!==a.postRaw)))return fail('AMM_OTHER_OWNED_MOVEMENT');
  const qp=row(q,false,SOL,wallet,TOKEN,9),qa=row(q,true,SOL,wallet,TOKEN,9),transient=rows(q,false).length===0&&rows(q,true).length===0;
  if(transient?(m.preBalances[at(q)]!==0||m.postBalances[at(q)]!==0||owned.has(q)):(qp===null||qa===null||!owned.has(q)||BigInt(qa)-BigInt(qp)!==delta(q)||qp!==f.user_quote_token_reserves))return fail('AMM_WSOL_BALANCE');
- const groups=new Map(m.innerInstructions.map(g=>[g.index,g.instructions])),roots=msg.instructions.map((ix,index)=>({ix,index})),venues=roots.filter(({index})=>groups.get(index)?.[0]?.programId===AMM);
+ const groups=new Map(m.innerInstructions.map(g=>[g.index,g.instructions])),roots=msg.instructions.map((ix,index)=>({ix,index})),venues=roots.filter(({ix,index})=>lifecycle?(ix.programId===AMM||groups.get(index)?.some(i=>i.programId===AMM&&i.stackHeight===2)):groups.get(index)?.[0]?.programId===AMM);
  if(venues.length!==1)return fail('AMM_SINGLE_NESTED_VENUE');
- const {ix:root,index:ri}=venues[0],xs=groups.get(ri),venue=xs[0];
- if(!key(root.programId)||[AMM,PUMP,SYS,ATA,TOKEN,TOKEN22,COMPUTE].includes(root.programId)||root.stackHeight!==1||venue.stackHeight!==2||![wallet,b,q,pool,change.mint,SOL].every(k=>root.accounts?.includes(k)&&venue.accounts?.includes(k)))return fail('AMM_ROOT');
+ const {ix:root,index:ri}=venues[0],original=groups.get(ri)??[],direct=lifecycle&&root.programId===AMM;
+ const offset=direct?0:original.findIndex(i=>i.programId===AMM&&i.stackHeight===2),venue=direct?root:original[offset],xs=direct?[root,...original]:original.slice(offset),depth=direct?2:3;
+ if(!venue||!key(root.programId)||(!direct&&[AMM,PUMP,SYS,ATA,TOKEN,TOKEN22,COMPUTE].includes(root.programId))||root.stackHeight!==1||venue.stackHeight!==(direct?1:2)||![wallet,b,q,pool,change.mint,SOL].every(k=>root.accounts?.includes(k)&&venue.accounts?.includes(k)))return fail('AMM_ROOT');
+ if(lifecycle&&(direct?!transient||!original.length:!baseOpen||baseClose||transient||offset!==2))return fail('AMM_LIFECYCLE_SCOPE');
  const noInner=j=>!(groups.get(j)?.length),info=i=>i?.parsed?.info;
  const isAta=(i,account,mint,program)=>i.programId===ATA&&i.stackHeight===1&&['create','createIdempotent'].includes(i.parsed?.type)&&info(i)?.source===wallet&&info(i).wallet===wallet&&info(i).account===account&&info(i).mint===mint&&info(i).tokenProgram===program&&info(i).systemProgram===SYS;
- const isToken=(i,type,account,depth)=>i?.programId===TOKEN&&i.stackHeight===depth&&i.parsed?.type===type&&info(i)?.account===account;
+ const isToken=(i,type,account,depth,program=TOKEN)=>i?.programId===program&&i.stackHeight===depth&&i.parsed?.type===type&&info(i)?.account===account;
  let nonce=false,nonceAccount=null,create=-1,close=-1,sync=-1,fund=-1,funding=0n,rent=0n,baseCheck=-1,external=0n;
  const externalTransfers=[],administrative=[];
+ const derived=(z,account,program)=>z?.base===wallet&&z.owner===program&&z.space===165&&typeof z.seed==='string'&&Buffer.byteLength(z.seed)<=32&&base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(z.seed)).update(base58Decode(program)).digest())===account;
+ const exactInit=(i,account,mint,program,d)=>isToken(i,'initializeAccount3',account,d,program)&&info(i).owner===wallet&&info(i).mint===mint;
+ const skip=new Set();let baseLifecycle=null,seededQuote=false;
+ if(lifecycle&&!direct){
+  const [c,init]=original,z=info(c);
+  if(c?.programId!==SYS||c.stackHeight!==2||c.parsed?.type!=='createAccountWithSeed'||z?.source!==wallet||z.newAccount!==b||!derived(z,b,bprogram)||!safe(z.lamports)||BigInt(z.lamports)!==delta(b)||!exactInit(init,b,change.mint,bprogram,2))return fail('AMM_NESTED_BASE_CREATE');
+  baseLifecycle={type:'NESTED_SEEDED_BASE_CREATE',account:b,rentDeltaLamports:delta(b).toString()};
+ }
+ if(direct){
+  const seeded=(account,mint,program)=>{
+   const candidates=roots.filter(({ix:i,index:j})=>j<ri&&i.programId===SYS&&i.stackHeight===1&&i.parsed?.type==='allocateWithSeed'&&info(i)?.account===account);
+   if(candidates.length!==1)return null;
+   const {ix:i,index:j}=candidates[0],fundIx=msg.instructions[j-1],init=msg.instructions[j+1],z=info(fundIx);
+   if(j<1||j+1>=ri||!derived(info(i),account,program)||fundIx?.programId!==SYS||fundIx.stackHeight!==1||fundIx.parsed?.type!=='transfer'||z?.source!==wallet||z.destination!==account||!safe(z.lamports)||z.lamports<=0||!exactInit(init,account,mint,program,1)||![j-1,j,j+1].every(k=>noInner(k)&&!skip.has(k)))return null;
+   for(const k of [j-1,j,j+1])skip.add(k);
+   return {index:j,lamports:BigInt(z.lamports)};
+  };
+  if(baseOpen){const v=seeded(b,change.mint,bprogram);if(!v||v.lamports!==delta(b))return fail('AMM_DIRECT_BASE_CREATE');baseLifecycle={type:'DIRECT_SEEDED_BASE_CREATE',account:b,rentDeltaLamports:delta(b).toString()}}
+  if(baseClose){const c=roots.filter(({ix:i,index:j})=>j>ri&&isToken(i,'closeAccount',b,1,bprogram)&&info(i).owner===wallet&&info(i).destination===wallet&&noInner(j));if(c.length!==1)return fail('AMM_DIRECT_BASE_CLOSE');skip.add(c[0].index);baseLifecycle={type:'DIRECT_BASE_CLOSE',account:b,rentDeltaLamports:delta(b).toString()}}
+  const v=seeded(q,SOL,TOKEN);
+  if(!v||!raw(f.user_quote_token_reserves)||v.lamports<=BigInt(f.user_quote_token_reserves))return fail('AMM_SEEDED_QUOTE_CREATE');
+  seededQuote=true;create=v.index;funding=BigInt(f.user_quote_token_reserves);rent=v.lamports-funding;
+ }
+ if(baseLifecycle)administrative.push(baseLifecycle);
  for(const {ix:i,index:j} of roots){
-  if(j===ri)continue;
+  if(j===ri||skip.has(j))continue;
   const z=info(i);
   if(i.stackHeight!==1)return fail('AMM_OUTER_DEPTH');
   if(i.programId===COMPUTE&&noInner(j)&&!i.accounts?.length)continue;
@@ -51,8 +80,8 @@ export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,qu
   }
   return fail('AMM_UNCLASSIFIED_OUTER');
  }
- if(!nonce||transient&&(create<0||close<0||buy&&!(create<fund&&fund<sync&&sync<ri)||!raw(f.user_quote_token_reserves)||BigInt(f.user_quote_token_reserves)!==funding))return fail('AMM_WSOL_LIFECYCLE');
- if(transient)administrative.push({type:'TRANSIENT_WSOL_ATA_ROUND_TRIP',account:q,rentLamports:rent.toString(),fundingLamports:funding.toString(),create,close,fund,sync});
+ if(!nonce||transient&&(create<0||close<0||buy&&!seededQuote&&!(create<fund&&fund<sync&&sync<ri)||!raw(f.user_quote_token_reserves)||BigInt(f.user_quote_token_reserves)!==funding))return fail('AMM_WSOL_LIFECYCLE');
+ if(transient)administrative.push({type:seededQuote?'TRANSIENT_WSOL_SEEDED_ROUND_TRIP':'TRANSIENT_WSOL_ATA_ROUND_TRIP',account:q,rentLamports:rent.toString(),fundingLamports:funding.toString(),create,close,fund,sync});
  const fields=['lp_fee','protocol_fee','coin_creator_fee','buyback_fee','cashback',buy?'user_quote_amount_in':'user_quote_amount_out',buy?'quote_amount_in':'quote_amount_out'];
  if(fields.some(k=>!raw(f[k]))||f.cashback!=='0'||quote!==f[buy?'quote_amount_in':'quote_amount_out'])return fail('AMM_EVENT_FEES');
  const fees=BigInt(f.lp_fee)+BigInt(f.protocol_fee)+BigInt(f.coin_creator_fee),gross=BigInt(quote),user=BigInt(f[buy?'user_quote_amount_in':'user_quote_amount_out']),buyback=BigInt(f.buyback_fee);
@@ -60,7 +89,7 @@ export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,qu
  if(buy){if(f.ix_name==='buy_v2'&&user===gross+fees)spend=user;else if(f.ix_name==='buy_exact_quote_in_v2'&&gross===user+fees)spend=gross;else return fail('AMM_BUY_VARIANT');}
  else {if(user!==gross-fees)return fail('AMM_SELL_EVENT_NET');spend=user}
  if(spend<=0n||buyback<=0n||buyback>BigInt(f.protocol_fee)||transient&&buy&&funding<spend)return fail('AMM_QUOTE_AMOUNT');
- if(xs.length!==5||xs.slice(1).some(i=>i.stackHeight!==3)||xs[4].programId!==AMM||base58Decode(xs[4].data)?.toString('hex')!=='e445a52e51cb9a1d'+event.payload||xs[4].accounts?.some(k=>k===wallet||owned.has(k)||k===q))return fail('AMM_EVENT_CPI');
+ if(xs.length!==5||xs.slice(1).some(i=>i.stackHeight!==depth)||xs[4].programId!==AMM||base58Decode(xs[4].data)?.toString('hex')!=='e445a52e51cb9a1d'+event.payload||xs[4].accounts?.some(k=>k===wallet||owned.has(k)||k===q))return fail('AMM_EVENT_CPI');
  const transfer=(i,program,mint,decimals)=>i.programId===program&&i.parsed?.type==='transferChecked'&&info(i)?.mint===mint&&info(i).tokenAmount?.decimals===decimals&&raw(info(i).tokenAmount.amount)&&BigInt(info(i).tokenAmount.amount)>0n&&[info(i).source,info(i).destination,info(i).authority].every(k=>key(k)&&keys.includes(k)&&venue.accounts.includes(k));
  if(!transfer(xs[1],bprogram,change.mint,change.decimals)||!transfer(xs[2],TOKEN,SOL,9)||!transfer(xs[3],TOKEN,SOL,9))return fail('AMM_TRANSFER_PROOF');
  const bt=info(xs[1]),qt=info(xs[2]),ft=info(xs[3]),bv=buy?bt.source:bt.destination,qv=buy?qt.destination:qt.source,fr=ft.destination;
@@ -69,10 +98,10 @@ export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,qu
  const frOwner=rows(fr,false)[0]?.owner;
  if(!key(frOwner)||frOwner===wallet||diff(bv,change.mint,pool,bprogram,change.decimals)!==(buy?-1n:1n)*BigInt(base)||diff(qv,SOL,pool,TOKEN,9)!==(buy?spend-buyback:-spend-buyback)||diff(fr,SOL,frOwner,TOKEN,9)!==buyback||delta(qv)!==(buy?spend-buyback:-spend-buyback)||delta(fr)!==buyback||row(bv,false,change.mint,pool,bprogram,change.decimals)!==f.pool_base_token_reserves||row(qv,false,SOL,pool,TOKEN,9)!==f.pool_quote_token_reserves)return fail('AMM_COUNTERPARTY_BALANCE');
  const expected=(buy?-spend:spend)-BigInt(m.fee)-external;
- if(!transient&&delta(q)!==(buy?-spend:spend)||BigInt(cash)!==expected||delta(wallet)+(transient?0n:delta(q))!==expected||!buy&&expected<=0n)return fail('AMM_CASH_CONSERVATION');
+ if(!transient&&delta(q)!==(buy?-spend:spend)||BigInt(cash)!==expected||delta(wallet)+(transient?0n:delta(q))+(baseLifecycle?delta(b):0n)!==expected||!buy&&expected<=0n)return fail('AMM_CASH_CONSERVATION');
  const invokes=(m.logMessages??[]).map(l=>typeof l==='string'?l.match(/^Program ([1-9A-HJ-NP-Za-km-z]+) invoke \[(\d+)\]$/):null).filter(Boolean);
  const expectedInvokes=roots.flatMap(({ix,index})=>[[ix.programId,1],...(groups.get(index)??[]).map(i=>[i.programId,i.stackHeight])]);
  if(invokes.length!==expectedInvokes.length||expectedInvokes.some(([p,d],i)=>invokes[i][1]!==p||Number(invokes[i][2])!==d))return fail('AMM_LOG_INSTRUCTION_MISMATCH');
  const reason='EXACT_NESTED_AMM_WSOL_'+side.toUpperCase()+(external>0n?'_WITH_OUTFLOWS':'');
- return {qualified:true,reason,roles,executor:root.programId,rootIndex:ri,venueProgram:AMM,ammResearch:true,administrative,externalTransfers,externalTransferLamports:external.toString(),eventFeeReconciliation:{variant:buy?f.ix_name:'sell',quoteAccount:q,quoteAccountMode:transient?'TRANSIENT_ATA':'PERSISTENT',grossEventQuoteLamports:quote,userEventQuoteLamports:user.toString(),venueCashLamports:spend.toString(),buybackTransferLamports:buyback.toString(),networkFeeLamports:String(m.fee),explicitExternalLamports:external.toString(),expectedCashLamports:expected.toString(),rentLamports:rent.toString(),fundedWsolLamports:funding.toString()},participantNetworkFeeLamports:String(m.fee),thirdPartyNetworkFeeLamports:'0',assetAccountCashFlowLamports:cash,externalEconomicCostsVerified:false,commonOwnershipVerified:false};
+ return {qualified:true,reason,roles,executor:direct?null:root.programId,rootIndex:ri,venueProgram:AMM,ammResearch:true,...(lifecycle?{ammLifecycleResearch:true}:{}),administrative,externalTransfers,externalTransferLamports:external.toString(),eventFeeReconciliation:{variant:buy?f.ix_name:'sell',quoteAccount:q,quoteAccountMode:seededQuote?'TRANSIENT_SEEDED':transient?'TRANSIENT_ATA':'PERSISTENT',...(baseLifecycle?{baseLifecycle}: {}),grossEventQuoteLamports:quote,userEventQuoteLamports:user.toString(),venueCashLamports:spend.toString(),buybackTransferLamports:buyback.toString(),networkFeeLamports:String(m.fee),explicitExternalLamports:external.toString(),expectedCashLamports:expected.toString(),rentLamports:rent.toString(),fundedWsolLamports:funding.toString()},participantNetworkFeeLamports:String(m.fee),thirdPartyNetworkFeeLamports:'0',assetAccountCashFlowLamports:cash,externalEconomicCostsVerified:false,commonOwnershipVerified:false};
 }

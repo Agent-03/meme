@@ -1,0 +1,5 @@
+# Category 5 — AMM lifecycle V13
+
+V12 operator validated 44 tests and 26/26 targeted mediated AMM records (13 buys, 13 sells, 13 strict, 13 explicit-payment), 712 strict + 579 payment-sensitive candidates out of 1715. 84 strict and 327 sensitivity matched sales, inclusive conditional P&L 3,340,344,670 lamports. 424 unqualified. V13 targets three nested seeded base creation and 17 direct seeded quote records with the same three-transfer AMM layout. Three older five-transfer AMM cases, three other Lighthouse assertions, and 398 incomplete/quantity evidence cases remain separate.
+
+Opt-in fallback after unchanged V12 evidence; exact derived seeded address and transfer/allocate/init ordering for direct temporary WSOL, zero endpoint balances, owner closure, funding less event pre-trade WSOL as inferred rent (not independently verified historical rent state). Base creation requires exact funding and post owner/token evidence, base closure requires full disposal and same-wallet rent recovery; original exact venue event and transfers, fee and counterparty conservation remain mandatory. Retain V12 AMM evidence; separate new proof list; no RPC. AWS validation pending.
