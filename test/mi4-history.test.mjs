@@ -388,3 +388,24 @@ test('DISC.4 matched mediated ledger and migration evidence survive export verif
   assert.equal(j.historicalEvidence.mediatedReplayed,2);assert.equal(j.historicalEvidence.mediatedMatchedSales,1);assert.equal(j.historicalEvidence.migrationChecks,2);assert.equal(j.acceptance.netProfitVerified,false);
  }finally{await h?.close();await research?.close();store?.close();rmSync(dir,{recursive:true,force:true})}
 });
+
+test('opt-in nonce-mediated sell reconciles gross event fees and explicit outer payments',()=>{
+ const x=mediatedTx(2,'sell'),msg=x.transaction.message,m=x.meta,nonce=pk(19),sysvar='SysvarRecentB1ockHashes11111111111111111111',recipient=pk(20),program=PROGRAMS.pumpfun;
+ // Asset account is the actual signed payer.
+ [msg.accountKeys[0],msg.accountKeys[1]]=[{pubkey:wallet,signer:true},{pubkey:pk(12),signer:false}];
+ m.preTokenBalances[0].owner=wallet;m.postTokenBalances[0].owner=wallet;
+ m.postBalances[0]=m.preBalances[0]+1200000000-1000-2000-m.fee-10000;m.postBalances[1]=m.preBalances[1];
+ msg.accountKeys.push({pubkey:nonce,signer:false},{pubkey:sysvar,signer:false},{pubkey:recipient,signer:false});
+ m.preBalances.push(1000000,1,1000000);m.postBalances.push(1000000,1,1010000);
+ msg.instructions.unshift({programId:zero,stackHeight:1,parsed:{type:'advanceNonce',info:{nonceAccount:nonce,nonceAuthority:wallet,recentBlockhashesSysvar:sysvar}}},{programId:zero,stackHeight:1,parsed:{type:'transfer',info:{source:wallet,destination:recipient,lamports:10000}}});
+ m.innerInstructions[0].index=2;m.logMessages.unshift('Program '+zero+' invoke [1]','Program '+zero+' success','Program '+zero+' invoke [1]','Program '+zero+' success');
+ const payload=encode('pumpfun','TradeEvent',{mint,user:wallet,is_buy:false,sol_amount:1200000000,quote_mint:zero,quote_amount:1200000000,token_amount:1000000,fee:1000,creator_fee:2000,timestamp:NOW/1000+2});
+ m.innerInstructions[0].instructions[2].data=base58Encode(Buffer.concat([Buffer.from('e445a52e51cb9a1d','hex'),payload]));
+ const research=()=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot,nonceResearch:true});
+ assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ const r=research();assert.equal(r.status,'SWAP_WITH_EXTERNAL_TRANSFERS',r.qualificationReason);assert.equal(r.trade.cashLamports,'1199982000');assert.equal(r.externalNativeTransferLamports,'10000');
+ msg.instructions.splice(1,1);m.innerInstructions[0].index=1;m.logMessages.splice(2,2);m.postBalances[0]+=10000;m.postBalances[m.postBalances.length-1]-=10000;
+ assert.equal(research().status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE');
+ m.postBalances[0]++;assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');m.postBalances[0]--;
+ m.postBalances[msg.accountKeys.findIndex(k=>k.pubkey===nonce)]++;assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');
+});

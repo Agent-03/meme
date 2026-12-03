@@ -63,8 +63,8 @@ export function profile(wallet,rows,marks,asof){
 }
 // Preserve participant/signing/fee-payer distinctions. The existing mediated
 // verifier requires exact nested native event and owner flow; no new permissive route.
-export function nativeRecord(tx,wallet,signature,slot,observed,decoded){
- const evidence=deriveHistoryEvidence(tx,{wallet,signature,slot,observed});
+export function nativeRecord(tx,wallet,signature,slot,observed,decoded,{nonceResearch=false}={}){
+ const evidence=deriveHistoryEvidence(tx,{wallet,signature,slot,observed,nonceResearch});
  if(!evidence)return {wallet,signature,slot,status:'NATIVE_PARTICIPANT_EVIDENCE_UNAVAILABLE'};
  if(evidence.trade&&observed.length){
   const matched=observed.filter(r=>r.eventKey===evidence.trade.observedEventKey);

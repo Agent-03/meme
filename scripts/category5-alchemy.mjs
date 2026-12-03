@@ -242,7 +242,7 @@ function canonical(plan){
   db.exec('COMMIT');return {rows,checkpoint};
  }finally{db.close()}
 }
-function audit(root,out){
+function audit(root,out,nonceResearch=false){
  const ctx=load(root,false),{dir,plan}=ctx;
  need(!fs.existsSync(path.join(dir,'.collector-lock')),'stop Alchemy acquisition before audit (Helius can remain running)');
  const dest=path.resolve(out??path.join(dir,'audit.json')),parent=fs.realpathSync(path.dirname(dest));
@@ -255,7 +255,7 @@ function audit(root,out){
   const observed=c.rows.get(wallet).get(k)??[];
   matched+=Number(observed.length>0);extra+=Number(!observed.length);
   let e;
-  try{e=nativeRecord(tx,wallet,sig,tx.slot,observed,decodeTransactionEvents(tx))}
+  try{e=nativeRecord(tx,wallet,sig,tx.slot,observed,decodeTransactionEvents(tx),{nonceResearch})}
   catch{e={status:'DERIVATION_ERROR'};}
   records.get(wallet).push({...e,wallet,signature:sig,slot:tx.slot,transactionIndex:tx.transactionIndex,providerReceipt:proof,canonicalRows:observed.length});
  });
@@ -292,6 +292,7 @@ function audit(root,out){
  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','nonzeroOpeningAccounts','continuityResets','inventoryResets','partialEvidenceBarriers','ambiguousOrderBarriers'])result.inventoryReplay[k]=wallets.reduce((n,w)=>n+(w.inventoryReplay?.[k]??0),0);
  result.inventoryReplay.walletsWithMatchedSales=wallets.filter(w=>(w.inventoryReplay?.fullyMatchedSales??0)>0).length;
  result.canonicalQualification=canonicalQualification;
+ if(nonceResearch){const base=parentAudit(ctx,'audit-inventory-v6.json');need(Object.values(result.checks).every(Boolean)&&st.attempted===base.report.acquisition.attempted&&json(ordered(result.canonical))===json(ordered(base.report.canonical)),'research replay differs from frozen acquisition');result.accountingExperiment={version:'CATEGORY5-NONCE-MEDIATED-SELL-1',parentAuditSha256:base.hash,journalSha256:st.journalSha256,scope:'OPT_IN_NOT_BACKFILL_PARENT',qualifiedRecords:[...records.values()].flat().filter(r=>r.mediated?.nonceResearch&&r.trade).map(r=>({wallet:r.wallet,signature:r.signature,slot:r.slot,canonicalRows:r.canonicalRows,status:r.status,proof:r.mediated.eventFeeReconciliation,providerReceipt:r.providerReceipt})),netProfitVerified:false};}
  const sensitivityWallets=wallets.filter(w=>w.externalPaymentSensitivity);
  const aggregateScenario=field=>{
   const replays=sensitivityWallets.map(w=>w.externalPaymentSensitivity[field]);
@@ -311,7 +312,7 @@ function audit(root,out){
  result.matchedWallets=wallets.filter(w=>w.inventoryReplay?.fullyMatchedSales>0).map(w=>({wallet:w.wallet,matchedSales:w.inventoryReplay.fullyMatchedSales,unknownSales:w.inventoryReplay.unknownBasisSales,conditionalPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}));
  result.addressWindowQualification={selectedWallets:wallets.length,terminalWallets:wallets.filter(w=>w.providerAddressWindowExhausted).length,nonemptyWallets:wallets.filter(w=>w.providerTransactions>0).length,replayedWalletsWithActivity:wallets.filter(w=>w.inventoryReplay&&w.providerTransactions>0).length,excludedFromInventoryReplay:wallets.filter(w=>w.inventoryReplay===null).map(w=>({wallet:w.wallet,pages:w.pages,providerTransactions:w.providerTransactions,terminal:w.providerAddressWindowExhausted,remainingCursor:w.remainingCursor,missingCanonical:w.missingCanonical})),note:'Partial histories remain acquisition observations only. Conditional account-local outcomes are not complete wallet economics.'};
  result.inventoryReplay.inventoryVerified=false;result.inventoryReplay.netProfitVerified=false;
- immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined,directRejectionShapes:result.directRejectionShapes.slice(0,12),externalPaymentSensitivity:{...result.externalPaymentSensitivity,recipients:result.externalPaymentSensitivity.recipients.slice(0,12)}},null,2));
+ immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined,accountingExperiment:result.accountingExperiment?{...result.accountingExperiment,qualifiedRecords:result.accountingExperiment.qualifiedRecords.slice(0,5),qualifiedRecordCount:result.accountingExperiment.qualifiedRecords.length,canonicalQualifiedRecordCount:result.accountingExperiment.qualifiedRecords.filter(r=>r.canonicalRows>0).length}:undefined,directRejectionShapes:result.directRejectionShapes.slice(0,12),externalPaymentSensitivity:{...result.externalPaymentSensitivity,recipients:result.externalPaymentSensitivity.recipients.slice(0,12)}},null,2));
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.
@@ -658,5 +659,5 @@ function selfTest(){
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='audit-mediated')audit(args[0],args[1],true);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|audit-mediated|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}

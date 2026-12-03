@@ -52,7 +52,7 @@ function seededAccountSetup(ix,m,keys,wallet,swapIndex,owned){
  return accepted;
 }
 
-export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
+export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonceResearch=false}){
  const m=tx?.meta,msg=tx?.transaction?.message;
  if(!m||!msg||tx.slot!==slot||tx.transaction.signatures?.[0]!==signature)return null;
  const keys=msg.accountKeys?.map(k=>typeof k==='string'?k:k?.pubkey);
@@ -93,14 +93,14 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  const ix=msg.instructions;
  if(!Array.isArray(ix))return out;
  const direct=msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)&&ix.filter(i=>[PUMP,AMM].includes(i.programId)).length===1;
- if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
+ if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
  const owned=new Set(r.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
  const wrapped=new Set(r.tokenDeltas.filter(t=>t.mint===SOL).flatMap(t=>t.accounts.map(a=>a.address)));
  // A parsed associated-account create can establish transient wrapped SOL
  // ownership even if the account is closed before the transaction ends.
  for(const i of ix)if(i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&key(i.parsed.info?.account)){owned.add(i.parsed.info.account);wrapped.add(i.parsed.info.account)}
- let external=0n;const externalTransfers=[];
- const administrative=[];
+ let external=BigInt(out.mediated?.externalTransferLamports??'0');const externalTransfers=[...(out.mediated?.externalTransfers??[])];
+ const administrative=[...(out.mediated?.administrative??[])];
  const innerAbsent=index=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==index||Array.isArray(g.instructions)&&g.instructions.length===0);
  const swapIndex=ix.findIndex(x=>[PUMP,AMM].includes(x.programId));
  const seeded=direct?seededAccountSetup(ix,m,keys,wallet,swapIndex,owned):new Map();
@@ -156,10 +156,10 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  for(const k of ['fee','creator_fee','lp_fee','protocol_fee','coin_creator_fee','cashback','buyback_fee','user_quote_amount_in','user_quote_amount_out'])if(raw(f[k]))feeFields[k]=f[k];
  // Exact transaction-wide observed cash changes, not independent proof of
  // all instruction-level costs or complete wallet cash flow.
- out.status=!direct?'MEDIATED_SWAP_CASH_FLOW_CANDIDATE':external>0n?'SWAP_WITH_EXTERNAL_TRANSFERS':'SINGLE_SWAP_CASH_FLOW_CANDIDATE';
- out.qualificationReason=!direct?out.mediated.reason:external>0n?'EXPLICIT_EXTERNAL_TRANSFER':'DIRECT_SWAP_CANDIDATE';
+ out.status=external>0n?'SWAP_WITH_EXTERNAL_TRANSFERS':!direct?'MEDIATED_SWAP_CASH_FLOW_CANDIDATE':'SINGLE_SWAP_CASH_FLOW_CANDIDATE';
+ out.qualificationReason=external>0n?'EXPLICIT_EXTERNAL_TRANSFER':!direct?out.mediated.reason:'DIRECT_SWAP_CANDIDATE';
  out.trade={mint:change.mint,side,baseRaw:base,quoteRaw:quote,cashLamports:(BigInt(cash)<0n?-BigInt(cash):BigInt(cash)).toString(),
-  feeLamports:fee,feeFields,externalTransferLamports:external.toString(),attribution:!direct?'ISOLATED_MEDIATED_ACCOUNT_CASH_FLOW':external>0n?'TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS':'ISOLATED_SWAP_CASH_FLOW',executionMode:direct?'DIRECT':'PROGRAM_MEDIATED',executor:out.mediated?.executor??null,thirdPartyNetworkFeeLamports:out.mediated?.thirdPartyNetworkFeeLamports??null,entityNetProfitVerified:false,observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
+  feeLamports:fee,feeFields,externalTransferLamports:external.toString(),attribution:external>0n?'TRANSACTION_CASH_INCLUDING_UNATTRIBUTED_TRANSFERS':!direct?'ISOLATED_MEDIATED_ACCOUNT_CASH_FLOW':'ISOLATED_SWAP_CASH_FLOW',executionMode:direct?'DIRECT':'PROGRAM_MEDIATED',executor:out.mediated?.executor??null,thirdPartyNetworkFeeLamports:out.mediated?.thirdPartyNetworkFeeLamports??null,entityNetProfitVerified:false,observedEventKey:compatible.length===1?compatible[0].eventKey:null,program:e.program,
   quoteDifferenceLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)).toString(),
   quoteDifferenceExcludingNetworkFeeLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))-BigInt(quote)+(side==='buy'?-BigInt(fee):BigInt(fee))).toString(),
   cashExcludingNetworkFeeAndExplicitTransfersLamports:((BigInt(cash)<0n?-BigInt(cash):BigInt(cash))+(side==='buy'?-BigInt(fee)-external:BigInt(fee)+external)).toString(),usd:null};

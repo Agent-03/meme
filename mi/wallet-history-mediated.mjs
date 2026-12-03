@@ -26,7 +26,7 @@ export function executionRoles(tx,wallet){
   transactionFeeLamports:safe(tx?.meta?.fee)?String(tx.meta.fee):null,
   feePaidByAssetAccount:account(keys[0])===wallet,commonOwnershipVerified:false};
 }
-export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,base,quote}){
+export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,base,quote,nonceResearch=false}){
  const m=tx.meta,msg=tx.transaction.message,roles=executionRoles(tx,wallet);
  const fail=reason=>({qualified:false,reason,roles});
  if(event.program!=='pumpfun')return fail('UNSUPPORTED_MEDIATED_VENUE');
@@ -38,7 +38,26 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  // No wrapped quote or rent changes in the first mediated qualification path.
  const owned=new Set(balance.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
  if(!owned.size||[...owned].some(a=>{const i=keys.indexOf(a);return i<0||!safe(m.preBalances[i])||m.preBalances[i]!==m.postBalances[i]}))return fail('OWNED_ACCOUNT_LAMPORT_CHANGE');
- const roots=msg.instructions.map((ix,index)=>({ix,index})).filter(x=>x.ix.programId!==COMPUTE);
+ // Opt-in research path, restricted to signed payer, canonical nonce,
+ // unchanged owned account lamports, and explicit isolated outer payments.
+ const administrative=[],externalTransfers=[];
+ let external=0n,nonceAccepted=false;
+ const noInner=index=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==index||Array.isArray(g.instructions)&&g.instructions.length===0);
+ const roots=msg.instructions.map((ix,index)=>({ix,index})).filter(({ix,index})=>{
+  if(ix.programId===COMPUTE)return false;
+  if(!nonceResearch||!roles.assetAccountSigner||!roles.feePaidByAssetAccount)return true;
+  const info=ix.parsed?.info;
+  if(index===0&&ix.programId===SYSTEM&&ix.parsed?.type==='advanceNonce'&&ix.stackHeight===1&&info?.nonceAuthority===wallet&&key(info.nonceAccount)&&info.nonceAccount!==wallet&&!owned.has(info.nonceAccount)&&info.recentBlockhashesSysvar==='SysvarRecentB1ockHashes11111111111111111111'&&keys.includes(info.recentBlockhashesSysvar)&&noInner(index)){
+   const n=keys.indexOf(info.nonceAccount);
+   if(n>=0&&safe(m.preBalances[n])&&m.preBalances[n]>0&&m.preBalances[n]===m.postBalances[n]&&![...m.preTokenBalances,...m.postTokenBalances].some(b=>b.accountIndex===n)){
+    administrative.push({type:'DURABLE_NONCE_ADVANCE_NO_BALANCE_CHANGE',account:info.nonceAccount});nonceAccepted=true;return false;
+   }
+  }
+  if(nonceAccepted&&ix.programId===SYSTEM&&ix.parsed?.type==='transfer'&&ix.stackHeight===1&&info?.source===wallet&&key(info.destination)&&info.destination!==wallet&&!owned.has(info.destination)&&info.destination!==administrative[0].account&&keys.includes(info.destination)&&safe(info.lamports)&&info.lamports>0&&noInner(index)){
+   external+=BigInt(info.lamports);externalTransfers.push({destination:info.destination,lamports:String(info.lamports)});return false;
+  }
+  return true;
+ });
  if(roots.length!==1)return fail('MULTIPLE_OUTER_INSTRUCTIONS');
  const {ix:root,index:rootIndex}=roots[0];
  if(!key(root.programId)||[PUMP,AMM,SYSTEM,TOKEN,TOKEN22,FEE].includes(root.programId)||root.stackHeight!==1||!Array.isArray(root.accounts)||!root.accounts.includes(wallet))return fail('UNSUPPORTED_EXECUTION_ROOT');
@@ -82,9 +101,21 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  const expected=msg.instructions.flatMap((i,j)=>[[i.programId,1],...(j===rootIndex?instructions.map(x=>[x.programId,x.stackHeight]):[])]);
  if(invokes.length!==expected.length||expected.some(([p,d],i)=>invokes[i][1]!==p||Number(invokes[i][2])!==d))return fail('LOG_INSTRUCTION_MISMATCH');
  const fee=roles.feePaidByAssetAccount?BigInt(roles.transactionFeeLamports):0n;
- const expectedCash=(side==='buy'?-BigInt(quote):BigInt(quote))-fee;
+ let expectedCash=(side==='buy'?-BigInt(quote):BigInt(quote))-fee,reason='EXACT_NESTED_NATIVE_SWAP';
+ let eventFeeReconciliation=null;
+ if(nonceAccepted){
+  // This opt-in scope is single native SOL sell only. The retained
+  // witnesses reconcile gross quote less event fee and creator_fee.
+  // Do not add buyback/cashback fields as independent charges.
+  const f=event.fields;
+  if(side!=='sell'||!raw(f.fee)||!raw(f.creator_fee)||f.sol_amount!==quote||BigInt(f.fee)+BigInt(f.creator_fee)>=BigInt(quote))return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+  expectedCash=BigInt(quote)-BigInt(f.fee)-BigInt(f.creator_fee)-fee-external;
+  if(expectedCash<=0n)return fail('NONCE_RESEARCH_NONPOSITIVE_PROCEEDS');
+  reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_SELL_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_SELL';
+  eventFeeReconciliation={grossQuoteLamports:quote,eventFeeLamports:f.fee,creatorFeeLamports:f.creator_fee,networkFeeLamports:fee.toString(),explicitExternalLamports:external.toString(),expectedCashLamports:expectedCash.toString()};
+ }
  if(BigInt(cash)!==expectedCash||balance.walletNativeLamportDelta!==cash)return fail('EXACT_SOL_FLOW_MISMATCH');
- return {qualified:true,reason:'EXACT_NESTED_NATIVE_SWAP',roles,executor:root.programId,rootIndex,venueProgram:PUMP,
+ return {qualified:true,reason,roles,executor:root.programId,rootIndex,venueProgram:PUMP,...(nonceAccepted?{nonceResearch:true,administrative,externalTransfers,externalTransferLamports:external.toString(),eventFeeReconciliation}:{}),
   baseTransferCount:baseTransfers,eventProofCount:eventProof,assetAccountCashFlowLamports:cash,
   participantNetworkFeeLamports:fee.toString(),thirdPartyNetworkFeeLamports:roles.feePaidByAssetAccount?'0':roles.transactionFeeLamports,
   externalEconomicCostsVerified:false,commonOwnershipVerified:false};
