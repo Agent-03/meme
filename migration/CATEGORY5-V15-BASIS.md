@@ -1,0 +1,3 @@
+# V15 basis integration
+
+Replays the earlier three retained account history segments under the current amount-guards rules, verifies plan ancestry and receipt journals, exact overlap with V15 wallet receipts, contiguous target segment coverage, ownership and inventory continuity. Retains original V15 strict sale identities; blocks a target on changed prior matched lots, missing sales, or unqualified evidence. Additional window sales are counted but not admitted. External payment sensitivity and cycle evidence are unchanged. This is conditional account-local research, not full net profit. AWS validation pending. No RPC.

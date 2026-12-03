@@ -7,6 +7,7 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import {mergeV15Basis} from '../mi/wallet-v15-basis.mjs';
 import {category5Completion} from '../mi/wallet-category5-completion.mjs';
 import {replayAccountState} from '../mi/wallet-account-state.mjs';
 import {complexEconomics} from '../mi/wallet-complex-economics.mjs';
@@ -490,6 +491,52 @@ function qualificationAudit(root,out,mode=false,stateParent=null){
  console.log(JSON.stringify({...result,shapes:undefined,shapeCount:grouped.shapes.length,topByReason:routing||latest||complex?undefined:topByReason,stateResearch:state?{...result.stateResearch,records:undefined,shortfalls:undefined,cycleRows:result.stateResearch.cycleRows.slice(0,2)}:undefined,fullResearch:full&&!state?{...result.fullResearch,records:undefined,explicitFeeInstructions:result.fullResearch.explicitFeeInstructions.slice(0,3),examples:result.fullResearch.records.filter(r=>r.cycle.status==='EXACT_OBSERVED_SOL_CYCLE').slice(0,3).map(r=>({wallet:r.wallet,signature:r.signature,slot:r.slot,cycle:r.cycle})),unresolvedExamples:result.fullResearch.records.filter(r=>r.category==='TRADE_QUANTITY_MISMATCH').map(r=>({wallet:r.wallet,signature:r.signature,slot:r.slot,events:r.events,fees:r.fees,assets:r.assets}))}:undefined,flowResearch:flow&&!state?{...result.flowResearch,records:undefined,examples:result.flowResearch.records.filter(r=>r.classification!=='FLOW_UNRESOLVED').slice(0,4)}:undefined,complexResearch:complex&&!state?{...result.complexResearch,records:undefined,structures:undefined,structureCount:result.complexResearch.structures.length,topStructures:result.complexResearch.structures.slice(0,8),wallets:result.complexResearch.wallets.slice(0,12)}:undefined,remainingResearch:latest?{count:remaining.length,groupCount:result.remainingResearch.groups.length,topGroups:grouped.reasons.map(g=>({reason:g.reason,groups:result.remainingResearch.groups.filter(h=>h.shape.reason===g.reason).slice(0,2)})).filter(g=>g.groups.length)}:undefined,routingResearch:routing?{...result.routingResearch,records:undefined,nonceUnresolved:nonceUnresolved.slice(0,1)}:undefined},null,2));
 }
 
+function basisV15Audit(root,finalRoot,out){
+ const p=load(root,false),a=parentAudit(p,'audit-inventory-v15.json'),last=load(finalRoot),{plan}=p;
+ need(last.plan.selection===BACKFILL_OPEN&&last.plan.parentPlanSha256===p.planSha256&&out,'wrong opening chain or missing output');
+ const dest=path.resolve(out),parent=fs.realpathSync(path.dirname(dest));need(!fs.existsSync(dest)&&[plan.source,plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external basis path required');
+ const chain=[];let ctx=last,expected=null;
+ for(let depth=0;;depth++){
+  need(depth<=2&&ctx.plan.parentPlanSha256===p.planSha256&&ctx.plan.source===plan.source&&ctx.plan.baseline===plan.baseline,'opening ancestry mismatch');
+  const name=ctx.plan.selection===BACKFILL_OPEN?'backfill-audit.json':'backfill-audit-v3.json',bytes=fs.readFileSync(path.join(ctx.dir,name)),report=JSON.parse(bytes),hash=sha(bytes);
+  need((expected===null||expected===hash)&&report.planSha256===ctx.planSha256&&report.parentPlanSha256===p.planSha256&&report.parentAuditSha256===ctx.plan.parentAuditSha256&&Object.values(report.checks??{}).length===4&&Object.values(report.checks).every(Boolean)&&report.parentSaleComparison?.identityMismatches===0,'unqualified historical backfill');
+  const pages=new Map(ctx.plan.targets.map(t=>[t.account,new Map()]));
+  const st=inspect(ctx,(account,item,proof)=>{const m=pages.get(account),k=txKey(item.sig,item.tx.slot);need(m&&!m.has(k),'duplicate target receipt');m.set(k,{tx:item.tx,proof:{...proof,segmentPlanSha256:ctx.planSha256}})});
+  need(st.attempted===report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'backfill journal incomplete');
+  chain.unshift({ctx,pages,hash,journalSha256:st.journalSha256});
+  if(ctx.plan.selection!==BACKFILL_OPEN)break;
+  expected=ctx.plan.previousBackfillAuditSha256;ctx=load(ctx.plan.previousBackfillRoot);
+ }
+ need(chain[0].ctx.plan.upperSlot===plan.upperSlot,'backfill cutoff mismatch');
+ const targets=chain[0].ctx.plan.targets,membership=new Map(targets.map(t=>[t.account,t])),touches=new Map(targets.map(t=>[t.account,new Map()]));
+ const st=inspect(p,(wallet,item)=>{for(const t of targets)if(t.wallet===wallet&&item.tx.transaction.message.accountKeys.some(k=>k.pubkey===t.account))touches.get(t.account).set(txKey(item.sig,item.tx.slot),sha(json(ordered(item.tx))))});
+ need(st.attempted===a.report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal)&&st.journalSha256===a.report.accountingExperiment.journalSha256,'V15 receipt journal mismatch');
+ const c=canonical({...plan,lowerSlot:last.plan.lowerSlot,wallets:[...new Set(targets.map(t=>t.wallet))]}),results=[];
+ for(const t of targets){
+  const records=new Map(),segments=[];let boundary=plan.upperSlot+1;
+  for(const seg of chain){
+   if(!seg.pages.has(t.account))break;
+   const match=seg.ctx.plan.targets.find(x=>x.account===t.account);
+   need(match.wallet===t.wallet&&match.mint===t.mint&&seg.ctx.plan.upperSlot===boundary-1,'target segment identity or continuity mismatch');
+   for(const [k,r] of seg.pages.get(t.account)){need(!records.has(k),'target segments overlap');records.set(k,r)}
+   segments.push({planSha256:seg.ctx.planSha256,auditSha256:seg.hash,journalSha256:seg.journalSha256,lower:seg.ctx.plan.lowerSlot,upper:seg.ctx.plan.upperSlot});boundary=seg.ctx.plan.lowerSlot;
+  }
+  let missing=0,conflicts=0,ownerBarriers=0,derivationErrors=0;
+  for(const [k,h] of touches.get(t.account)){if(!records.has(k))missing++;else if(sha(json(ordered(records.get(k).tx)))!==h)conflicts++}
+  const rows=[];
+  for(const [k,{tx,proof}] of records){
+   const sig=tx.transaction.signatures[0],observed=c.rows.get(t.wallet).get(k)??[];let e;
+   try{e=nativeRecord(tx,t.wallet,sig,tx.slot,observed,decodeTransactionEvents(tx),{nonceResearch:'amount-guards'})}catch{derivationErrors++;e={status:'DERIVATION_ERROR'}}
+   if(tx.meta.err===null&&!e.balance?.tokenDeltas?.some(d=>d.mint===t.mint&&d.accounts.some(x=>x.address===t.account))){ownerBarriers++;e={status:'TARGET_OWNERSHIP_OR_BALANCE_UNBOUND'}}
+   rows.push({...e,wallet:t.wallet,signature:sig,slot:tx.slot,transactionIndex:tx.transactionIndex,providerReceipt:proof});
+  }
+  const ledger=replayAccountInventory(rows,{traceAccount:t}),outcomes=ledger.outcomes.filter(o=>o.account===t.account&&o.mint===t.mint&&o.slot>=plan.lowerSlot&&o.slot<=plan.upperSlot);
+  const usable=!missing&&!conflicts&&!ownerBarriers&&!derivationErrors&&!ledger.continuityResets&&!ledger.partialEvidenceBarriers&&!ledger.ambiguousOrderBarriers;
+  results.push({...t,usable,outcomes,proof:{segments,transactions:records.size,missingOverlap:missing,conflictingOverlap:conflicts,ownerBarriers,derivationErrors,continuityResets:ledger.continuityResets,partialEvidenceBarriers:ledger.partialEvidenceBarriers,ambiguousOrderBarriers:ledger.ambiguousOrderBarriers}});
+ }
+ const r=mergeV15Basis(a.report,results);r.ancestry={planSha256:p.planSha256,inventorySha256:a.hash,journalSha256:st.journalSha256,cohortSha256:plan.cohortSha256};immutable(dest,r);console.log(JSON.stringify({...r,rows:undefined,output:dest},null,2));
+}
+
 function completionAudit(root,stateFile,out){
  const ctx=load(root,false),{dir,plan}=ctx,a=parentAudit(ctx,'audit-inventory-v15.json');
  need(out&&stateFile&&!fs.existsSync(path.join(dir,'.collector-lock')),'frozen completed collection required');
@@ -837,5 +884,5 @@ function selfTest(){
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='audit-mediated')audit(args[0],args[1],true);else if(cmd==='audit-mediated-buy-sell')audit(args[0],args[1],'buy-sell');else if(cmd==='audit-lighthouse')audit(args[0],args[1],'clock');else if(cmd==='audit-lifecycle')audit(args[0],args[1],'lifecycle');else if(cmd==='audit-nested-lifecycle')audit(args[0],args[1],'nested');else if(cmd==='audit-amm-wsol')audit(args[0],args[1],'amm-wsol');else if(cmd==='audit-amm-lifecycle')audit(args[0],args[1],'amm-lifecycle');else if(cmd==='audit-amm-split')audit(args[0],args[1],'amm-split');else if(cmd==='audit-amount-guards')audit(args[0],args[1],'amount-guards');else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='routing-audit')qualificationAudit(args[0],args[1],true);else if(cmd==='remaining-audit')qualificationAudit(args[0],args[1],'lifecycle');else if(cmd==='complex-audit')qualificationAudit(args[0],args[1],'complex');else if(cmd==='flow-audit')qualificationAudit(args[0],args[1],'flow');else if(cmd==='full-flow-audit')qualificationAudit(args[0],args[1],'full-flow');else if(cmd==='state-flow-audit')qualificationAudit(args[0],args[1],'state-flow',args[2]);else if(cmd==='completion-audit')completionAudit(args[0],args[1],args[2]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|audit-mediated|audit-mediated-buy-sell|audit-lighthouse|audit-lifecycle|audit-nested-lifecycle|audit-amm-wsol|audit-amm-lifecycle|audit-amm-split|audit-amount-guards|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|routing-audit|remaining-audit|complex-audit|flow-audit|full-flow-audit|state-flow-audit|completion-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='audit-mediated')audit(args[0],args[1],true);else if(cmd==='audit-mediated-buy-sell')audit(args[0],args[1],'buy-sell');else if(cmd==='audit-lighthouse')audit(args[0],args[1],'clock');else if(cmd==='audit-lifecycle')audit(args[0],args[1],'lifecycle');else if(cmd==='audit-nested-lifecycle')audit(args[0],args[1],'nested');else if(cmd==='audit-amm-wsol')audit(args[0],args[1],'amm-wsol');else if(cmd==='audit-amm-lifecycle')audit(args[0],args[1],'amm-lifecycle');else if(cmd==='audit-amm-split')audit(args[0],args[1],'amm-split');else if(cmd==='audit-amount-guards')audit(args[0],args[1],'amount-guards');else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='qualification-audit')qualificationAudit(args[0],args[1]);else if(cmd==='routing-audit')qualificationAudit(args[0],args[1],true);else if(cmd==='remaining-audit')qualificationAudit(args[0],args[1],'lifecycle');else if(cmd==='complex-audit')qualificationAudit(args[0],args[1],'complex');else if(cmd==='flow-audit')qualificationAudit(args[0],args[1],'flow');else if(cmd==='full-flow-audit')qualificationAudit(args[0],args[1],'full-flow');else if(cmd==='state-flow-audit')qualificationAudit(args[0],args[1],'state-flow',args[2]);else if(cmd==='completion-audit')completionAudit(args[0],args[1],args[2]);else if(cmd==='basis-v15-audit')basisV15Audit(args[0],args[1],args[2]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|audit-mediated|audit-mediated-buy-sell|audit-lighthouse|audit-lifecycle|audit-nested-lifecycle|audit-amm-wsol|audit-amm-lifecycle|audit-amm-split|audit-amount-guards|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|qualification-audit|routing-audit|remaining-audit|complex-audit|flow-audit|full-flow-audit|state-flow-audit|completion-audit|basis-v15-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}

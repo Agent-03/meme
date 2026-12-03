@@ -1,0 +1,10 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mergeV15Basis} from '../mi/wallet-v15-basis.mjs';
+const o={signature:'s',slot:1,transactionIndex:0,account:'a',mint:'m',quantityRaw:'10',proceedsLamports:'120',classification:'UNKNOWN_BASIS'};
+const known={...o,classification:'FULL_KNOWN_ACCOUNT_FIFO',knownBasisQuantityRaw:'10',unknownBasisQuantityRaw:'0',knownConsumedCostLamports:'100',conditionalPnlLamports:'20',sourceLots:[{signature:'b',quantityRaw:'10',costLamports:'100'}]};
+const base=x=>({wallets:[{wallet:'w',inventoryReplay:{outcomes:[x]}}]});
+const target=x=>({wallet:'w',account:'a',mint:'m',usable:true,outcomes:[x]});
+test('same V15 sale identity can recover earlier basis; no extra sale admitted',()=>{const t=target(known);t.outcomes.push({...known,signature:'extra'});const r=mergeV15Basis(base(o),[t]);assert.equal(r.recovered,1);assert.equal(r.matched,1);assert.equal(r.conditionalMatchedPnlLamports,'20');assert.equal(r.targetReports[0].additionalWindowSalesNotAdmitted,1)});
+test('changed previous matched source lot blocks entire target',()=>{const r=mergeV15Basis(base(known),[target({...known,sourceLots:[{signature:'different',quantityRaw:'10',costLamports:'100'}]})]);assert.equal(r.recovered,0);assert.equal(r.targetReports[0].usable,false);assert.equal(r.conditionalMatchedPnlLamports,'20')});
+test('incomplete target or changed proceeds cannot recover basis',()=>{const t=target(known);t.usable=false;assert.equal(mergeV15Basis(base(o),[t]).recovered,0);assert.equal(mergeV15Basis(base(o),[target({...known,proceedsLamports:'121'})]).recovered,0)});
