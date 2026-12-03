@@ -70,7 +70,8 @@ export function deriveHistoryEvidence(tx,opts){
  if(opts.nonceResearch!=='amm-lifecycle')return deriveHistory(tx,opts);
  const previous=deriveHistory(tx,{...opts,nonceResearch:'amm-wsol'});
  if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION')return previous;
- return deriveHistory(tx,opts);
+ const next=deriveHistory(tx,opts);
+ return next?.trade?next:previous;
 }
 function deriveHistory(tx,{wallet,signature,slot,observed=[],nonceResearch=false}){
  const m=tx?.meta,msg=tx?.transaction?.message;

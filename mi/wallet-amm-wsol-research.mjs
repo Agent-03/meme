@@ -72,9 +72,9 @@ export function inspectAmmWsol(tx,{wallet,event,change,balance,cash,side,base,qu
    create=j;rent=BigInt(v.lamports);continue;
   }
   if(transient&&isToken(i,'closeAccount',q,1)&&z.owner===wallet&&z.destination===wallet&&j>ri&&close<0&&noInner(j)){close=j;continue}
-  if(transient&&buy&&isToken(i,'syncNative',q,1)&&sync<0&&j<ri&&noInner(j)){sync=j;continue}
+  if(transient&&!seededQuote&&buy&&isToken(i,'syncNative',q,1)&&sync<0&&j<ri&&noInner(j)){sync=j;continue}
   if(i.programId===SYS&&i.parsed?.type==='transfer'&&z?.source===wallet&&safe(z.lamports)&&z.lamports>0&&key(z.destination)&&at(z.destination)>=0&&noInner(j)){
-   if(transient&&buy&&z.destination===q&&fund<0&&j<ri){fund=j;funding=BigInt(z.lamports);continue}
+   if(transient&&!seededQuote&&buy&&z.destination===q&&fund<0&&j<ri){fund=j;funding=BigInt(z.lamports);continue}
    if(z.destination===q||z.destination===wallet||z.destination===nonceAccount||owned.has(z.destination)||rows(z.destination,false).length||rows(z.destination,true).length||venue.accounts.includes(z.destination))return fail('AMM_EXTERNAL_DESTINATION');
    external+=BigInt(z.lamports);externalTransfers.push({destination:z.destination,lamports:String(z.lamports)});continue;
   }
