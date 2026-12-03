@@ -3,6 +3,7 @@
 // The scope is a single asset account's observed cash flow, not entity profit.
 import {base58Decode,base58Encode} from './native-decoder.mjs';
 import {createHash} from 'node:crypto';
+import {inspectAmmWsol} from './wallet-amm-wsol-research.mjs';
 const PUMP='6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P';
 const AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA';
 const SYSTEM='11111111111111111111111111111111';
@@ -29,6 +30,10 @@ export function executionRoles(tx,wallet){
   feePaidByAssetAccount:account(keys[0])===wallet,commonOwnershipVerified:false};
 }
 export function inspectMediatedSwap(tx,opts){
+ if(opts.nonceResearch==='amm-wsol'){
+  const old=inspectMediatedSwap(tx,{...opts,nonceResearch:'nested'});
+  return old.qualified||opts.event.program!=='pumpswap'?old:inspectAmmWsol(tx,opts,executionRoles(tx,opts.wallet));
+ }
  if(opts.nonceResearch!=='nested')return inspect(tx,opts);
  const old=inspect(tx,{...opts,nonceResearch:'lifecycle'});
  return old.qualified?old:inspect(tx,opts);

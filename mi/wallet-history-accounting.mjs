@@ -121,7 +121,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[],nonc
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
   if(seeded.has(index)){administrative.push(seeded.get(index));continue}
-  if(['clock','lifecycle','nested'].includes(nonceResearch)){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
+  if(['clock','lifecycle','nested','amm-wsol'].includes(nonceResearch)){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
   // Existing third-party ATA: successful idempotent check with no CPI.
   // Matching pre/post ownership is required; a later swap may change tokens
   // and lamports, but this instruction itself cannot fund an account.
