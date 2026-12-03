@@ -1,5 +1,6 @@
 // DISC.3: historical evidence is separate from live signals and receipts.
-import {decodeTransactionEvents} from './native-decoder.mjs';
+import {decodeTransactionEvents,base58Decode,base58Encode} from './native-decoder.mjs';
+import {createHash} from 'node:crypto';
 import {reconcileTransaction} from './wallet-reconcile.mjs';
 import {executionRoles,inspectMediatedSwap} from './wallet-history-mediated.mjs';
 const SOL='So11111111111111111111111111111111111111112',ZERO='1'.repeat(32);
@@ -11,6 +12,46 @@ const raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)&&BigInt(x)<=1844674407370
 const signed=x=>typeof x==='string'&&/^-?\d+$/.test(x);
 const safe=x=>Number.isSafeInteger(x)&&x>=0;
 export const HISTORY_VERSION='MI4C-HISTORY-3';
+// Only persistent non-native token accounts with explicit funding, allocation,
+// initialization and end-state ownership proof. Transient seeded WSOL is
+// intentionally not admitted by this rule.
+function seededAccountSetup(ix,m,keys,wallet,swapIndex,owned){
+ const accepted=new Map();
+ if(!Array.isArray(m.innerInstructions))return accepted;
+ const noInner=j=>m.innerInstructions.every(g=>g.index!==j||Array.isArray(g.instructions)&&g.instructions.length===0);
+ for(let j=0;j<swapIndex-1;j++){
+  const i=ix[j],p=i.parsed,info=p?.info;
+  if(i.programId!==SYSTEM||!['allocateWithSeed','createAccountWithSeed'].includes(p?.type)||info?.base!==wallet||![TOKEN,TOKEN22].includes(info?.owner)||typeof info.seed!=='string'||Buffer.byteLength(info.seed)>32||!safe(info.space)||info.space<165||!noInner(j))continue;
+  const allocate=p.type==='allocateWithSeed',address=allocate?info.account:info.newAccount;
+  if(!key(address)||!owned.has(address)||address===wallet)continue;
+  let derived;
+  try{derived=base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(info.seed)).update(base58Decode(info.owner)).digest())}catch{continue}
+  if(derived!==address)continue;
+  const n=keys.indexOf(address),next=ix[j+1],init=next?.parsed?.info;
+  if(n<0||m.preBalances[n]!==0||!safe(m.postBalances[n])||m.postBalances[n]===0||m.preTokenBalances.some(b=>b.accountIndex===n)||next?.programId!==info.owner||next.parsed?.type!=='initializeAccount3'||init?.account!==address||init.owner!==wallet||!key(init.mint)||init.mint===SOL||!noInner(j+1))continue;
+  const post=m.postTokenBalances.filter(b=>b.accountIndex===n);
+  if(post.length!==1||post[0].owner!==wallet||post[0].mint!==init.mint||post[0].programId!==info.owner)continue;
+  let funding;
+  if(allocate){
+   const f=ix[j-1],v=f?.parsed?.info;
+   if(j<1||f?.programId!==SYSTEM||f.parsed?.type!=='transfer'||v?.source!==wallet||v.destination!==address||!noInner(j-1))continue;
+   funding=v.lamports;
+  }else{
+   if(info.source!==wallet)continue;
+   funding=info.lamports;
+  }
+  if(!safe(funding)||funding!==m.postBalances[n])continue;
+  // No other outer instruction may explicitly operate on the new account,
+  // apart from the proven setup and the isolated swap.
+  const allowed=new Set([j,j+1,swapIndex,...(allocate?[j-1]:[])]);
+  if(ix.some((v,k)=>!allowed.has(k)&&(v.accounts?.includes(address)||Object.values(v.parsed?.info??{}).includes(address))))continue;
+  if(m.innerInstructions.some(g=>g.index!==swapIndex&&g.instructions.some(v=>v.accounts?.includes(address)||Object.values(v.parsed?.info??{}).includes(address))))continue;
+  accepted.set(j,{type:'SEEDED_OWNED_TOKEN_ACCOUNT_FUNDING_INTERNAL',account:address,lamports:String(funding)});
+  accepted.set(j+1,{type:'SEEDED_OWNED_TOKEN_ACCOUNT_INITIALIZATION',account:address});
+ }
+ return accepted;
+}
+
 export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  const m=tx?.meta,msg=tx?.transaction?.message;
  if(!m||!msg||tx.slot!==slot||tx.transaction.signatures?.[0]!==signature)return null;
@@ -61,9 +102,21 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  let external=0n;const externalTransfers=[];
  const administrative=[];
  const innerAbsent=index=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==index||Array.isArray(g.instructions)&&g.instructions.length===0);
+ const swapIndex=ix.findIndex(x=>[PUMP,AMM].includes(x.programId));
+ const seeded=direct?seededAccountSetup(ix,m,keys,wallet,swapIndex,owned):new Map();
  for(const [index,i] of (direct?ix:[]).entries()){
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
+  if(seeded.has(index)){administrative.push(seeded.get(index));continue}
+  // Existing third-party ATA: successful idempotent check with no CPI.
+  // Matching pre/post ownership is required; a later swap may change tokens
+  // and lamports, but this instruction itself cannot fund an account.
+  if(i.programId===ATA&&p?.type==='createIdempotent'&&info?.source===wallet&&key(info.wallet)&&info.wallet!==wallet&&key(info.account)&&key(info.mint)&&info.systemProgram===SYSTEM&&[TOKEN,TOKEN22].includes(info.tokenProgram)&&innerAbsent(index)){
+   const n=keys.indexOf(info.account),pre=m.preTokenBalances.filter(b=>b.accountIndex===n),post=m.postTokenBalances.filter(b=>b.accountIndex===n);
+   if(n>=0&&safe(m.preBalances[n])&&m.preBalances[n]>0&&safe(m.postBalances[n])&&m.postBalances[n]>0&&pre.length===1&&post.length===1&&[pre[0],post[0]].every(b=>b.owner===info.wallet&&b.mint===info.mint&&b.programId===info.tokenProgram)){
+    administrative.push({type:'THIRD_PARTY_ATA_IDEMPOTENT_EXISTING_NO_FUNDING',account:info.account});continue;
+   }
+  }
   // AdvanceNonce updates system account state, not spend. Admit only the
   // canonical first instruction, with signer authority, unchanged balance
   // and no token-account involvement or inner calls.

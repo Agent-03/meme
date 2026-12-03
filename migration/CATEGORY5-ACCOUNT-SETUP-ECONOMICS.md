@@ -1,0 +1,7 @@
+# Category 5 — account-management evidence
+
+Operator v3 audit: all 63 selected provider windows exhausted; 1,715/1,715 canonical participant matches; 8,544 participant records; 181 attempts; 33 fully matched sales across five unresolved-role addresses. Not lifetime coverage or net profit. The retained witnesses show a successful existing third-party idempotent ATA check (no inner CPI; unchanged ownership/program), persistent seeded token account funding and initialization, transient seeded WSOL and an unknown program. First-rejection counts 296, 44, 38, 36 and 10 are not guaranteed qualification counts.
+
+Admit the existing third-party ATA check only with contemporaneous pre/post identity, positive lamports, exact token program and no inner calls. Admit persistent non-WSOL seeded account setup only with deterministic address derivation, signer base (direct wallet), ordered funding/allocation/init, zero pre-balance, exact funding equal to ending lamports, and matching owner/mint/program proof. Internal funding already cancels in combined cash flow. Explicit external transfers stay excluded from strict FIFO. Unknown L2TExM program and transient seeded WSOL remain unsupported, as does actual third-party funding. No broad allowlist or tip inference.
+
+Replay all 181 retained receipts, without RPC, to audit-inventory-v4.json. Preserve v3 unchanged. New tests for no-op vs CPI/mismatched program, seeded rent and external transfer exclusion. AWS validation pending. Category 5 remains open.

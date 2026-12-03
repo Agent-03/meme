@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
 import {PROGRAMS,HeliusCollector} from '../mi/helius-collector.mjs';
 import {NATIVE_SCHEMAS} from '../mi/native-schema.mjs';
@@ -59,6 +60,31 @@ test('owned token account closure counts rent internally only with matching prog
  assert.equal(derive(x).trade.cashLamports,'1199995000');assert.equal(derive(x).qualifiedAdministrativeInstructions[0].type,'OWNED_TOKEN_ACCOUNT_CLOSE_RENT_INTERNAL');
  x.transaction.message.instructions[1].parsed.info.destination=pk(20);assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
  x.transaction.message.instructions[1].parsed.info.destination=wallet;delete x.meta.preTokenBalances[0].programId;assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+});
+
+test('third-party idempotent ATA check admits only existing matching account without inner calls',()=>{
+ const x=tx(1,'buy'),msg=x.transaction.message,third=pk(20),account=pk(21),program='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+ msg.accountKeys.push({pubkey:account});x.meta.preBalances.push(1488440);x.meta.postBalances.push(1488440);
+ const b={accountIndex:2,mint,owner:third,programId:program,uiTokenAmount:{amount:'0',decimals:6}};
+ x.meta.preTokenBalances.push(b);x.meta.postTokenBalances.push({...b});
+ msg.instructions.unshift({programId:'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',parsed:{type:'createIdempotent',info:{account,mint,wallet:third,source:wallet,systemProgram:zero,tokenProgram:program}}});
+ assert.equal(derive(x).trade.cashLamports,'1000005000');
+ assert.equal(derive(x).qualifiedAdministrativeInstructions[0].type,'THIRD_PARTY_ATA_IDEMPOTENT_EXISTING_NO_FUNDING');
+ x.meta.innerInstructions=[{index:0,instructions:[{programId:zero}]}];assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ x.meta.innerInstructions=[];x.meta.postTokenBalances[1].programId='wrong';assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+});
+test('seeded owned token creation and allocation reconcile rent but never erase external transfer',()=>{
+ const program='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb',seed='fixture-seed',account=base58Encode(createHash('sha256').update(base58Decode(wallet)).update(seed).update(base58Decode(program)).digest()),rent=2039280;
+ for(const allocate of [false,true]){
+  const x=tx(1,'buy'),msg=x.transaction.message;msg.accountKeys[1].pubkey=account;x.meta.preBalances[1]=0;x.meta.preTokenBalances=[];x.meta.postTokenBalances[0].programId=program;x.meta.postBalances[0]-=rent;
+  const setup=allocate?[{programId:zero,parsed:{type:'transfer',info:{source:wallet,destination:account,lamports:rent}}},{programId:zero,parsed:{type:'allocateWithSeed',info:{account,base:wallet,owner:program,space:165,seed}}}]:[{programId:zero,parsed:{type:'createAccountWithSeed',info:{newAccount:account,source:wallet,base:wallet,owner:program,space:165,seed,lamports:rent}}}];
+  msg.instructions.unshift(...setup,{programId:program,parsed:{type:'initializeAccount3',info:{account,mint,owner:wallet}}});
+  assert.equal(derive(x).trade.cashLamports,'1000005000');
+  assert.equal(derive(x).qualifiedAdministrativeInstructions.length,2);
+  msg.instructions.push({programId:zero,parsed:{type:'transfer',info:{source:wallet,destination:pk(23),lamports:1000}}});x.meta.postBalances[0]-=1000;
+  assert.equal(derive(x).status,'SWAP_WITH_EXTERNAL_TRANSFERS');assert.equal(derive(x).externalNativeTransferLamports,'1000');
+  setup.at(-1).parsed.info.seed='wrong';assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ }
 });
 
 test('native historical swap evidence preserves exact fee-inclusive SOL cash and FIFO basis',()=>{
