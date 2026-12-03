@@ -493,9 +493,12 @@ function consolidate(finalRoot,out,behavior=false){
   return {attempts:st.attempted,journalSha256:st.journalSha256};
  };
  const activity=new Map(p.plan.wallets.map(w=>[w,[]]));
- const baseJournal=checkJournal(p,a.report,behavior?(wallet,item)=>{
+ const baseJournal=checkJournal(p,a.report,behavior?(wallet,item,proof)=>{
   const tx=item.tx,keys=tx.transaction.message.accountKeys;
-  activity.get(wallet).push({signature:item.sig,slot:tx.slot,blockTime:tx.blockTime,failed:tx.meta.err!==null,signer:keys.some(k=>k.pubkey===wallet&&k.signer===true),feePayer:keys[0]?.pubkey===wallet});
+  const error=tx.meta.err,ixError=error?.InstructionError,index=Array.isArray(ixError)&&safe(ixError[0])?ixError[0]:null;
+  const instruction=index===null?null:tx.transaction.message.instructions[index];
+  activity.get(wallet).push({signature:item.sig,slot:tx.slot,blockTime:tx.blockTime,failed:error!==null,signer:keys.some(k=>k.pubkey===wallet&&k.signer===true),feePayer:keys[0]?.pubkey===wallet,feePayerSigner:keys[0]?.signer===true,networkFeeLamports:safe(tx.meta.fee)?String(tx.meta.fee):null,failureShape:error===null?null:{outerInstructionIndex:index,outerProgram:key(instruction?.programId)?instruction.programId:null,error:typeof error==='string'?error:index!==null?ixError[1]:error},providerReceipt:proof});
+
  }:undefined),sources=[],entries=new Map();
  const baseSource={planSha256:p.planSha256,auditSha256:a.hash};
  for(const w of a.report.wallets)for(const o of w.inventoryReplay?.outcomes??[]){
@@ -543,7 +546,7 @@ function consolidate(finalRoot,out,behavior=false){
  const targetKeys=new Set(chain[0].report.targets.map(t=>json([t.wallet,t.account,t.mint])));
  const targeted=summarizeConsolidated(rows.filter(e=>e.original.classification!==FULL&&targetKeys.has(json([e.wallet,e.original.account,e.original.mint]))));
  const report={version:'CATEGORY5-CONSOLIDATED-SALES-1',scope:'FROZEN_ORIGINAL_STRICT_SALE_MEMBERSHIP_CONDITIONAL_ACCOUNT_FIFO_NOT_WALLET_NET_PROFIT',base:{...baseSource,...baseJournal,cohortSha256:p.plan.cohortSha256,slotWindow:a.report.slotWindow},sources,summary,targeted,selectedWallets:wallets.length,walletsWithMatchedSales:wallets.filter(w=>w.strictMatchedSales>0).length,wallets,rows,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Only original strict sale membership; no additional historical sales admitted. Supplemental payment scenarios may overlap original cohort sensitivity and are not additive to it.','Audit artifacts and raw journals validated; no independent provider coverage or full wallet ledger. Matched-sale P&L excludes unresolved inventory, other wallet flows and unallocated costs.','Holding time is quantity-weighted lot age per matched sale, summarized by median; not a complete holding-period distribution. No performance consistency or trader independence claim.']};
- if(behavior){const r={...behaviorResearch(report,a.report,activity),base:report.base,sources:report.sources};immutable(dest,r);console.log(JSON.stringify({...r,wallets:r.wallets.filter(w=>w.originalSales>0)},null,2));return}
+ if(behavior){const r={...behaviorResearch(report,a.report,activity),base:report.base,sources:report.sources};immutable(dest,r);console.log(JSON.stringify({...r,wallets:r.wallets.filter(w=>w.originalSales>0),largestFailedFeePayers:r.wallets.filter(w=>w.feeEconomics.failedFeePayerTransactions>0).sort((a,b)=>BigInt(a.feeEconomics.observedFailedFeesLamports)>BigInt(b.feeEconomics.observedFailedFeesLamports)?-1:BigInt(a.feeEconomics.observedFailedFeesLamports)<BigInt(b.feeEconomics.observedFailedFeesLamports)?1:a.wallet.localeCompare(b.wallet)).slice(0,10).map(w=>({wallet:w.wallet,feeEconomics:w.feeEconomics}))},null,2));return}
  immutable(dest,report);console.log(JSON.stringify({...report,rows:undefined,wallets:wallets.filter(w=>w.originalSales>0)},null,2));
 }
 
