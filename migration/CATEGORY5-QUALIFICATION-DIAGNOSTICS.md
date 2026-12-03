@@ -1,0 +1,5 @@
+# Category 5 — canonical qualification diagnostics
+
+Behavior V2 validated: 37/37 tests, 7,699 payer transactions, 1,556 failed, 51,486,605 observed failed-fee lamports and 218,054,243 successful-fee lamports. 869,526,111 conditional matched P&L; after observed failed fees of matched wallets 849,509,101; after entire cohort 818,039,506. All fee records known. These are not wallet net profit.
+
+Qualification audit revalidates frozen V6 canonical identity counts, statuses, reasons and complete raw receipt journal. Partition nonqualified canonical participants excluding external-payment sensitivity scope; inspect event/balance conditions, outer programs, nested venue calls, account lamport changes, quote assets, signer and fee-payer flags, and first direct rejection shapes. Store bounded raw receipt witnesses and top three shapes per rejection reason for operator review. No change to qualification, no additional RPC. Use results to prioritize actual program-mediated and event-proof work. AWS validation pending.
