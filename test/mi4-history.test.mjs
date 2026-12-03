@@ -479,6 +479,17 @@ test('mediated lifecycle proves seeded creation and closing rent without treatin
   const r=research('lifecycle');assert.equal(r.status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE',r.qualificationReason);
   assert.equal(r.trade.cashLamports,String(buy?quote+3000+m.fee:quote-3000-m.fee));
   assert.equal(r.mediated.lifecycleResearch.rentDeltaLamports,String(buy?rent:-rent));
-  m.postBalances[0]++;assert.equal(research('lifecycle').status,'ACCOUNT_CHANGES_ONLY');
+  m.postBalances[0]++;assert.equal(research('lifecycle').status,'ACCOUNT_CHANGES_ONLY');m.postBalances[0]--;
+  if(buy){
+   const create=msg.instructions.splice(1,1)[0];create.stackHeight=2;g.index=1;g.instructions.unshift(create);
+   m.logMessages.splice(2,2);m.logMessages.splice(3,0,'Program '+zero+' invoke [2]','Program '+zero+' success');
+  }else{
+   const close=msg.instructions.pop();close.stackHeight=2;g.instructions.push(close);msg.instructions.shift();g.index=0;
+   m.logMessages.splice(0,2);m.logMessages.splice(-2,2);m.logMessages.splice(-1,0,'Program '+tokenProgram+' invoke [2]','Program '+tokenProgram+' success');
+  }
+  assert.equal(research('lifecycle').status,'ACCOUNT_CHANGES_ONLY');
+  const nr=research('nested');assert.equal(nr.status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE',nr.qualificationReason);assert.equal(nr.trade.cashLamports,r.trade.cashLamports);
+  assert.equal(nr.mediated.nestedLifecycleResearch.type,buy?'NESTED_SEEDED_CREATE':'NESTED_CLOSE');
+  m.postBalances[0]++;assert.equal(research('nested').status,'ACCOUNT_CHANGES_ONLY');
  }
 });
