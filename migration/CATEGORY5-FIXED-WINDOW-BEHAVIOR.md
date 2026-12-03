@@ -1,0 +1,5 @@
+# Category 5 — fixed-window behavioral research
+
+Consolidation validated on AWS: 167 original sales, 61 strict matches (24 recovered), 9 targeted scenario-only matches, 97 without matched strict/targeted scenario. +869,526,111 conditional lamports, 33 positive and 28 negative matched sales, median quantity-weighted lot age 82 s. Ten wallets matched; largest conditional wallet +788,732,076, leaving +80,794,035 without it. No complete wallet profit or edge.
+
+behavior-audit reuses consolidation's raw receipt and source verification, then measures address activity, signer and fee payer frequency, active slots, four fixed contiguous slot blocks, matched coverage, holding-age buckets, and leave-wallet-out concentration. Retain zero-activity wallets. Compare original strict unmatched sales to original cohort payment scenarios as well as targeted supplementary matches by exact identity; do not aggregate scenario P&L or promote strict status. The previous 97 count excludes original cohort sensitivity outcomes. No new RPC. Four subwindows are descriptive, not independent or prospective validation. AWS validation pending.

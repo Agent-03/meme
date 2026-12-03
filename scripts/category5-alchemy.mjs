@@ -7,6 +7,7 @@ import {gzipSync,gunzipSync} from 'node:zlib';
 import {DatabaseSync} from 'node:sqlite';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
+import {behaviorResearch} from '../mi/wallet-behavior-research.mjs';
 import {need,key,nativeRecord,nativeProfile} from '../mi/category5-wallet.mjs';
 import {decodeTransactionEvents} from '../mi/native-decoder.mjs';
 import {RECIPIENT_REGISTRY_VERSION,RECIPIENT_REGISTRY,documentedRecipient,summarizeRecipients} from '../mi/wallet-payment-recipients.mjs';
@@ -481,17 +482,21 @@ function summarizeConsolidated(rows){
  const sum=(f)=>matched.length?matched.reduce((n,x)=>n+BigInt(x.strict[f]),0n).toString():null;
  return {originalSales:rows.length,strictMatchedSales:matched.length,strictRecoveredSales:matched.filter(x=>x.original.classification!==FULL).length,strictUnknownSales:rows.filter(x=>x.strict.classification==='UNKNOWN_BASIS').length,strictMixedSales:rows.filter(x=>x.strict.classification==='MIXED_UNKNOWN_BASIS').length,paymentScenarioOnlySales:rows.filter(x=>x.strict.classification!==FULL&&x.paymentScenario).length,unresolvedUnderBoth:rows.filter(x=>x.strict.classification!==FULL&&!x.paymentScenario).length,conditionalMatchedPnlLamports:sum('conditionalPnlLamports'),matchedCostLamports:sum('knownConsumedCostLamports'),matchedProceedsLamports:sum('proceedsLamports'),positiveMatchedSales:pnl.filter(n=>n>0n).length,negativeMatchedSales:pnl.filter(n=>n<0n).length,flatMatchedSales:pnl.filter(n=>n===0n).length,holdingSecondsObserved:holding.length,medianQuantityWeightedLotAgeSeconds:holding.length?(holding[(holding.length-1)>>1]+holding[holding.length>>1])/2:null};
 }
-function consolidate(finalRoot,out){
+function consolidate(finalRoot,out,behavior=false){
  const last=load(finalRoot),p=load(last.plan.parentRoot,false),a=parentAudit(p,last.plan.parentAuditFile);
  need(last.plan.selection===BACKFILL_OPEN&&out,'usage: consolidate FINAL_OPENING_ROOT OUTPUT');
  const dest=path.resolve(out),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[p.dir,p.plan.source,p.plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external consolidation path required');
- const checkJournal=(ctx,report)=>{
-  const st=inspect(ctx);
+ const checkJournal=(ctx,report,onTx)=>{
+  const st=inspect(ctx,onTx);
   need(st.attempted===report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'consolidation journal incomplete');
   return {attempts:st.attempted,journalSha256:st.journalSha256};
  };
- const baseJournal=checkJournal(p,a.report),sources=[],entries=new Map();
+ const activity=new Map(p.plan.wallets.map(w=>[w,[]]));
+ const baseJournal=checkJournal(p,a.report,behavior?(wallet,item)=>{
+  const tx=item.tx,keys=tx.transaction.message.accountKeys;
+  activity.get(wallet).push({signature:item.sig,slot:tx.slot,blockTime:tx.blockTime,failed:tx.meta.err!==null,signer:keys.some(k=>k.pubkey===wallet&&k.signer===true),feePayer:keys[0]?.pubkey===wallet});
+ }:undefined),sources=[],entries=new Map();
  const baseSource={planSha256:p.planSha256,auditSha256:a.hash};
  for(const w of a.report.wallets)for(const o of w.inventoryReplay?.outcomes??[]){
   const k=saleKey(w.wallet,o);need(!entries.has(k),'duplicate original sale identity');
@@ -538,6 +543,7 @@ function consolidate(finalRoot,out){
  const targetKeys=new Set(chain[0].report.targets.map(t=>json([t.wallet,t.account,t.mint])));
  const targeted=summarizeConsolidated(rows.filter(e=>e.original.classification!==FULL&&targetKeys.has(json([e.wallet,e.original.account,e.original.mint]))));
  const report={version:'CATEGORY5-CONSOLIDATED-SALES-1',scope:'FROZEN_ORIGINAL_STRICT_SALE_MEMBERSHIP_CONDITIONAL_ACCOUNT_FIFO_NOT_WALLET_NET_PROFIT',base:{...baseSource,...baseJournal,cohortSha256:p.plan.cohortSha256,slotWindow:a.report.slotWindow},sources,summary,targeted,selectedWallets:wallets.length,walletsWithMatchedSales:wallets.filter(w=>w.strictMatchedSales>0).length,wallets,rows,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Only original strict sale membership; no additional historical sales admitted. Supplemental payment scenarios may overlap original cohort sensitivity and are not additive to it.','Audit artifacts and raw journals validated; no independent provider coverage or full wallet ledger. Matched-sale P&L excludes unresolved inventory, other wallet flows and unallocated costs.','Holding time is quantity-weighted lot age per matched sale, summarized by median; not a complete holding-period distribution. No performance consistency or trader independence claim.']};
+ if(behavior){const r={...behaviorResearch(report,a.report,activity),base:report.base,sources:report.sources};immutable(dest,r);console.log(JSON.stringify({...r,wallets:r.wallets.filter(w=>w.originalSales>0)},null,2));return}
  immutable(dest,report);console.log(JSON.stringify({...report,rows:undefined,wallets:wallets.filter(w=>w.originalSales>0)},null,2));
 }
 
@@ -617,5 +623,5 @@ function selfTest(){
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|consolidate|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='consolidate')consolidate(args[0],args[1]);else if(cmd==='behavior-audit')consolidate(args[0],args[1],true);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|consolidate|behavior-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
