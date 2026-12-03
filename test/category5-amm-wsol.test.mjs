@@ -4,7 +4,7 @@ import {base58Encode} from '../mi/native-decoder.mjs';
 import {inspectAmmWsol} from '../mi/wallet-amm-wsol-research.mjs';
 const key=n=>base58Encode(Buffer.alloc(32,n)),wallet=key(1),b=key(2),q=key(3),pool=key(4),bv=key(5),qv=key(6),fr=key(7),owner=key(8),mint=key(9),root=key(10),nonce=key(11),ev=key(12),tip=key(13),SOL='So11111111111111111111111111111111111111112',SYS='11111111111111111111111111111111',TOKEN='TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',ATA='ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL',AMM='pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA',sysvar='SysvarRecentB1ockHashes11111111111111111111';
 function fixture(buy,transient,exact){
- const keys=[wallet,b,q,pool,bv,qv,fr,owner,mint,root,nonce,ev,tip,SOL,SYS,TOKEN,ATA,AMM,sysvar],at=k=>keys.indexOf(k),pre=keys.map(()=>1000000),post=[...pre],fee=5000,external=10000,spend=buy?1040:960,base='10',rent=1488440;
+ const keys=[wallet,b,q,pool,bv,qv,fr,owner,mint,root,nonce,ev,tip,SOL,SYS,TOKEN,ATA,AMM,sysvar],at=k=>keys.indexOf(k),pre=keys.map(()=>1000000),post=[...pre],fee=5,external=10,spend=buy?1040:960,base='10',rent=1488440;
  const rows=[],after=[],add=(k,m,o,decimals,x,y)=>{for(const [list,n] of [[rows,x],[after,y]])list.push({accountIndex:at(k),mint:m,owner:o,programId:TOKEN,uiTokenAmount:{amount:String(n),decimals}})};
  add(b,mint,wallet,6,buy?0:10,buy?10:0);add(bv,mint,pool,6,1000,buy?990:1010);add(qv,SOL,pool,9,10000,buy?11035:9035);add(fr,SOL,owner,9,100,105);
  post[at(qv)]+=buy?1035:-965;post[at(fr)]+=5;post[at(tip)]+=external;
