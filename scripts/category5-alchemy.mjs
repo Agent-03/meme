@@ -59,7 +59,8 @@ function init(args){
  fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
  immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
 }
-function load(root,allowBackfill=true){
+function load(root,allowBackfill=true,depth=0){
+ need(depth<=2,'opening segment ancestry depth exceeded');
  const dir=fs.realpathSync(root),planBytes=fs.readFileSync(path.join(dir,'plan.json')),plan=JSON.parse(planBytes),v=verifyBaseline(plan.baseline);
  need(plan.version===VERSION&&plan.cohortSha256===v.hash&&plan.baselineCursor===v.cohort.cursor&&plan.baselineCheckpointHash===v.cohort.checkpointHash&&plan.baselineSource===v.report.snapshot.source&&(plan.selection===BACKFILL_OPEN?plan.upperSlot<v.cohort.cutoffSlot:plan.upperSlot===v.cohort.cutoffSlot)&&safe(plan.upperSlot)&&safe(plan.lowerSlot)&&plan.lowerSlot<=plan.upperSlot&&plan.upperSlot-plan.lowerSlot<1000000,'plan baseline changed');
  if(isBackfill(plan.selection)){
@@ -68,7 +69,7 @@ function load(root,allowBackfill=true){
   need(plan.parentPlanSha256===p.planSha256&&plan.parentAuditSha256===a.hash&&plan.source===p.plan.source&&plan.baseline===p.plan.baseline&&(plan.selection===BACKFILL_OPEN?plan.upperSlot<p.plan.lowerSlot:plan.upperSlot===p.plan.upperSlot)&&plan.lowerSlot<p.plan.lowerSlot,'backfill parent binding changed');
   int(plan.targets?.length,1,8);
   if(plan.selection===BACKFILL_OPEN){
-   const prior=openingParent(plan.previousBackfillRoot);
+   const prior=openingParent(plan.previousBackfillRoot,depth+1);
    need(prior.ctx.planSha256===plan.previousBackfillPlanSha256&&prior.hash===plan.previousBackfillAuditSha256&&prior.ctx.plan.parentPlanSha256===p.planSha256&&prior.ctx.plan.parentAuditSha256===a.hash&&plan.upperSlot===prior.ctx.plan.lowerSlot-1&&p.plan.upperSlot-plan.lowerSlot<1000000&&json(plan.targets)===json(prior.targets),'opening segment parent or targets changed');
   }else need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection)),'backfill target membership changed');
   need(json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill addresses changed');
@@ -359,11 +360,11 @@ function openingTargets(report){
   return t.usable&&t.ownerBarriers===0&&t.derivationErrors===0&&r?.continuityResets===0&&r?.partialEvidenceBarriers===0&&r?.targetTrace?.unqualifiedMovements===0&&BigInt(r.targetTrace.firstObservation?.preRaw??'0')>0n&&unresolved.length>0&&unresolved.every(o=>o.unknownBasisOrigins?.length&&o.unknownBasisOrigins.every(x=>x.reason==='NONZERO_FIRST_OBSERVED_BALANCE'&&!x.precedingBarrier))&&r.paymentRecovery?.scenarioMatched===0;
  }).map(t=>({wallet:t.wallet,account:t.account,mint:t.mint,unknownSales:t.unknownSales}));
 }
-function openingParent(root){
+function openingParent(root,depth=0){
  const dir=fs.realpathSync(root),rawPlan=read(path.join(dir,'plan.json'));
- need([BACKFILL_ALL,BACKFILL_OTHER].includes(rawPlan.selection),'only original backfill can be extended');
- const ctx=load(dir),b=fs.readFileSync(path.join(dir,'backfill-audit-v3.json')),report=JSON.parse(b);
- need(report.planSha256===ctx.planSha256&&report.parentPlanSha256===ctx.plan.parentPlanSha256&&report.parentAuditSha256===ctx.plan.parentAuditSha256&&report.slotWindow?.lower===ctx.plan.lowerSlot&&report.slotWindow?.upper===ctx.plan.upperSlot&&Object.values(report.checks??{}).length===4&&Object.values(report.checks).every(x=>x===true)&&report.parentSaleComparison?.identityMismatches===0&&report.acquisition?.unresolved===0&&Object.keys(report.acquisition.failures??{}).length===0,'qualified previous backfill required');
+ need(isBackfill(rawPlan.selection),'opening parent must be an account backfill');
+ const ctx=load(dir,true,depth),b=fs.readFileSync(path.join(dir,rawPlan.selection===BACKFILL_OPEN?'backfill-audit.json':'backfill-audit-v3.json')),report=JSON.parse(b);
+ need(report.planSha256===ctx.planSha256&&report.parentPlanSha256===ctx.plan.parentPlanSha256&&report.parentAuditSha256===ctx.plan.parentAuditSha256&&report.slotWindow?.lower===ctx.plan.lowerSlot&&report.slotWindow?.upper===(ctx.plan.selection===BACKFILL_OPEN?load(ctx.plan.parentRoot,false).plan.upperSlot:ctx.plan.upperSlot)&&Object.values(report.checks??{}).length===4&&Object.values(report.checks).every(x=>x===true)&&report.parentSaleComparison?.identityMismatches===0&&report.acquisition?.unresolved===0&&Object.keys(report.acquisition.failures??{}).length===0,'qualified previous backfill required');
  need(json(report.targets.map(({wallet,account,mint,unknownSales})=>({wallet,account,mint,unknownSales})))===json(ctx.plan.targets),'previous target membership mismatch');
  const targets=openingTargets(report);
  need(targets.length>0&&targets.length<=8,'no qualified opening basis targets');
@@ -373,9 +374,11 @@ function initOpening(args){
  const [previousRoot,root,span='250000',pages='40']=args;
  need(previousRoot&&root,'usage: opening-init PREVIOUS_BACKFILL NEW_ROOT [EARLIER_SLOTS=250000] [PAGES=40]');
  const prior=openingParent(previousRoot),p=prior.ctx.plan,width=int(span,1,749000),maxPages=int(pages,1,60),targets=prior.targets;
+ const base=load(p.parentRoot,false);
+ if(p.selection===BACKFILL_OPEN)need(openingParent(p.previousBackfillRoot).ctx.plan.selection!==BACKFILL_OPEN,'maximum two earlier segments; preserve unresolved basis');
  const st=inspect(prior.ctx);
  need(st.attempted===prior.report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'previous journal incomplete');
- need(p.lowerSlot>=width&&p.upperSlot-p.lowerSlot+width<1000000,'opening extension range exceeds bound');
+ need(p.lowerSlot>=width&&base.plan.upperSlot-p.lowerSlot+width<1000000,'opening extension range exceeds bound');
  const dest=path.resolve(root),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[prior.ctx.dir,p.parentRoot,p.source,p.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external opening directory required');
  const plan={...p,selection:BACKFILL_OPEN,previousBackfillRoot:prior.ctx.dir,previousBackfillPlanSha256:prior.ctx.planSha256,previousBackfillAuditSha256:prior.hash,targets,wallets:targets.map(t=>t.account),lowerSlot:p.lowerSlot-width,upperSlot:p.lowerSlot-1,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
@@ -395,15 +398,23 @@ function auditBackfill(root,out){
  need(parentState.unresolved===0&&Object.keys(parentState.failures).length===0&&parentState.attempted===a.report.acquisition.attempted&&parentState.validPages===a.report.acquisition.validPages&&[...parentState.states.values()].every(x=>x.terminal),'parent raw receipts incomplete');
  const opening=plan.selection===BACKFILL_OPEN?openingParent(plan.previousBackfillRoot):null;
  const st=inspect(ctx,(account,item,proof)=>pages.get(account).set(txKey(item.sig,item.tx.slot),{tx:item.tx,proof:{...proof,...(opening?{segmentPlanSha256:ctx.planSha256}:{})}}));
- let retainedRecords=0;
+ let retainedRecords=0,retainedAttempts=0;const retainedSegments=[];
  if(opening){
-  const previous=inspect(opening.ctx,(account,item,proof)=>{
+  let ancestor=opening,boundary=plan.upperSlot;
+  for(let depth=0;ancestor;depth++){
+  need(depth<2&&ancestor.ctx.plan.lowerSlot===boundary+1,'opening segment ancestry gap or depth exceeded');
+  const previous=inspect(ancestor.ctx,(account,item,proof)=>{
    if(!pages.has(account))return;
    const m=pages.get(account),k=txKey(item.sig,item.tx.slot);
-   need(!m.has(k)&&item.tx.slot>plan.upperSlot,'opening segments overlap');
-   m.set(k,{tx:item.tx,proof:{...proof,segmentPlanSha256:opening.ctx.planSha256}});retainedRecords++;
+   need(!m.has(k)&&item.tx.slot>boundary,'opening segments overlap');
+   m.set(k,{tx:item.tx,proof:{...proof,segmentPlanSha256:ancestor.ctx.planSha256}});retainedRecords++;
   });
-  need(previous.attempted===opening.report.acquisition.attempted&&previous.validPages===previous.attempted&&previous.unresolved===0&&Object.keys(previous.failures).length===0&&[...previous.states.values()].every(x=>x.terminal),'previous raw segment incomplete');
+  need(previous.attempted===ancestor.report.acquisition.attempted&&previous.validPages===previous.attempted&&previous.unresolved===0&&Object.keys(previous.failures).length===0&&[...previous.states.values()].every(x=>x.terminal)&&plan.wallets.every(w=>previous.states.has(w)),'previous raw segment incomplete');
+  retainedAttempts+=previous.attempted;retainedSegments.push({planSha256:ancestor.ctx.planSha256,auditSha256:ancestor.hash,lower:ancestor.ctx.plan.lowerSlot,upper:ancestor.ctx.plan.upperSlot,attempts:previous.attempted});
+  boundary=ancestor.ctx.plan.upperSlot;
+  ancestor=ancestor.ctx.plan.selection===BACKFILL_OPEN?openingParent(ancestor.ctx.plan.previousBackfillRoot):null;
+  }
+  need(boundary===p.plan.upperSlot,'opening ancestry does not reach original cutoff');
  }
  // Read-only canonical join across the wider interval for the wallet owners, not the queried token addresses.
  const c=canonical({...plan,upperSlot:p.plan.upperSlot,wallets:[...new Set(plan.targets.map(t=>t.wallet))]});
@@ -447,7 +458,7 @@ function auditBackfill(root,out){
  const comparison=targets.flatMap(t=>t.replay?.originalSalesComparison??[]);
  const paymentComparisons=targets.flatMap(t=>t.replay?.paymentRecovery?.comparisons??[]),paymentMatched=paymentComparisons.filter(o=>o.scenarioMatched);
  const paymentRecovery={scope:'SUPPLEMENTARY_SCENARIO_NOT_STRICT_RECOVERY',compared:paymentComparisons.length,scenarioMatched:paymentMatched.length,identityMismatches:paymentComparisons.filter(o=>!o.identityMatched).length,stillUnresolved:paymentComparisons.length-paymentMatched.length,includingPnlLamports:paymentMatched.length?paymentMatched.reduce((n,o)=>n+BigInt(o.includingPnlLamports),0n).toString():null,excludingPnlLamports:paymentMatched.length?paymentMatched.reduce((n,o)=>n+BigInt(o.excludingPnlLamports),0n).toString():null,netProfitVerified:false};
- const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',selection:plan.selection,planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:p.plan.upperSlot},...(opening?{openingExtension:{previousBackfillPlanSha256:opening.ctx.planSha256,previousBackfillAuditSha256:opening.hash,newSegment:{lower:plan.lowerSlot,upper:plan.upperSlot},retainedRecords,retainedAttempts:opening.report.acquisition.attempted}}:{}),acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),parentSaleComparison:{compared:comparison.length,identityMismatches:comparison.filter(x=>!x.identityMatched).length,previouslyMatchedNowUnmatched:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,previouslyMatchedChangedPnl:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.identityMatched&&x.newClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.originalPnlLamports!==x.newPnlLamports).length,unresolvedOriginalSales:comparison.filter(x=>x.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,scope:'COMPARISON_ONLY_NOT_MERGED_LEDGER'},paymentRecovery,targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
+ const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',selection:plan.selection,planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:p.plan.upperSlot},...(opening?{openingExtension:{previousBackfillPlanSha256:opening.ctx.planSha256,previousBackfillAuditSha256:opening.hash,newSegment:{lower:plan.lowerSlot,upper:plan.upperSlot},retainedRecords,retainedAttempts,retainedSegments}}:{}),acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),parentSaleComparison:{compared:comparison.length,identityMismatches:comparison.filter(x=>!x.identityMatched).length,previouslyMatchedNowUnmatched:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,previouslyMatchedChangedPnl:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.identityMatched&&x.newClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.originalPnlLamports!==x.newPnlLamports).length,unresolvedOriginalSales:comparison.filter(x=>x.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,scope:'COMPARISON_ONLY_NOT_MERGED_LEDGER'},paymentRecovery,targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
  immutable(dest,report);
  console.log(JSON.stringify({...report,targets:targets.map(({replay,...t})=>({...t,replay:replay&&Object.fromEntries(Object.entries(replay).filter(([k])=>!['outcomes','positions','originalSalesComparison'].includes(k)).map(([k,v])=>[k,k==='paymentRecovery'?{...v,comparisons:undefined}:v]))}))},null,2));
 }
