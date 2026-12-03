@@ -9,7 +9,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {need,key,nativeRecord,nativeProfile} from '../mi/category5-wallet.mjs';
 import {decodeTransactionEvents} from '../mi/native-decoder.mjs';
-import {replayAccountInventory,INVENTORY_VERSION} from '../mi/wallet-account-inventory.mjs';
+import {replayAccountInventory,INVENTORY_VERSION,externalPaymentEvidence,replayExternalPaymentSensitivity} from '../mi/wallet-account-inventory.mjs';
 
 const VERSION='CATEGORY5-ALCHEMY-1',CU=100,MAX_BODY=32*1024*1024;
 const MAYHEM_VAULT='BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s';
@@ -250,7 +250,7 @@ function audit(root,out){
   catch{e={status:'DERIVATION_ERROR'};}
   records.get(wallet).push({...e,wallet,signature:sig,slot:tx.slot,transactionIndex:tx.transactionIndex,providerReceipt:proof,canonicalRows:observed.length});
  });
- const wallets=[],canonicalQualification={statuses:{},reasons:{},qualifiedParticipants:0,qualifiedTradeRows:0},rejectionShapes=new Map();
+ const wallets=[],canonicalQualification={statuses:{},reasons:{},qualifiedParticipants:0,qualifiedTradeRows:0},rejectionShapes=new Map(),paymentRecipients=new Map();
  for(const [wallet,rows] of records){
   const state=st.states.get(wallet),observed=c.rows.get(wallet),present=new Set(rows.map(r=>txKey(r.signature,r.slot)));
   let matchedCanonical=0,missingCanonical=0,matchedRows=0,missingRows=0;
@@ -264,25 +264,44 @@ function audit(root,out){
    add(statuses,r.status);if(r.qualificationReason)add(reasons,r.qualificationReason);
    if(r.canonicalRows>0&&r.rejectedDirectInstruction){const k=json(r.rejectedDirectInstruction),g=rejectionShapes.get(k)??{...r.rejectedDirectInstruction,count:0,examples:[]};g.count++;if(g.examples.length<3)g.examples.push({wallet,signature:r.signature,slot:r.slot,providerReceipt:r.providerReceipt});rejectionShapes.set(k,g);}
    if(r.canonicalRows>0){add(canonicalQualification.statuses,r.status);add(canonicalQualification.reasons,r.qualificationReason??'NO_REASON');if(['SINGLE_SWAP_CASH_FLOW_CANDIDATE','MEDIATED_SWAP_CASH_FLOW_CANDIDATE'].includes(r.status)){canonicalQualification.qualifiedParticipants++;canonicalQualification.qualifiedTradeRows+=r.canonicalRows;}}
+   const payment=externalPaymentEvidence(r);
+   if(payment)for(const x of payment.transfers){
+    const g=paymentRecipients.get(x.destination)??{destination:x.destination,transfers:0,lamports:0n,wallets:new Set(),examples:[]};
+    g.transfers++;g.lamports+=BigInt(x.lamports);g.wallets.add(wallet);
+    if(g.examples.length<2)g.examples.push({wallet,signature:r.signature,slot:r.slot,lamports:x.lamports,providerReceipt:r.providerReceipt});
+    paymentRecipients.set(x.destination,g);
+   }
    direct+=Number(r.status==='SINGLE_SWAP_CASH_FLOW_CANDIDATE');mediated+=Number(r.status==='MEDIATED_SWAP_CASH_FLOW_CANDIDATE');usdc+=Number(!!r.usdcAccountFlow);
    failed+=Number(r.status==='FAILED_TRANSACTION');errors+=Number(r.status==='DERIVATION_ERROR');
   }
   const profile=nativeProfile(rows);
   const inventoryReplay=st.unresolved===0&&Object.keys(st.failures).length===0&&state.terminal&&missingCanonical===0&&rows.every(r=>!['DERIVATION_ERROR','CONFLICTING_PROVIDER_TRANSACTION'].includes(r.status))?replayAccountInventory(rows):null;
-  wallets.push({wallet,participantRole:participantRole(wallet),pages:state.pages,providerTransactions:state.transactions,providerAddressWindowExhausted:state.terminal,ambiguousEnd:state.ambiguousEnd,remainingCursor:state.token!==null,matchedCanonical,missingCanonical,matchedRows,missingRows,conditionalProfile:profile,inventoryReplay,historyComplete:false,inventoryVerified:false,netProfitVerified:false});
+  wallets.push({wallet,participantRole:participantRole(wallet),pages:state.pages,providerTransactions:state.transactions,providerAddressWindowExhausted:state.terminal,ambiguousEnd:state.ambiguousEnd,remainingCursor:state.token!==null,matchedCanonical,missingCanonical,matchedRows,missingRows,conditionalProfile:profile,inventoryReplay,externalPaymentSensitivity:inventoryReplay?replayExternalPaymentSensitivity(rows):null,historyComplete:false,inventoryVerified:false,netProfitVerified:false});
  }
  const result={version:VERSION,selection:plan.selection,planSha256:ctx.planSha256,baseline:plan.baseline,cohortSha256:plan.cohortSha256,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},projectionReadCheckpoint:c.checkpoint,acquisition:{attempted:st.attempted,validPages:st.validPages,unresolvedAttempts:st.unresolved,failures:st.failures,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,providerParticipantTransactions:matched+extra,uniqueSignatureSlotPairs:identity.size,duplicateParticipantOccurrences:matched+extra-identity.size},canonical:{matchedParticipants:matched,missingParticipants:wallets.reduce((n,w)=>n+w.missingCanonical,0),additionalAddressTransactions:extra,matchedTradeRows:wallets.reduce((n,w)=>n+w.matchedRows,0),missingTradeRows:wallets.reduce((n,w)=>n+w.missingRows,0)},statuses,reasons,qualification:{direct,mediated,usdc,failed,derivationErrors:errors,conflictingTransactions:conflicts.size},wallets,checks:{validProviderPages:st.validPages>0,allSelectedWalletsObserved:wallets.every(w=>w.pages>0),allAddressWindowsExhausted:wallets.every(w=>w.providerAddressWindowExhausted),allKnownCanonicalParticipantsRecovered:wallets.every(w=>w.missingCanonical===0),zeroConflicts:conflicts.size===0,zeroDerivationErrors:errors===0},coverageComplete:false,inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Separate compressed immutable provider page receipts; logical dedup by signature and slot, not physical dedup across provider pages. No copy of the canonical database or live archive.','Address-index results may omit token-account-only and off-index activity; terminal pagination is not independent proof of complete owned-account history.','Canonical join is current read-only projection bounded to baseline receipt and slot limits, not a historical database snapshot.','Conditional SOL accounting only; missing canonical observations invalidate inventory basis. No lifetime net profit, strategy or execution qualification.','CU estimate uses published per-method cost, not actual dashboard billing; provider account quota is independent of this local run cap.']};
  result.inventoryReplay={version:INVENTORY_VERSION,scope:'CONDITIONAL_ACCOUNT_LOCAL_NOT_COMPLETE_WALLET',walletsReplayed:wallets.filter(w=>w.inventoryReplay!==null).length};
  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','nonzeroOpeningAccounts','continuityResets','inventoryResets','partialEvidenceBarriers','ambiguousOrderBarriers'])result.inventoryReplay[k]=wallets.reduce((n,w)=>n+(w.inventoryReplay?.[k]??0),0);
  result.inventoryReplay.walletsWithMatchedSales=wallets.filter(w=>(w.inventoryReplay?.fullyMatchedSales??0)>0).length;
  result.canonicalQualification=canonicalQualification;
+ const sensitivityWallets=wallets.filter(w=>w.externalPaymentSensitivity);
+ const aggregateScenario=field=>{
+  const replays=sensitivityWallets.map(w=>w.externalPaymentSensitivity[field]);
+  const a={};
+  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','inventoryResets','continuityResets'])a[k]=replays.reduce((n,r)=>n+r[k],0);
+  a.walletsWithMatchedSales=replays.filter(r=>r.fullyMatchedSales>0).length;
+  a.conditionalMatchedPnlLamports=a.fullyMatchedSales?replays.reduce((n,r)=>n+BigInt(r.conditionalMatchedPnlLamports??'0'),0n).toString():null;
+  return a;
+ };
+ const includingPayments=aggregateScenario('includingPayments'),excludingPayments=aggregateScenario('excludingPayments');
+ const recipients=[...paymentRecipients.values()].sort((a,b)=>b.transfers-a.transfers||a.destination.localeCompare(b.destination)).map(g=>({...g,lamports:g.lamports.toString(),wallets:g.wallets.size,purpose:'UNRESOLVED'}));
+ result.externalPaymentSensitivity={version:'CATEGORY5-EXTERNAL-PAYMENT-SENSITIVITY-1',scope:'HYPOTHETICAL_ACCOUNT_LOCAL_CASH_FLOW_NOT_VERIFIED_SWAP_PROFIT',walletsReplayed:sensitivityWallets.length,admittedPaymentRecords:sensitivityWallets.reduce((n,w)=>n+w.externalPaymentSensitivity.admittedPaymentRecords,0),rejectedPaymentRecords:sensitivityWallets.reduce((n,w)=>n+w.externalPaymentSensitivity.rejectedPaymentRecords,0),observedAdmittedExternalLamports:sensitivityWallets.reduce((n,w)=>n+BigInt(w.externalPaymentSensitivity.observedAdmittedExternalLamports),0n).toString(),includingPayments,excludingPayments,matchedPaymentSensitivityLamports:includingPayments.fullyMatchedSales?(BigInt(excludingPayments.conditionalMatchedPnlLamports)-BigInt(includingPayments.conditionalMatchedPnlLamports)).toString():null,recipientCount:recipients.length,recipients,recipientScope:'OBSERVED_PAYMENT_EVIDENCE_ALL_SELECTED_WALLETS_INCLUDING_PARTIAL_WINDOWS',netProfitVerified:false,note:'Explicit outflows included vs arithmetically excluded; identical matched sale membership in scenarios. Neither scenario verifies payment purpose or wallet net profit. Recipient counts are participant observations, not proof of distinct payments across wallets.'};
  result.continuations=ctx.continuations;
  result.continuation=ctx.continuation?{...ctx.continuation,sha256:ctx.continuationSha256}:null;
  result.directRejectionShapes=[...rejectionShapes.values()].sort((a,b)=>b.count-a.count);
  result.matchedWallets=wallets.filter(w=>w.inventoryReplay?.fullyMatchedSales>0).map(w=>({wallet:w.wallet,matchedSales:w.inventoryReplay.fullyMatchedSales,unknownSales:w.inventoryReplay.unknownBasisSales,conditionalPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}));
  result.addressWindowQualification={selectedWallets:wallets.length,terminalWallets:wallets.filter(w=>w.providerAddressWindowExhausted).length,nonemptyWallets:wallets.filter(w=>w.providerTransactions>0).length,replayedWalletsWithActivity:wallets.filter(w=>w.inventoryReplay&&w.providerTransactions>0).length,excludedFromInventoryReplay:wallets.filter(w=>w.inventoryReplay===null).map(w=>({wallet:w.wallet,pages:w.pages,providerTransactions:w.providerTransactions,terminal:w.providerAddressWindowExhausted,remainingCursor:w.remainingCursor,missingCanonical:w.missingCanonical})),note:'Partial histories remain acquisition observations only. Conditional account-local outcomes are not complete wallet economics.'};
  result.inventoryReplay.inventoryVerified=false;result.inventoryReplay.netProfitVerified=false;
- immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined,directRejectionShapes:result.directRejectionShapes.slice(0,12)},null,2));
+ immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined,directRejectionShapes:result.directRejectionShapes.slice(0,12),externalPaymentSensitivity:{...result.externalPaymentSensitivity,recipients:result.externalPaymentSensitivity.recipients.slice(0,12)}},null,2));
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.

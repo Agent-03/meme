@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {replayAccountInventory as replay} from '../mi/wallet-account-inventory.mjs';
+import {replayAccountInventory as replay,replayExternalPaymentSensitivity as sensitivity} from '../mi/wallet-account-inventory.mjs';
 const rec=(i,pre,post,side=null,cash='100',account='a',extra={})=>({signature:'s'+i,slot:i,transactionIndex:0,blockTime:100+i,status:side?'SINGLE_SWAP_CASH_FLOW_CANDIDATE':'ACCOUNT_CHANGES_ONLY',balance:{tokenEvidencePartial:false,tokenDeltas:[{mint:'m',delta:String(post-pre),accounts:[{address:account,preRaw:String(pre),postRaw:String(post)}]}]},trade:side?{mint:'m',side,baseRaw:String(Math.abs(post-pre)),cashLamports:cash}:null,...extra});
 test('unknown opening is consumed before known purchases; mixed sales excluded',()=>{
  const l=replay([rec(1,100,150,'buy','500'),rec(2,150,30,'sell','1200'),rec(3,30,0,'sell','600')]);
@@ -24,4 +24,21 @@ test('failed transactions preserve basis; same-slot ambiguous order fails closed
 test('excluded external transfers and invalid token delta cannot generate profit',()=>{
  const l=replay([rec(1,0,10,'buy','100','a',{status:'SWAP_WITH_EXTERNAL_TRANSFERS'}),rec(2,10,0,'sell')]);assert.equal(l.unknownBasisSales,1);
  const bad=rec(1,0,10,'buy');bad.balance.tokenDeltas[0].delta='11';assert.throws(()=>replay([bad]),/conservation/);
+});
+
+test('external payments are separate scenarios with identical matched quantities and strict ledger unchanged',()=>{
+ const wallet='1'.repeat(32),destination='2'.repeat(32);
+ const external=(i,pre,post,side,cash,amount)=>{const r=rec(i,pre,post,side,cash);return {...r,wallet,status:'SWAP_WITH_EXTERNAL_TRANSFERS',qualificationReason:'EXPLICIT_EXTERNAL_TRANSFER',walletAndTouchedTokenAccountsLamportDelta:(side==='buy'?'-':'')+cash,externalNativeTransferLamports:amount,externalNativeTransfers:[{destination,lamports:amount}],trade:{...r.trade,executionMode:'DIRECT',externalTransferLamports:amount}}};
+ const records=[external(1,0,10,'buy','120','20'),external(2,10,0,'sell','160','10')];
+ const r=sensitivity(records);
+ assert.equal(replay(records).fullyMatchedSales,0);
+ assert.equal(r.admittedPaymentRecords,2);assert.equal(r.observedAdmittedExternalLamports,'30');
+ assert.equal(r.includingPayments.conditionalMatchedPnlLamports,'40');assert.equal(r.excludingPayments.conditionalMatchedPnlLamports,'70');
+ assert.equal(r.matchedPaymentSensitivityLamports,'30');assert.equal(r.netProfitVerified,false);assert.equal(records[0].status,'SWAP_WITH_EXTERNAL_TRANSFERS');
+ records[0].externalNativeTransfers[0].destination=wallet;
+ const bad=sensitivity(records);assert.equal(bad.rejectedPaymentRecords,1);assert.equal(bad.includingPayments.fullyMatchedSales,0);
+ records[0].externalNativeTransfers[0].destination=destination;records[0].externalNativeTransfers[0].lamports='21';
+ assert.equal(sensitivity(records).rejectedPaymentRecords,1);
+ records[0].externalNativeTransfers[0].lamports='20';records[0].walletAndTouchedTokenAccountsLamportDelta='-119';
+ assert.equal(sensitivity(records).rejectedPaymentRecords,1);
 });

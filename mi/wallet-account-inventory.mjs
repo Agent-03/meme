@@ -72,3 +72,40 @@ export function replayAccountInventory(records){
  const positions=[...states.values()].map(s=>({mint:s.mint,account:s.address,observedRaw:sum(s.lots).toString(),knownBasisRaw:s.lots.filter(l=>l.cash!==null).reduce((n,l)=>n+l.q,0n).toString(),unknownBasisRaw:s.lots.filter(l=>l.cash===null).reduce((n,l)=>n+l.q,0n).toString()}));
  return {version:INVENTORY_VERSION,scope:'CONDITIONAL_OBSERVED_TOKEN_ACCOUNT_FIFO_NOT_WALLET_WIDE',qualifiedBuys:buys,fullyMatchedSales:matched,mixedBasisSales:mixed,unknownBasisSales:unknown,unsupportedSwapCandidates:unsupported,nonzeroOpeningAccounts:opening,continuityResets:continuity,inventoryResets:resetCount,partialEvidenceBarriers:partial,ambiguousOrderBarriers:ambiguous,conditionalMatchedPnlLamports:matched?net.toString():null,matchedCostLamports:matched?costSum.toString():null,matchedProceedsLamports:matched?proceedsSum.toString():null,matchedThirdPartyFeeSensitivityLamports:matched?thirdPartySum.toString():null,reasons,positions,outcomes,inventoryVerified:false,netProfitVerified:false,coverageComplete:false,note:'Account-local FIFO under observed address-history continuity; unobserved account activity may change results. Unknown opening lots consume first; mixed sales never contribute P&L. Unclassified balance changes invalidate affected account basis. No lifetime wallet net profit or wallet-wide tax FIFO.'};
 }
+
+// Separate research scenarios. Do not relabel the source evidence or strict
+// inventory ledger. Payments are observed outflows, not verified tips.
+export function externalPaymentEvidence(r){
+ const t=r.trade,transfers=r.externalNativeTransfers;
+ if(r.status!=='SWAP_WITH_EXTERNAL_TRANSFERS'||r.qualificationReason!=='EXPLICIT_EXTERNAL_TRANSFER'||t?.executionMode!=='DIRECT'||!['buy','sell'].includes(t.side)||!raw(t.cashLamports)||!raw(t.externalTransferLamports)||!raw(r.externalNativeTransferLamports)||!Array.isArray(transfers)||!transfers.length||!r.balance||r.balance.tokenEvidencePartial||!Array.isArray(r.balance.tokenDeltas))return null;
+ const owned=new Set([r.wallet,...r.balance.tokenDeltas.flatMap(x=>x.accounts.map(a=>a.address))]);
+ let total=0n;
+ for(const x of transfers){
+  if(typeof x.destination!=='string'||! /^[1-9A-HJ-NP-Za-km-z]{32,44}$/.test(x.destination)||owned.has(x.destination)||!raw(x.lamports)||BigInt(x.lamports)<=0n)return null;
+  total+=BigInt(x.lamports);
+ }
+ const cash=BigInt(t.cashLamports);
+ if(total!==BigInt(t.externalTransferLamports)||total!==BigInt(r.externalNativeTransferLamports)||cash<=0n||r.walletAndTouchedTokenAccountsLamportDelta!==(t.side==='buy'?-cash:cash).toString())return null;
+ const excluding=t.side==='buy'?cash-total:cash+total;
+ if(excluding<=0n||!raw(excluding.toString()))return null;
+ return {totalLamports:total.toString(),includingLamports:cash.toString(),excludingLamports:excluding.toString(),transfers};
+}
+export function replayExternalPaymentSensitivity(records){
+ let admitted=0,rejected=0,total=0n;
+ const including=[],excluding=[];
+ for(const r of records){
+  if(r.status!=='SWAP_WITH_EXTERNAL_TRANSFERS'){including.push(r);excluding.push(r);continue}
+  const p=externalPaymentEvidence(r);
+  if(!p){rejected++;including.push(r);excluding.push(r);continue}
+  admitted++;total+=BigInt(p.totalLamports);
+  // This local projection changes eligibility only in the two sensitivity runs.
+  const scenario=cash=>({...r,status:'SINGLE_SWAP_CASH_FLOW_CANDIDATE',trade:{...r.trade,cashLamports:cash}});
+  including.push(scenario(p.includingLamports));excluding.push(scenario(p.excludingLamports));
+ }
+ const a=replayAccountInventory(including),b=replayAccountInventory(excluding);
+ const identity=x=>JSON.stringify(x.outcomes.map(o=>[o.signature,o.slot,o.account,o.mint,o.classification,o.quantityRaw,o.knownBasisQuantityRaw,o.sourceLots.map(l=>[l.signature,l.quantityRaw])]));
+ require(identity(a)===identity(b),'external payment sensitivity sale membership mismatch');
+ const difference=a.fullyMatchedSales?BigInt(b.conditionalMatchedPnlLamports)-BigInt(a.conditionalMatchedPnlLamports):null;
+ require(difference===null||difference>=0n,'external payment sensitivity sign mismatch');
+ return {version:'CATEGORY5-EXTERNAL-PAYMENT-SENSITIVITY-1',scope:'HYPOTHETICAL_ACCOUNT_LOCAL_CASH_FLOW_NOT_VERIFIED_SWAP_PROFIT',admittedPaymentRecords:admitted,rejectedPaymentRecords:rejected,observedAdmittedExternalLamports:total.toString(),includingPayments:a,excludingPayments:b,matchedPaymentSensitivityLamports:difference?.toString()??null,identicalSaleMembership:true,netProfitVerified:false,inventoryVerified:false,note:'Including scenario retains observed transaction cash including outward payments; excluding scenario removes those explicit outflows arithmetically. Neither establishes payment purpose, complete wallet profit, or a true profit bound. Strict replay remains separate.'};
+}
