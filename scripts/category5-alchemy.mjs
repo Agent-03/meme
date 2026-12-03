@@ -9,6 +9,7 @@ import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import {need,key,nativeRecord,nativeProfile} from '../mi/category5-wallet.mjs';
 import {decodeTransactionEvents} from '../mi/native-decoder.mjs';
+import {RECIPIENT_REGISTRY_VERSION,RECIPIENT_REGISTRY,documentedRecipient,summarizeRecipients} from '../mi/wallet-payment-recipients.mjs';
 import {replayAccountInventory,INVENTORY_VERSION,externalPaymentEvidence,replayExternalPaymentSensitivity} from '../mi/wallet-account-inventory.mjs';
 
 const VERSION='CATEGORY5-ALCHEMY-1',CU=100,MAX_BODY=32*1024*1024;
@@ -62,7 +63,7 @@ function load(root,allowBackfill=true){
  need(plan.version===VERSION&&plan.cohortSha256===v.hash&&plan.baselineCursor===v.cohort.cursor&&plan.baselineCheckpointHash===v.cohort.checkpointHash&&plan.baselineSource===v.report.snapshot.source&&plan.upperSlot===v.cohort.cutoffSlot&&safe(plan.lowerSlot)&&plan.lowerSlot<=plan.upperSlot&&plan.upperSlot-plan.lowerSlot<1000000,'plan baseline changed');
  if(isBackfill(plan.selection)){
   need(allowBackfill,'nested backfill is forbidden');
-  const p=load(plan.parentRoot,false),a=parentAudit(p);
+  const p=load(plan.parentRoot,false),a=parentAudit(p,plan.parentAuditFile);
   need(plan.parentPlanSha256===p.planSha256&&plan.parentAuditSha256===a.hash&&plan.source===p.plan.source&&plan.baseline===p.plan.baseline&&plan.upperSlot===p.plan.upperSlot&&plan.lowerSlot<p.plan.lowerSlot,'backfill parent binding changed');
   int(plan.targets?.length,1,8);
   need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection))&&json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill target membership changed');
@@ -293,8 +294,9 @@ function audit(root,out){
   return a;
  };
  const includingPayments=aggregateScenario('includingPayments'),excludingPayments=aggregateScenario('excludingPayments');
- const recipients=[...paymentRecipients.values()].sort((a,b)=>b.transfers-a.transfers||a.destination.localeCompare(b.destination)).map(g=>({...g,lamports:g.lamports.toString(),wallets:g.wallets.size,purpose:'UNRESOLVED'}));
+ const recipients=[...paymentRecipients.values()].sort((a,b)=>b.transfers-a.transfers||a.destination.localeCompare(b.destination)).map(g=>({...g,lamports:g.lamports.toString(),wallets:g.wallets.size,purpose:'UNRESOLVED',...documentedRecipient(g.destination)}));
  result.externalPaymentSensitivity={version:'CATEGORY5-EXTERNAL-PAYMENT-SENSITIVITY-1',scope:'HYPOTHETICAL_ACCOUNT_LOCAL_CASH_FLOW_NOT_VERIFIED_SWAP_PROFIT',walletsReplayed:sensitivityWallets.length,admittedPaymentRecords:sensitivityWallets.reduce((n,w)=>n+w.externalPaymentSensitivity.admittedPaymentRecords,0),rejectedPaymentRecords:sensitivityWallets.reduce((n,w)=>n+w.externalPaymentSensitivity.rejectedPaymentRecords,0),observedAdmittedExternalLamports:sensitivityWallets.reduce((n,w)=>n+BigInt(w.externalPaymentSensitivity.observedAdmittedExternalLamports),0n).toString(),includingPayments,excludingPayments,matchedPaymentSensitivityLamports:includingPayments.fullyMatchedSales?(BigInt(excludingPayments.conditionalMatchedPnlLamports)-BigInt(includingPayments.conditionalMatchedPnlLamports)).toString():null,recipientCount:recipients.length,recipients,recipientScope:'OBSERVED_PAYMENT_EVIDENCE_ALL_SELECTED_WALLETS_INCLUDING_PARTIAL_WINDOWS',netProfitVerified:false,note:'Explicit outflows included vs arithmetically excluded; identical matched sale membership in scenarios. Neither scenario verifies payment purpose or wallet net profit. Recipient counts are participant observations, not proof of distinct payments across wallets.'};
+ result.recipientAttribution={version:RECIPIENT_REGISTRY_VERSION,registry:RECIPIENT_REGISTRY,groups:summarizeRecipients(recipients),scope:'EXACT_DOCUMENTED_RECIPIENT_ADDRESS_MATCHES_NOT_VERIFIED_PAYMENT_PURPOSE',paymentPurposeVerified:false,submissionRouteVerified:false};
  result.continuations=ctx.continuations;
  result.continuation=ctx.continuation?{...ctx.continuation,sha256:ctx.continuationSha256}:null;
  result.directRejectionShapes=[...rejectionShapes.values()].sort((a,b)=>b.count-a.count);
@@ -318,40 +320,42 @@ function selectTargets(report,n,selection=BACKFILL_ALL){
  }
  return [...groups.values()].filter(t=>!t.ambiguous).sort((a,b)=>b.unknownSales-a.unknownSales||a.account.localeCompare(b.account)).slice(0,n).map(({ambiguous,...t})=>t);
 }
-function parentAudit(ctx){
- const b=fs.readFileSync(path.join(ctx.dir,'audit-inventory-v1.json')),report=JSON.parse(b);
+function parentAudit(ctx,name='audit-inventory-v1.json'){
+ need(/^audit-inventory-v[1-9][0-9]*\.json$/.test(name),'invalid parent inventory audit filename');
+ const b=fs.readFileSync(path.join(ctx.dir,name)),report=JSON.parse(b);
  need(report.planSha256===ctx.planSha256&&report.cohortSha256===ctx.plan.cohortSha256&&report.inventoryReplay?.version===INVENTORY_VERSION&&report.checks&&Object.values(report.checks).every(x=>x===true)&&report.acquisition?.unresolvedAttempts===0&&Object.keys(report.acquisition.failures??{}).length===0,'qualified parent inventory audit required');
+ if(name!=='audit-inventory-v1.json')need(report.selection===ctx.plan.selection&&report.slotWindow?.lower===ctx.plan.lowerSlot&&report.slotWindow?.upper===ctx.plan.upperSlot&&json(report.wallets?.map(w=>w.wallet))===json(ctx.plan.wallets)&&json(report.continuations??[])===json(ctx.continuations??[])&&report.acquisition.attempted===report.acquisition.validPages&&report.addressWindowQualification?.terminalWallets===ctx.plan.wallets.length,'parent audit scope mismatch');
  return {report,hash:sha(b)};
 }
 function initBackfill(args){
- const [parentRoot,root,count='3',span='10000',pages='40',mode='all']=args;
+ const [parentRoot,root,count='3',span='10000',pages='40',mode='all',parentAuditFile='audit-inventory-v1.json']=args;
  need(['all','non-mayhem'].includes(mode),'mode must be all or non-mayhem');
  const selection=mode==='non-mayhem'?BACKFILL_OTHER:BACKFILL_ALL;
- need(parentRoot&&root,'usage: backfill-init PARENT NEW_ROOT [ACCOUNTS=3] [EARLIER_SLOTS=10000] [PAGES_PER_ACCOUNT=40] [all|non-mayhem]');
- const p=load(parentRoot,false),a=parentAudit(p),targets=selectTargets(a.report,int(count,1,8),selection),width=int(span,1,999000),maxPages=int(pages,1,60);
+ need(parentRoot&&root,'usage: backfill-init PARENT NEW_ROOT [ACCOUNTS=3] [EARLIER_SLOTS=10000] [PAGES_PER_ACCOUNT=40] [all|non-mayhem] [PARENT_AUDIT_FILE]');
+ const p=load(parentRoot,false),a=parentAudit(p,parentAuditFile),targets=selectTargets(a.report,int(count,1,8),selection),width=int(span,1,999000),maxPages=int(pages,1,60);
  need(targets.length>0&&p.plan.lowerSlot>=width&&p.plan.upperSlot-p.plan.lowerSlot+width<1000000,'invalid backfill range or empty targets');
  // Revalidate parent page hashes and ensure all selected target accounts appeared in parent raw wallet evidence.
  const witnesses=new Set(),observed=inspect(p,(wallet,item)=>{
   const keys=item.tx.transaction.message.accountKeys;
   for(const t of targets)if(t.wallet===wallet&&keys.some(k=>k.pubkey===t.account))witnesses.add(t.account);
  });
- need(observed.unresolved===0&&Object.keys(observed.failures).length===0&&[...observed.states.values()].every(x=>x.terminal)&&targets.every(t=>witnesses.has(t.account)),'parent raw receipts incomplete');
+ need(observed.unresolved===0&&Object.keys(observed.failures).length===0&&observed.attempted===a.report.acquisition.attempted&&observed.validPages===a.report.acquisition.validPages&&[...observed.states.values()].every(x=>x.terminal)&&targets.every(t=>witnesses.has(t.account)),'parent raw receipts incomplete');
  const dest=path.resolve(root),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[p.dir,p.plan.source,p.plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external backfill directory required');
- const plan={...p.plan,selection,parentRoot:p.dir,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,targets,wallets:targets.map(t=>t.account),lowerSlot:p.plan.lowerSlot-width,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
+ const plan={...p.plan,selection,parentRoot:p.dir,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,parentAuditFile,targets,wallets:targets.map(t=>t.account),lowerSlot:p.plan.lowerSlot-width,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
  fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
  immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
 }
 function auditBackfill(root,out){
  const ctx=load(root),{plan,dir}=ctx;
  need(isBackfill(plan.selection)&&!fs.existsSync(path.join(dir,'.collector-lock')),'completed token account backfill required');
- const p=load(plan.parentRoot,false),a=parentAudit(p),dest=path.resolve(out??path.join(dir,'backfill-audit.json')),parent=fs.realpathSync(path.dirname(dest));
+ const p=load(plan.parentRoot,false),a=parentAudit(p,plan.parentAuditFile),dest=path.resolve(out??path.join(dir,'backfill-audit.json')),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[p.dir,plan.source,plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external audit path required');
  const prior=new Map(plan.targets.map(t=>[t.account,new Map()])),pages=new Map(plan.targets.map(t=>[t.account,new Map()]));
  const parentState=inspect(p,(wallet,item)=>{
   for(const t of plan.targets)if(t.wallet===wallet&&item.tx.transaction.message.accountKeys.some(k=>k.pubkey===t.account))prior.get(t.account).set(txKey(item.sig,item.tx.slot),item.tx);
  });
- need(parentState.unresolved===0&&Object.keys(parentState.failures).length===0&&[...parentState.states.values()].every(x=>x.terminal),'parent raw receipts incomplete');
+ need(parentState.unresolved===0&&Object.keys(parentState.failures).length===0&&parentState.attempted===a.report.acquisition.attempted&&parentState.validPages===a.report.acquisition.validPages&&[...parentState.states.values()].every(x=>x.terminal),'parent raw receipts incomplete');
  const st=inspect(ctx,(account,item,proof)=>pages.get(account).set(txKey(item.sig,item.tx.slot),{tx:item.tx,proof}));
  // Read-only canonical join across the wider interval for the wallet owners, not the queried token addresses.
  const c=canonical({...plan,wallets:[...new Set(plan.targets.map(t=>t.wallet))]});
@@ -436,6 +440,11 @@ function selfTest(){
  assert.equal(selectTargets(special,8,BACKFILL_OTHER)[0].wallet,wallet);
  assert.equal(participantRole(MAYHEM_VAULT),'DOCUMENTED_PUMP_MAYHEM_SOL_VAULT');
  assert.equal(participantRole(wallet),'UNRESOLVED_PARTICIPANT_ROLE');
+ assert.equal(documentedRecipient('9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta').provider,'HELIUS_SENDER');
+ assert.equal(documentedRecipient('astra4uejePWneqNaJKuFFA8oonqCE1sqF6b45kDMZm').provider,'ASTRALANE');
+ assert.equal(documentedRecipient(wallet).provider,null);
+ assert.equal(documentedRecipient('9bnz4RShgq1hAnLnZbP8kbgBg1kEmcJBYQq3gQbmnSta').paymentPurposeVerified,false);
+ assert.equal(summarizeRecipients([{destination:wallet,transfers:2,lamports:'42'}])[0].lamports,'42');
  const cohort={wallets:[{wallet:MAYHEM_VAULT},{wallet}]};
  assert.deepEqual(cohortMembers(cohort,COHORT_ALL,2),[MAYHEM_VAULT,wallet]);
  assert.deepEqual(cohortMembers(cohort,COHORT_OTHER,2),[wallet]);
