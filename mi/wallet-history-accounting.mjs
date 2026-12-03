@@ -69,7 +69,9 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
   }
   if([TOKEN,TOKEN22].includes(i.programId)&&p?.type==='syncNative'&&wrapped.has(info?.account))continue;
   if([TOKEN,TOKEN22].includes(i.programId)&&p?.type==='closeAccount'&&wrapped.has(info?.account)&&info?.destination===wallet&&info?.owner===wallet)continue;
-  out.qualificationReason='UNCLASSIFIED_DIRECT_INSTRUCTION';return out;
+  out.qualificationReason='UNCLASSIFIED_DIRECT_INSTRUCTION';
+  out.rejectedDirectInstruction={programId:i.programId??null,program:i.program??null,type:p?.type??null,sourceIsWallet:info?.source===wallet,ownerIsWallet:info?.owner===wallet,associatedWalletIsWallet:info?.wallet===wallet,destinationIsWallet:info?.destination===wallet,accountIsOwned:owned.has(info?.account),accountIsWrapped:wrapped.has(info?.account),destinationIsOwned:owned.has(info?.destination)};
+  return out;
  }
  // Extra native transfers are explicit wallet cash movements, not proven
  // tips/fees. Keep them visible; exclude them from strict swap FIFO.

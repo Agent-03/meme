@@ -70,8 +70,43 @@ function load(root,allowBackfill=true){
   need([COHORT_ALL,COHORT_OTHER].includes(plan.selection)&&Array.isArray(plan.wallets)&&plan.wallets.length>=1&&plan.wallets.length<=64&&json(plan.wallets)===json(cohortMembers(v.cohort,plan.selection,plan.wallets.length)),'plan wallet membership changed');
  }
  int(plan.maxPagesPerWallet,1,100);int(plan.maxRequests,1,512);need(plan.estimatedMaxCU===plan.maxRequests*CU&&plan.pageSize===100,'plan budget changed');
- return {dir,plan,planSha256:sha(planBytes),attempts:path.join(dir,'attempts')};
+ const ctx={dir,plan,planSha256:sha(planBytes),attempts:path.join(dir,'attempts')};
+ const extension=path.join(dir,'continuation-v1.json');
+ if(fs.existsSync(extension)){
+  const b=fs.readFileSync(extension),e=JSON.parse(b);
+  validateContinuation(ctx,e);ctx.continuation=e;ctx.continuationSha256=sha(b);
+ }
+ return ctx;
 }
+// Extend only a completed, error-free prefix; preserve plan bytes and all RPC tickets.
+function pageCap(ctx,wallet,id){
+ const e=ctx.continuation;
+ return e&&id>e.afterAttempt&&e.wallets.includes(wallet)?e.maxPagesPerWallet:ctx.plan.maxPagesPerWallet;
+}
+function cappedWallets(ctx,st){
+ return [...st.states].filter(([,v])=>!v.terminal&&!v.ambiguousEnd&&v.token!==null&&v.pages===ctx.plan.maxPagesPerWallet).map(([w])=>w);
+}
+function validateContinuation(ctx,e){
+ const {plan}=ctx;
+ need(!isBackfill(plan.selection)&&plan.selection===COHORT_OTHER&&e.version==='CATEGORY5-CONTINUATION-1'&&e.planSha256===ctx.planSha256,'continuation plan mismatch');
+ int(e.afterAttempt,1,plan.maxRequests);int(e.maxPagesPerWallet,plan.maxPagesPerWallet+1,100);
+ const st=inspect(ctx,()=>{},e.afterAttempt);
+ need(st.attempted===e.afterAttempt&&st.validPages===e.afterAttempt&&st.unresolved===0&&Object.keys(st.failures).length===0&&st.journalSha256===e.prefixJournalSha256,'continuation prefix mismatch');
+ const targets=cappedWallets(ctx,st);
+ need(targets.length>0&&json(e.wallets)===json(targets)&&[...st.states].every(([w,v])=>v.terminal||targets.includes(w)),'continuation target mismatch');
+ need(e.maxAdditionalRequests===targets.length*(e.maxPagesPerWallet-plan.maxPagesPerWallet)&&e.afterAttempt+e.maxAdditionalRequests<=plan.maxRequests,'continuation exceeds original RPC budget');
+}
+function initContinuation(root,pages='24'){
+ const ctx=load(root),{dir,plan}=ctx,lock=path.join(dir,'.collector-lock');
+ need(!ctx.continuation,'continuation already exists; resume collect');
+ fs.mkdirSync(lock,{mode:0o700});
+ try{
+  const st=inspect(ctx),wallets=cappedWallets(ctx,st),maxPagesPerWallet=int(pages,plan.maxPagesPerWallet+1,100);
+  const e={version:'CATEGORY5-CONTINUATION-1',planSha256:ctx.planSha256,afterAttempt:st.attempted,prefixJournalSha256:st.journalSha256,wallets,maxPagesPerWallet,maxAdditionalRequests:wallets.length*(maxPagesPerWallet-plan.maxPagesPerWallet)};
+  validateContinuation(ctx,e);immutable(path.join(dir,'continuation-v1.json'),e);console.log(JSON.stringify({...e,estimatedAdditionalCU:e.maxAdditionalRequests*CU},null,2));
+ }finally{fs.rmSync(lock,{recursive:true,force:true})}
+}
+
 function config(plan,token){
  return {transactionDetails:'full',sortOrder:'desc',limit:plan.pageSize,commitment:'finalized',encoding:'jsonParsed',maxSupportedTransactionVersion:1,filters:{slot:{gte:plan.lowerSlot,lte:plan.upperSlot},status:'any'},...(token===null?{}:{paginationToken:token})};
 }
@@ -97,19 +132,23 @@ function validatePage(body,ticket,plan,prior){
  return {validated,token,last:prev,terminal:token===null&&list.length<plan.pageSize,ambiguousEnd:token===null&&list.length===plan.pageSize};
 }
 function emptyWallet(){return {pages:0,token:null,terminal:false,ambiguousEnd:false,last:null,tokens:new Set(),signatures:new Set(),transactions:0}}
-function inspect(ctx,onTx=()=>{}){
+function inspect(ctx,onTx=()=>{},prefixLimit=null){
  const {plan,attempts,planSha256}=ctx,states=new Map(plan.wallets.map(w=>[w,emptyWallet()]));
- const files=fs.readdirSync(attempts).filter(n=>/^\d{6}\.request\.json$/.test(n)).sort();
- need(files.length<=plan.maxRequests,'persisted request budget exceeded');
+ const allFiles=fs.readdirSync(attempts).filter(n=>/^\d{6}\.request\.json$/.test(n)).sort();
+ const files=prefixLimit===null?allFiles:allFiles.slice(0,prefixLimit);
+ need(files.length<=(ctx.continuation?ctx.continuation.afterAttempt+ctx.continuation.maxAdditionalRequests:plan.maxRequests),'persisted request budget exceeded');
  let validPages=0,unresolved=0,compressedBytes=0;const failures={};
+ const journalHash=createHash('sha256');
  for(let i=0;i<files.length;i++){
   const id=i+1,prefix=String(id).padStart(6,'0');
   need(files[i]===prefix+'.request.json','attempt journal discontinuity');
-  const ticket=read(path.join(attempts,files[i])),s=states.get(ticket.wallet);
-  need(s&&ticket.id===id&&ticket.planSha256===planSha256&&ticket.page===s.pages+1&&ticket.token===s.token&&json(ticket.request)===json({jsonrpc:'2.0',id,method:'getTransactionsForAddress',params:[ticket.wallet,config(plan,ticket.token)]})&&!s.terminal&&!s.ambiguousEnd&&s.pages<plan.maxPagesPerWallet,'request journal provenance mismatch');
+  const ticketBytes=fs.readFileSync(path.join(attempts,files[i])),ticket=JSON.parse(ticketBytes),s=states.get(ticket.wallet);
+  journalHash.update(sha(ticketBytes));
+  need(s&&ticket.id===id&&ticket.planSha256===planSha256&&ticket.page===s.pages+1&&ticket.token===s.token&&json(ticket.request)===json({jsonrpc:'2.0',id,method:'getTransactionsForAddress',params:[ticket.wallet,config(plan,ticket.token)]})&&!s.terminal&&!s.ambiguousEnd&&s.pages<pageCap(ctx,ticket.wallet,id),'request journal provenance mismatch');
+  need(ticket.continuationSha256===(ctx.continuation&&id>ctx.continuation.afterAttempt?ctx.continuationSha256:undefined),'continuation ticket provenance mismatch');
   const p=path.join(attempts,prefix+'.result.json');
   if(!fs.existsSync(p)){unresolved++;continue}
-  const result=read(p);need(result.id===id&&result.planSha256===planSha256,'result provenance mismatch');
+  const resultBytes=fs.readFileSync(p),result=JSON.parse(resultBytes);journalHash.update(sha(resultBytes));need(result.id===id&&result.planSha256===planSha256,'result provenance mismatch');
   if(result.status!=='OK'){add(failures,result.status);continue}
   const compressed=fs.readFileSync(path.join(attempts,prefix+'.json.gz'));
   need(sha(compressed)===result.compressedSha256&&compressed.length===result.compressedBytes,'compressed receipt mismatch');
@@ -121,7 +160,7 @@ function inspect(ctx,onTx=()=>{}){
   if(s.token!==null)s.tokens.add(s.token);
   compressedBytes+=compressed.length;validPages++;
  }
- return {states,attempted:files.length,validPages,unresolved,failures,compressedBytes};
+ return {states,attempted:files.length,validPages,unresolved,failures,compressedBytes,journalSha256:journalHash.digest('hex')};
 }
 async function boundedBody(response){
  const reader=response.body?.getReader();need(reader,'missing HTTP response body');let size=0;const chunks=[];
@@ -137,10 +176,11 @@ async function collect(root){
   immutable(path.join(lock,'owner.json'),{pid:process.pid,at:new Date().toISOString()});
   const st=inspect(ctx);let id=st.attempted;
   // Round-robin across the frozen selected wallets, avoiding concentration on one busy address.
-  while(id<plan.maxRequests){
-   const available=[...st.states].filter(([,s])=>!s.terminal&&!s.ambiguousEnd&&s.pages<plan.maxPagesPerWallet).sort((a,b)=>a[1].pages-b[1].pages);
+  while(id<(ctx.continuation?ctx.continuation.afterAttempt+ctx.continuation.maxAdditionalRequests:plan.maxRequests)){
+   const available=[...st.states].filter(([w,s])=>!s.terminal&&!s.ambiguousEnd&&s.pages<pageCap(ctx,w,id+1)).sort((a,b)=>a[1].pages-b[1].pages);
    if(!available.length)break;
    const [wallet,s]=available[0],ticket={id:++id,planSha256,wallet,page:s.pages+1,token:s.token,at:new Date().toISOString()};
+   if(ctx.continuation&&id>ctx.continuation.afterAttempt)ticket.continuationSha256=ctx.continuationSha256;
    ticket.request={jsonrpc:'2.0',id,method:'getTransactionsForAddress',params:[wallet,config(plan,s.token)]};
    const prefix=path.join(attempts,String(id).padStart(6,'0'));
    // Charge the persistent attempt budget BEFORE any external call; crashes never reset it.
@@ -204,7 +244,7 @@ function audit(root,out){
   catch{e={status:'DERIVATION_ERROR'};}
   records.get(wallet).push({...e,wallet,signature:sig,slot:tx.slot,transactionIndex:tx.transactionIndex,providerReceipt:proof,canonicalRows:observed.length});
  });
- const wallets=[],canonicalQualification={statuses:{},reasons:{},qualifiedParticipants:0,qualifiedTradeRows:0};
+ const wallets=[],canonicalQualification={statuses:{},reasons:{},qualifiedParticipants:0,qualifiedTradeRows:0},rejectionShapes=new Map();
  for(const [wallet,rows] of records){
   const state=st.states.get(wallet),observed=c.rows.get(wallet),present=new Set(rows.map(r=>txKey(r.signature,r.slot)));
   let matchedCanonical=0,missingCanonical=0,matchedRows=0,missingRows=0;
@@ -216,6 +256,7 @@ function audit(root,out){
    let r=rows[i];
    if(conflicts.has(txKey(r.signature,r.slot)))r=rows[i]={wallet,signature:r.signature,slot:r.slot,status:'CONFLICTING_PROVIDER_TRANSACTION'};
    add(statuses,r.status);if(r.qualificationReason)add(reasons,r.qualificationReason);
+   if(r.canonicalRows>0&&r.rejectedDirectInstruction){const k=json(r.rejectedDirectInstruction),g=rejectionShapes.get(k)??{...r.rejectedDirectInstruction,count:0,examples:[]};g.count++;if(g.examples.length<3)g.examples.push({wallet,signature:r.signature,slot:r.slot,providerReceipt:r.providerReceipt});rejectionShapes.set(k,g);}
    if(r.canonicalRows>0){add(canonicalQualification.statuses,r.status);add(canonicalQualification.reasons,r.qualificationReason??'NO_REASON');if(['SINGLE_SWAP_CASH_FLOW_CANDIDATE','MEDIATED_SWAP_CASH_FLOW_CANDIDATE'].includes(r.status)){canonicalQualification.qualifiedParticipants++;canonicalQualification.qualifiedTradeRows+=r.canonicalRows;}}
    direct+=Number(r.status==='SINGLE_SWAP_CASH_FLOW_CANDIDATE');mediated+=Number(r.status==='MEDIATED_SWAP_CASH_FLOW_CANDIDATE');usdc+=Number(!!r.usdcAccountFlow);
    failed+=Number(r.status==='FAILED_TRANSACTION');errors+=Number(r.status==='DERIVATION_ERROR');
@@ -229,9 +270,12 @@ function audit(root,out){
  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','nonzeroOpeningAccounts','continuityResets','inventoryResets','partialEvidenceBarriers','ambiguousOrderBarriers'])result.inventoryReplay[k]=wallets.reduce((n,w)=>n+(w.inventoryReplay?.[k]??0),0);
  result.inventoryReplay.walletsWithMatchedSales=wallets.filter(w=>(w.inventoryReplay?.fullyMatchedSales??0)>0).length;
  result.canonicalQualification=canonicalQualification;
+ result.continuation=ctx.continuation?{...ctx.continuation,sha256:ctx.continuationSha256}:null;
+ result.directRejectionShapes=[...rejectionShapes.values()].sort((a,b)=>b.count-a.count);
+ result.matchedWallets=wallets.filter(w=>w.inventoryReplay?.fullyMatchedSales>0).map(w=>({wallet:w.wallet,matchedSales:w.inventoryReplay.fullyMatchedSales,unknownSales:w.inventoryReplay.unknownBasisSales,conditionalPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}));
  result.addressWindowQualification={selectedWallets:wallets.length,terminalWallets:wallets.filter(w=>w.providerAddressWindowExhausted).length,nonemptyWallets:wallets.filter(w=>w.providerTransactions>0).length,replayedWalletsWithActivity:wallets.filter(w=>w.inventoryReplay&&w.providerTransactions>0).length,excludedFromInventoryReplay:wallets.filter(w=>w.inventoryReplay===null).map(w=>({wallet:w.wallet,pages:w.pages,providerTransactions:w.providerTransactions,terminal:w.providerAddressWindowExhausted,remainingCursor:w.remainingCursor,missingCanonical:w.missingCanonical})),note:'Partial histories remain acquisition observations only. Conditional account-local outcomes are not complete wallet economics.'};
  result.inventoryReplay.inventoryVerified=false;result.inventoryReplay.netProfitVerified=false;
- immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined},null,2));
+ immutable(dest,result);console.log(JSON.stringify({...result,wallets:undefined,directRejectionShapes:result.directRejectionShapes.slice(0,12)},null,2));
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.
@@ -370,10 +414,12 @@ function selfTest(){
  assert.deepEqual(cohortMembers(cohort,COHORT_ALL,2),[MAYHEM_VAULT,wallet]);
  assert.deepEqual(cohortMembers(cohort,COHORT_OTHER,2),[wallet]);
  assert.throws(()=>cohortMembers(cohort,'unrecognized',2));
+ const ec={plan:{maxPagesPerWallet:8},continuation:{wallets:[wallet],afterAttempt:142,maxPagesPerWallet:24}};
+ assert.equal(pageCap(ec,wallet,142),8);assert.equal(pageCap(ec,wallet,143),24);assert.equal(pageCap(ec,MAYHEM_VAULT,143),8);
  assert.throws(()=>validatePage(body([tx],null),{...ticket,wallet:'So11111111111111111111111111111111111111112'},{...plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS'},state));
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|audit|backfill-init|backfill-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|backfill-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
