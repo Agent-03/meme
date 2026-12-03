@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {replayAccountInventory as replay,replayExternalPaymentSensitivity as sensitivity} from '../mi/wallet-account-inventory.mjs';
+import {replayAccountInventory as replay,replayExternalPaymentSensitivity as sensitivity,compareTargetPaymentRecovery} from '../mi/wallet-account-inventory.mjs';
 const rec=(i,pre,post,side=null,cash='100',account='a',extra={})=>({signature:'s'+i,slot:i,transactionIndex:0,blockTime:100+i,status:side?'SINGLE_SWAP_CASH_FLOW_CANDIDATE':'ACCOUNT_CHANGES_ONLY',balance:{tokenEvidencePartial:false,tokenDeltas:[{mint:'m',delta:String(post-pre),accounts:[{address:account,preRaw:String(pre),postRaw:String(post)}]}]},trade:side?{mint:'m',side,baseRaw:String(Math.abs(post-pre)),cashLamports:cash}:null,...extra});
 test('unknown opening is consumed before known purchases; mixed sales excluded',()=>{
  const l=replay([rec(1,100,150,'buy','500'),rec(2,150,30,'sell','1200'),rec(3,30,0,'sell','600')]);
@@ -60,4 +60,16 @@ test('target basis diagnostics identify unknown lot source without altering stri
  assert.equal(traced.conditionalMatchedPnlLamports,plain.conditionalMatchedPnlLamports);
  const opening=replay([rec(1,10,0,'sell')],{traceAccount:{account:'a',mint:'m'}});
  assert.equal(opening.outcomes[0].unknownBasisOrigins[0].reason,'NONZERO_FIRST_OBSERVED_BALANCE');
+});
+
+test('target payment comparison never counts strict recoveries or changed sale identity',()=>{
+ const original={signature:'s',slot:5,transactionIndex:1,account:'a',mint:'m',quantityRaw:'10',proceedsLamports:'160',classification:'UNKNOWN_BASIS'};
+ const a={...original,classification:'FULL_KNOWN_ACCOUNT_FIFO',conditionalPnlLamports:'40'};
+ const b={...a,proceedsLamports:'170',conditionalPnlLamports:'70'};
+ const scenarios={includingPayments:{outcomes:[a]},excludingPayments:{outcomes:[b]}};
+ const x=compareTargetPaymentRecovery([original],[original],scenarios);
+ assert.equal(x.scenarioMatched,1);assert.equal(x.includingPnlLamports,'40');assert.equal(x.excludingPnlLamports,'70');
+ assert.equal(compareTargetPaymentRecovery([original],[a],scenarios).compared,0);
+ assert.equal(compareTargetPaymentRecovery([original],[original],{...scenarios,excludingPayments:{outcomes:[{...b,quantityRaw:'11'}]}}).scenarioMatched,0);
+ assert.equal(compareTargetPaymentRecovery([original],[original],{...scenarios,includingPayments:{outcomes:[{...a,proceedsLamports:'161'}]}}).identityMismatches,1);
 });

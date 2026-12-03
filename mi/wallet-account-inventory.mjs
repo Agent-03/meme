@@ -117,3 +117,24 @@ export function replayExternalPaymentSensitivity(records){
  require(difference===null||difference>=0n,'external payment sensitivity sign mismatch');
  return {version:'CATEGORY5-EXTERNAL-PAYMENT-SENSITIVITY-1',scope:'HYPOTHETICAL_ACCOUNT_LOCAL_CASH_FLOW_NOT_VERIFIED_SWAP_PROFIT',admittedPaymentRecords:admitted,rejectedPaymentRecords:rejected,observedAdmittedExternalLamports:total.toString(),includingPayments:a,excludingPayments:b,matchedPaymentSensitivityLamports:difference?.toString()??null,identicalSaleMembership:true,netProfitVerified:false,inventoryVerified:false,note:'Including scenario retains observed transaction cash including outward payments; excluding scenario removes those explicit outflows arithmetically. Neither establishes payment purpose, complete wallet profit, or a true profit bound. Strict replay remains separate.'};
 }
+
+// Compare only original unresolved strict sales which remain unresolved after
+// strict backfill. Scenario proceeds need not equal each other; the inclusive
+// scenario must preserve original observed proceeds and both must preserve identity.
+export function compareTargetPaymentRecovery(original,strict,sensitivity){
+ const id=o=>JSON.stringify([o.signature,o.slot,o.transactionIndex,o.account,o.mint,o.quantityRaw]);
+ const index=rows=>{const m=new Map();for(const o of rows){const k=id(o);require(!m.has(k),'duplicate sale identity');m.set(k,o)}return m};
+ const st=index(strict),a=index(sensitivity.includingPayments.outcomes),b=index(sensitivity.excludingPayments.outcomes);
+ const comparisons=[];
+ for(const o of original){
+  if(o.classification==='FULL_KNOWN_ACCOUNT_FIFO')continue;
+  const k=id(o),x=st.get(k),y=a.get(k),z=b.get(k);
+  if(!x||x.proceedsLamports!==o.proceedsLamports||x.classification==='FULL_KNOWN_ACCOUNT_FIFO')continue;
+  const identityMatched=!!(y&&z&&y.proceedsLamports===o.proceedsLamports);
+  const scenarioMatched=identityMatched&&y.classification==='FULL_KNOWN_ACCOUNT_FIFO'&&z.classification==='FULL_KNOWN_ACCOUNT_FIFO';
+  comparisons.push({signature:o.signature,slot:o.slot,account:o.account,mint:o.mint,quantityRaw:o.quantityRaw,identityMatched,scenarioMatched,includingPnlLamports:scenarioMatched?y.conditionalPnlLamports:null,excludingPnlLamports:scenarioMatched?z.conditionalPnlLamports:null});
+ }
+ const matched=comparisons.filter(o=>o.scenarioMatched);
+ const sumPnl=k=>matched.length?matched.reduce((n,o)=>n+BigInt(o[k]),0n).toString():null;
+ return {scope:'ORIGINAL_STRICT_UNRESOLVED_SALES_SCENARIO_ONLY',compared:comparisons.length,identityMismatches:comparisons.filter(o=>!o.identityMatched).length,scenarioMatched:matched.length,stillUnresolved:comparisons.length-matched.length,includingPnlLamports:sumPnl('includingPnlLamports'),excludingPnlLamports:sumPnl('excludingPnlLamports'),comparisons,netProfitVerified:false};
+}

@@ -1,0 +1,5 @@
+# Category 5 — account backfill payment sensitivity
+
+Operator V2 backfill: 34/34 tests, 35 original sales compared, zero identity mismatches or changed/lost previously matched outcomes, 12 original unknown sales recovered. Remaining 21 comprise nine on two accounts with excluded external payments and twelve on three accounts of 27XXfWPJ1fsQkvYSW1X6e29bb3N5ez8nsUYsFhtjntBy with nonzero opening inventory and no unqualified movements. The latter have first observations near the lower slot boundary. Do not infer zero cost or independent trader identity.
+
+Replay existing 116 receipts without RPC. Compare original unresolved sales that remain unresolved in strict backfill against both existing payment sensitivity scenarios, with exact sale identity and inclusive proceeds. Preserve strict results; scenario-only matches are not strict recoveries, verified fees or net profit. Persist detailed comparisons and print summary. Next acquisition should focus only on unresolved opening basis, not re-fetch all eight accounts. AWS validation pending.
