@@ -44,3 +44,32 @@ test('rent and native receipts are independently reconciled; temporary transfers
  const tx=fixture(),v=run(tx);assert.equal(v.cycle.status,'UNRESOLVED');assert.equal(v.intermediary.status,'UNRESOLVED');
  tx.meta.postBalances[0]++;const invalid=run(tx);assert.equal(invalid.allLamportsReconciled,false);assert.equal(invalid.cycle.status,'UNRESOLVED');
 });
+
+const run2=tx=>replayAccountState(tx,w,{events:[]},[],{lifecycleV2:true});
+test('funded allocate and assign can initialize a token account under one invocation',()=>{
+ const tx=fixture(),msg=tx.transaction.message,old=msg.instructions[0];msg.accountKeys[1].writable=true;
+ const parent={programId:k(8),stackHeight:1,accounts:[w,temp]};
+ msg.instructions.splice(0,1,ix(SYS,'transfer',{source:w,destination:temp,lamports:100}),parent);
+ tx.meta.innerInstructions=[{index:1,instructions:[{...ix(SYS,'allocate',{account:temp,space:165}),stackHeight:2},{...ix(SYS,'assign',{account:temp,owner:TOKEN}),stackHeight:2}]}];
+ const v=run2(tx);assert.equal(v.ownedExact,true);assert.equal(v.allLamportsReconciled,true);assert.ok(v.operations.some(o=>o.type==='assign'));
+ tx.meta.innerInstructions[0].instructions.reverse();assert.equal(run2(tx).ownedExact,false);
+});
+test('ordered legacy transfer batch expands with distinct logical orders; unsupported batch stays partial',()=>{
+ const tx=fixture(),msg=tx.transaction.message,parts=msg.instructions.slice(2,4).map(i=>i.parsed);
+ msg.instructions.splice(2,2,ix(TOKEN,'batch',{instructions:parts}));
+ const v=run2(tx);assert.equal(v.ownedExact,true);assert.equal(v.transfers.length,2);assert.deepEqual(v.transfers.map(l=>l.batchIndex),[0,1]);assert.notEqual(v.transfers[0].order,v.transfers[1].order);
+ parts[1]={type:'setAuthority',info:{account:temp}};assert.equal(run2(tx).ownedExact,false);
+});
+test('closed address may be recreated for native replay but is not promoted to exact token economics',()=>{
+ const tx=fixture(),msg=tx.transaction.message;
+ msg.instructions.push(ix(SYS,'createAccount',{source:w,newAccount:temp,owner:TOKEN,lamports:100,space:165}),ix(TOKEN,'initializeAccount3',{account:temp,mint,owner:w}),ix(TOKEN,'closeAccount',{account:temp,owner:w,destination:w}));
+ const v=run2(tx);assert.equal(v.allLamportsReconciled,true);assert.equal(v.ownedExact,false);assert.deepEqual(v.reusedAccounts,[temp]);assert.equal(v.retiredAccountGenerations.length,1);
+});
+test('temporary WSOL sync and close can reconcile native movements without assuming rent reserve',()=>{
+ const tx=fixture(),m=tx.meta,msg=tx.transaction.message;msg.accountKeys[4].pubkey=SOL;
+ for(const b of [...m.preTokenBalances,...m.postTokenBalances]){b.mint=SOL;b.uiTokenAmount.decimals=9}
+ for(const i of msg.instructions){if(i.parsed.info.mint){i.parsed.info.mint=SOL;if(i.parsed.info.tokenAmount)i.parsed.info.tokenAmount.decimals=9}}
+ m.preBalances[2]=110;m.postBalances[2]=100;m.postBalances[3]=110;
+ msg.instructions.splice(2,0,ix(TOKEN,'syncNative',{account:temp}));
+ const v=run2(tx);assert.equal(v.allLamportsReconciled,true);assert.equal(v.ownedExact,false);assert.ok(v.unanchoredNativeReserveAccounts.includes(temp));assert.ok(v.operations.some(o=>o.type==='syncNative'&&o.reserveUnverified));
+});

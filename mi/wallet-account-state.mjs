@@ -9,7 +9,7 @@ const raw=x=>typeof x==='string'&&/^\d{1,20}$/.test(x)&&BigInt(x)<=1844674407370
 const str=x=>x===null?null:x.toString(),sum=(xs,f)=>xs.reduce((n,x)=>n+f(x),0n);
 const auth=z=>z.authority!==undefined&&z.multisigAuthority===undefined&&z.signers===undefined?z.authority:z.authority===undefined&&Array.isArray(z.signers)&&z.signers.length===1&&z.signers[0]===z.multisigAuthority?z.multisigAuthority:null;
 const trade=e=>e.program==='pumpfun'&&e.name==='TradeEvent'||e.program==='pumpswap'&&['BuyEvent','SellEvent'].includes(e.name);
-export function replayAccountState(tx,wallet,decoded,observed){
+export function replayAccountState(tx,wallet,decoded,observed,{lifecycleV2=false}={}){
  const m=tx?.meta,msg=tx?.transaction?.message,fail=reason=>({status:'UNRESOLVED',reason,issues:[],accounts:[],events:[],transfers:[],netProfitVerified:false});
  if(!m||m.err!==null||!msg||decoded.rejected||decoded.truncated||decoded.failedInvocation||![msg.accountKeys,msg.instructions,m.innerInstructions,m.preBalances,m.postBalances,m.preTokenBalances,m.postTokenBalances].every(Array.isArray))return fail('INCOMPLETE_INPUT');
  const keys=msg.accountKeys.map(k=>k.pubkey),idx=new Map(keys.map((k,i)=>[k,i]));
@@ -24,8 +24,24 @@ export function replayAccountState(tx,wallet,decoded,observed){
   const root={ix,order:nodes.length,parent:null,outer,depth:1};nodes.push(root);const stack=[root];
   for(const i of groups.get(outer)??[]){const d=i.stackHeight;if(!Number.isInteger(d)||d<2||d>stack.length+1)return fail('INNER_DEPTH');stack.length=d-1;const n={ix:i,order:nodes.length,parent:stack.at(-1),outer,depth:d};nodes.push(n);stack.push(n)}
  }
+ // Parsed legacy SPL batches expose ordered subinstructions, not extra CPIs.
+ // Expand only the observed transfer-only form, retaining the real invocation
+ // parent and unique logical order. Unsupported batches still fail closed.
+ if(lifecycleV2){
+  const expanded=[],remap=new Map(),parents=new Set(nodes.map(n=>n.parent).filter(Boolean));
+  for(const n of nodes){
+   const parts=n.ix.parsed?.info?.instructions;
+   const batch=n.ix.programId===TOKEN&&n.ix.parsed?.type==='batch'&&!parents.has(n)&&Array.isArray(parts)&&parts.length>0&&parts.length<=64&&parts.every(x=>x&&['transfer','transferChecked'].includes(x.type)&&x.info&&typeof x.info==='object');
+   const mapped={...n,order:expanded.length,parent:n.parent?remap.get(n.parent):null};
+   remap.set(n,mapped);
+   if(batch){for(const [batchIndex,part] of parts.entries())expanded.push({...mapped,order:expanded.length,batchIndex,batchOriginalOrder:n.order,ix:{...n.ix,parsed:part}})}
+   else expanded.push(mapped);
+  }
+  nodes.splice(0,nodes.length,...expanded);
+ }
  for(const n of nodes){const z=n.ix.parsed?.info,t=n.ix.parsed?.type;if([TOKEN,T22].includes(n.ix.programId)&&['transferChecked','transferCheckedWithFee','mintToChecked','burnChecked'].includes(t)&&key(z?.mint)&&!remember(z.mint,z.tokenAmount?.decimals))return fail('CHECKED_DECIMAL_CONFLICT')}
  const lam=new Map(keys.map((a,i)=>[a,BigInt(m.preBalances[i])])),states=new Map(),funded=new Map(),immutable=new Set(),issues=[],transfers=[],native=[],operations=[],bad=new Set(),touched=new Set(),ownerChanged=new Set();
+ const allocations=new Map(),reused=new Set(),retired=[];
  let globalUnknown=false;
  lam.set(keys[0],lam.get(keys[0])-BigInt(m.fee));if(lam.get(keys[0])<0n)return fail('PAYER_INSOLVENT');
  const mark=(n,reason,accounts=[])=>{const a=[...new Set(accounts.filter(k=>idx.has(k)))];issues.push({order:n?.order??null,program:n?.ix?.programId??null,type:n?.ix?.parsed?.type??null,reason,accounts:a});if(!a.length)globalUnknown=true;for(const k of a)bad.add(k)};
@@ -40,10 +56,22 @@ export function replayAccountState(tx,wallet,decoded,observed){
  for(const n of nodes){
   const i=n.ix,z=i.parsed?.info??{},t=i.parsed?.type,refs=[...Object.values(z).flatMap(v=>Array.isArray(v)?v:typeof v==='string'?[v]:[]),...(i.accounts??[])].filter(a=>idx.has(a));
   if(i.programId===SYS){
+   if(lifecycleV2&&t==='allocate'){
+    const a=z.account;
+    if(!idx.has(a)||msg.accountKeys[idx.get(a)].writable!==true||states.has(a)||funded.has(a)||allocations.has(a)||m.preBalances[idx.get(a)]!==0||lam.get(a)<=0n||!safe(z.space)||z.space<165){mark(n,'TOKEN_ACCOUNT_ALLOCATION_UNPROVEN',refs);continue}
+    allocations.set(a,{space:z.space,order:n.order,parentOrder:n.parent?.order??null,outer:n.outer});record(n,t,a,{space:z.space});continue
+   }
+   if(lifecycleV2&&t==='assign'&&[TOKEN,T22].includes(z.owner)){
+    const a=z.account,f=allocations.get(a);
+    if(!f||f.outer!==n.outer||f.parentOrder!==(n.parent?.order??null)||f.order!==n.order-1||states.has(a)||funded.has(a)||lam.get(a)<=0n){mark(n,'TOKEN_ACCOUNT_ASSIGNMENT_UNPROVEN',refs);continue}
+    allocations.delete(a);funded.set(a,{program:z.owner,space:f.space,order:n.order});record(n,t,a,{program:z.owner});continue
+   }
    if(t==='transfer'&&safe(z.lamports)){if(z.source===z.destination&&z.lamports===0)continue;move(n,z.source,z.destination,BigInt(z.lamports),'SYSTEM_TRANSFER');continue}
    if(['createAccount','createAccountWithSeed','allocateWithSeed'].includes(t)&&[TOKEN,T22].includes(z.owner)){
     const allocate=t==='allocateWithSeed',a=allocate?z.account:z.newAccount;
-    if(!idx.has(a)||states.has(a)||funded.has(a)||m.preBalances[idx.get(a)]!==0||!safe(z.space)||z.space<165||t!=='createAccount'&&!seeded(z,a)||allocate&&lam.get(a)<=0n||!allocate&&(!safe(z.lamports)||z.lamports<=0||lam.get(a)!==0n)){
+    const prior=states.get(a),canRecreate=lifecycleV2&&prior&&!prior.active&&prior.closed!==null&&!bad.has(a)&&lam.get(a)===0n&&t!=='allocateWithSeed';
+    if(canRecreate){retired.push({account:a,mint:prior.mint,owner:prior.owner,opened:prior.opened,closed:prior.closed,reserveLamports:str(prior.reserve)});reused.add(a);states.delete(a);funded.delete(a);immutable.delete(a)}
+    if(!idx.has(a)||states.has(a)||funded.has(a)||!canRecreate&&m.preBalances[idx.get(a)]!==0||!safe(z.space)||z.space<165||t!=='createAccount'&&!seeded(z,a)||allocate&&lam.get(a)<=0n||!allocate&&(!safe(z.lamports)||z.lamports<=0||lam.get(a)!==0n)){
      mark(n,'TOKEN_ACCOUNT_ALLOCATION_UNPROVEN',refs);continue}
     if(!allocate&&!move(n,z.source,a,BigInt(z.lamports),'TOKEN_ACCOUNT_FUNDING'))continue;
     funded.set(a,{program:z.owner,space:z.space,order:n.order});record(n,t,a,{fundingLamports:str(lam.get(a)),program:z.owner});continue
@@ -72,6 +100,9 @@ export function replayAccountState(tx,wallet,decoded,observed){
    states.set(a,{owner:z.owner,mint:z.mint,program:i.programId,decimals:d,initialOwner:null,initialAmount:0n,amount,active:true,opened:n.order,closed:null,reserve,closeAuthority:null,history:[],ownerHistory:[z.owner]});touched.add(a);record(n,t,a,{state:snapshot(a),immutableOwner:immutable.has(a)});continue
   }
   if(t==='syncNative'){
+   if(lifecycleV2&&b?.active&&b.program===i.programId&&b.mint===SOL&&b.reserve===null){
+    const before=snapshot(a);b.amount=null;touched.add(a);record(n,t,a,{before,after:snapshot(a),reserveUnverified:true});continue
+   }
    if(!b?.active||b.program!==i.programId||b.mint!==SOL||b.reserve===null||lam.get(a)<b.reserve){mark(n,'WSOL_SYNC_RESERVE_UNPROVEN',refs);continue}
    const before=snapshot(a);b.amount=lam.get(a)-b.reserve;touched.add(a);record(n,t,a,{before,after:snapshot(a)});continue
   }
@@ -102,12 +133,13 @@ export function replayAccountState(tx,wallet,decoded,observed){
   if(x.mint===SOL&&(i.programId!==TOKEN||fee!=='0'||!move(n,z.source,z.destination,debit,'WSOL_TOKEN_TRANSFER'))){mark(n,'WSOL_TRANSFER_UNPROVEN',refs);continue}
   if(x.amount!==null)x.amount-=debit;if(y.amount!==null)y.amount+=credit;
   touched.add(z.source);touched.add(z.destination);
-  transfers.push({order:n.order,parentOrder:n.parent?.order??null,outer:n.outer,source:z.source,destination:z.destination,sourceOwner:x.owner,destinationOwner:y.owner,authority,mint:x.mint,program:i.programId,decimals:x.decimals,debitRaw:amount,creditRaw:credit.toString(),explicitFeeRaw:fee,encoding:t,beforeSource,beforeDestination,afterSource:snapshot(z.source),afterDestination:snapshot(z.destination),quantityAnchored:x.amount!==null&&y.amount!==null});
+  transfers.push({order:n.order,...(lifecycleV2&&n.batchIndex!==undefined?{batchIndex:n.batchIndex,batchOriginalOrder:n.batchOriginalOrder}:{}),parentOrder:n.parent?.order??null,outer:n.outer,source:z.source,destination:z.destination,sourceOwner:x.owner,destinationOwner:y.owner,authority,mint:x.mint,program:i.programId,decimals:x.decimals,debitRaw:amount,creditRaw:credit.toString(),explicitFeeRaw:fee,encoding:t,beforeSource,beforeDestination,afterSource:snapshot(z.source),afterDestination:snapshot(z.destination),quantityAnchored:x.amount!==null&&y.amount!==null});
  }
+ if(lifecycleV2)for(const a of allocations.keys())mark(null,'UNASSIGNED_TOKEN_ALLOCATION',[a]);
  const accounts=[];
  for(const [a,x] of states){const end=post.get(a),endpoint=x.active?!!end&&end.owner===x.owner&&end.mint===x.mint&&end.program===x.program&&end.decimals===x.decimals&&x.amount!==null&&end.amount===x.amount:!end&&m.postBalances[idx.get(a)]===0;
   const lamportExact=lam.get(a)===BigInt(m.postBalances[idx.get(a)]);
-  const exact=endpoint&&lamportExact&&!bad.has(a)&&!globalUnknown&&!(x.mint===SOL&&x.reserve===null);
+  const exact=endpoint&&lamportExact&&!bad.has(a)&&!globalUnknown&&!reused.has(a)&&!(x.mint===SOL&&x.reserve===null);
   const shortfall=end&&x.amount!==null&&x.amount>end.amount?(x.amount-end.amount).toString():null;
   accounts.push({account:a,mint:x.mint,program:x.program,decimals:x.decimals,initialOwner:x.initialOwner,finalOwner:x.active?x.owner:null,ownerHistory:x.ownerHistory,initialRaw:str(x.initialAmount),replayedRaw:str(x.amount),observedFinalRaw:end?str(end.amount):null,opened:x.opened,closed:x.closed,reserveLamports:str(x.reserve),endpointReconciled:endpoint,lamportReconciled:lamportExact,exact,unexplainedShortfallRaw:shortfall,implicitFeeVerified:false});
  }
@@ -177,5 +209,5 @@ export function replayAccountState(tx,wallet,decoded,observed){
  const closed=!!(signed&&payer&&ownedExact&&canonicalExact&&observed.length>0&&exactEvents.every(e=>exchanges.some(g=>g.order===e.venueOrder))&&tokenFlat&&!changedSupply&&transactionConserved&&!lamportMismatches.length&&nativeScope&&chain&&allTransfersCovered&&first.inputMint===SOL&&last.outputMint===SOL&&first.inputAccount===last.outputAccount&&pre.get(first.inputAccount)?.owner===wallet&&post.get(last.outputAccount)?.owner===wallet&&ownLamports===BigInt(last.outputRaw)-BigInt(first.inputRaw)-BigInt(m.fee)-externalOut);
  const cycle={status:closed?'EXACT_STATE_SOL_CYCLE':'UNRESOLVED',exchanges,chain,allTransfersCovered,nativeScope,transactionConserved,networkFeeLamports:payer?String(m.fee):null,externalOutflowLamports:externalOut.toString(),...(closed?{transactionNetLamports:ownLamports.toString(),positive:ownLamports>0n}:{}),strategyEdgeVerified:false,netProfitVerified:false};
  const intermediary={status:!signed&&!payer&&ownedExact&&canonicalExact&&observed.length>0&&allTokenFlat&&ownLamports===0n&&!changedSupply&&transactionConserved&&!lamportMismatches.length&&ownedLegs.length>0?'STATE_RECONCILED_FLAT_INTERMEDIARY':'UNRESOLVED',beneficialOwnershipVerified:false,routePriceVerified:false,netProfitVerified:false};
- return {cycle,intermediary,status:ownedExact?'OWNED_STATE_RECONCILED':'PARTIAL',ownedExact,canonicalExact,ownedAccounts:owned.length,accounts,operations,transfers,native,issues,events,assets,explicitFees,lamportMismatches,allLamportsReconciled:!lamportMismatches.length,accountOwnerChanges:[...ownerChanged],historicalMintFeeScheduleVerified:false,netProfitVerified:false,inventoryAdmission:false};
+ return {...(lifecycleV2?{lifecycleVersion:2,retiredAccountGenerations:retired,reusedAccounts:[...reused],unanchoredNativeReserveAccounts:accounts.filter(a=>a.mint===SOL&&a.reserveLamports===null).map(a=>a.account),unassignedAllocations:[...allocations.keys()]}:{}),cycle,intermediary,status:ownedExact?'OWNED_STATE_RECONCILED':'PARTIAL',ownedExact,canonicalExact,ownedAccounts:owned.length,accounts,operations,transfers,native,issues,events,assets,explicitFees,lamportMismatches,allLamportsReconciled:!lamportMismatches.length,accountOwnerChanges:[...ownerChanged],historicalMintFeeScheduleVerified:false,netProfitVerified:false,inventoryAdmission:false};
 }

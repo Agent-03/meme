@@ -1,0 +1,3 @@
+# Category 5 state replay v2
+
+Opt-in correction for witnessed allocation/assignment pairs, transfer-only parsed legacy token batches, native closure of transient WSOL without an invented rent reserve, and same-address recreation. Reused addresses remain excluded from exact token economics until generation-aware attribution is complete. Temporary WSOL without an observed reserve retains unknown raw quantity; native endpoint reconciliation is independent. V1 output and completion audit remain reproducible. Native direct program debits, multi-hop and non-SOL venue semantics, implicit fees and final profitability remain unverified. Zero RPC. AWS validation pending.
