@@ -59,3 +59,25 @@ test('AMM lifecycle admits exact nested seeded base opening and direct seeded qu
   msg.instructions[2].parsed.info.seed='wrong';assert.equal(run().qualified,false);
  }
 });
+
+test('split-fee direct sale requires exact fee movements and seeded quote round trip',()=>{
+ const seed='split-fixture',address=base58Encode(createHash('sha256').update(base58Decode(wallet)).update(Buffer.from(seed)).update(base58Decode(TOKEN)).digest());
+ const {tx,opts,roles}=JSON.parse(JSON.stringify(fixture(false,true,false)).replaceAll(q,address)),msg=tx.transaction.message,m=tx.meta,venue=m.innerInstructions.at(-1).instructions;
+ const rentSysvar='SysvarRent111111111111111111111111111111111',feeProgram='pfeeUxB6jkeY1Hxd7CsFCAjcbHA9rWtchMGdZ6VojVZ',feeConfig='5PHirr8joyTMp9JMm6nW7hNDVyEYdkzDqazxPD7RaTjx',creator=key(21),buyback=key(22);
+ const addKey=k=>{msg.accountKeys.push({pubkey:k,signer:false,writable:false});m.preBalances.push(1000000);m.postBalances.push(1000000);return msg.accountKeys.length-1};
+ for(const k of [rentSysvar,feeProgram,feeConfig])addKey(k);
+ msg.accountKeys.find(k=>k.pubkey===AMM).writable=false;
+ const parsed=(programId,stackHeight,type,info)=>({programId,stackHeight,parsed:{type,info}});
+ for(const [k,n] of [[creator,10],[buyback,5]]){const i=addKey(k);m.postBalances[i]+=n;for(const [list,v] of [[m.preTokenBalances,100],[m.postTokenBalances,100+n]])list.push({accountIndex:i,mint:SOL,owner,programId:TOKEN,uiTokenAmount:{amount:String(v),decimals:9}})}
+ const qi=msg.accountKeys.findIndex(k=>k.pubkey===qv);m.postBalances[qi]-=15;m.postTokenBalances.find(r=>r.accountIndex===qi).uiTokenAmount.amount='9020';
+ // Remove the external payment; the full four-instruction shape is required.
+ m.postBalances[0]+=10;m.postBalances[msg.accountKeys.findIndex(k=>k.pubkey===tip)]-=10;opts.cash='955';opts.event.fields.user_quote_token_reserves='560840';opts.event.fields.protocol_fee_recipient=owner;opts.event.fields.protocol_fee_recipient_token_account=fr;
+ const rootIx={...venue[0],stackHeight:1,accounts:[...venue[0].accounts,feeConfig,AMM,creator,buyback]};
+ msg.instructions=[parsed(SYS,1,'createAccountWithSeed',{base:wallet,source:wallet,newAccount:address,owner:TOKEN,seed,space:165,lamports:2049280}),parsed(TOKEN,1,'initializeAccount',{account:address,mint:SOL,owner:wallet,rentSysvar}),rootIx,msg.instructions.at(-2)];
+ const extra=(destination,amount)=>parsed(TOKEN,2,'transferChecked',{source:qv,destination,mint:SOL,authority:pool,tokenAmount:{amount:String(amount),decimals:9}});
+ m.innerInstructions=[{index:2,instructions:[{programId:feeProgram,stackHeight:2,accounts:[feeConfig,AMM],data:base58Encode(Buffer.from('9aed8a5ca202a2bb01bda93734230000000000000000000000069b8857feab8184fb687f634618c035dac439dc1aeb3b5598a0f00000000001','hex'))},...venue.slice(1,4).map(i=>({...i,stackHeight:2})),extra(creator,10),extra(buyback,5),{...venue.at(-1),stackHeight:2}]}];
+ m.logMessages=msg.instructions.flatMap((i,j)=>[[i.programId,1],...(m.innerInstructions.find(g=>g.index===j)?.instructions??[]).map(x=>[x.programId,x.stackHeight])]).map(([p,d])=>'Program '+p+' invoke ['+d+']');
+ const run=()=>inspectAmmWsol(tx,opts,roles,{lifecycle:true,split:true});
+ const r=run();assert.equal(r.qualified,true,r.reason);assert.equal(r.eventFeeReconciliation.splitFeeTransfers.creatorTransferLamports,'10');
+ m.innerInstructions[0].instructions[4].parsed.info.tokenAmount.amount='11';assert.equal(run().qualified,false);
+});

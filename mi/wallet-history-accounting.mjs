@@ -67,6 +67,11 @@ export function lighthouseSlotGuard(tx,index){
 }
 
 export function deriveHistoryEvidence(tx,opts){
+ if(opts.nonceResearch==='amm-split'){
+  const previous=deriveHistoryEvidence(tx,{...opts,nonceResearch:'amm-lifecycle'});
+  if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION')return previous;
+  const next=deriveHistory(tx,opts);return next?.trade?next:previous;
+ }
  if(opts.nonceResearch!=='amm-lifecycle')return deriveHistory(tx,opts);
  const previous=deriveHistory(tx,{...opts,nonceResearch:'amm-wsol'});
  if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION')return previous;
@@ -108,15 +113,15 @@ function deriveHistory(tx,{wallet,signature,slot,observed=[],nonceResearch=false
  const observedSol=compatible.length===1&&compatible[0].quoteSymbol==='SOL'&&(e.program==='pumpfun'?f.mint===change.mint&&[SOL,ZERO].includes(f.quote_mint):change.accounts.some(a=>a.address===f.user_base_token_account));
  const transientQuote=msg.instructions?.some(i=>i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&i.parsed.info?.account===f.user_quote_token_account);
  const ammSol=e.program==='pumpswap'&&change.accounts.some(a=>a.address===f.user_base_token_account)&&(transientQuote||r.tokenDeltas.some(t=>t.mint===SOL&&t.accounts.some(a=>a.address===f.user_quote_token_account)));
- if(nonceResearch!=='amm-lifecycle'&&!nativeSol&&!observedSol&&!ammSol){out.qualificationReason='QUOTE_ASSET_UNVERIFIED';return out}
+ if(!['amm-lifecycle','amm-split'].includes(nonceResearch)&&!nativeSol&&!observedSol&&!ammSol){out.qualificationReason='QUOTE_ASSET_UNVERIFIED';return out}
  // Only direct single-swap outer transactions, optional compute budget and
  // associated token creation. Reject arbitrary routing/transfer instructions.
  const ix=msg.instructions;
  if(!Array.isArray(ix))return out;
  const direct=msg.accountKeys.some(k=>k?.pubkey===wallet&&k.signer===true)&&ix.filter(i=>[PUMP,AMM].includes(i.programId)).length===1;
- if(nonceResearch==='amm-lifecycle'){
+ if(['amm-lifecycle','amm-split'].includes(nonceResearch)){
   if(e.program!=='pumpswap')return out;
-  out.mediated=inspectAmmWsol(tx,{wallet,event:e,change,balance:r,cash,side,base,quote},out.execution,{lifecycle:true});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;
+  out.mediated=inspectAmmWsol(tx,{wallet,event:e,change,balance:r,cash,side,base,quote},out.execution,{lifecycle:true,split:nonceResearch==='amm-split'});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;
  }else if(!direct){out.mediated=inspectMediatedSwap(tx,{wallet,event:e,change,balance:r,cash,side,base,quote,nonceResearch,slotGuard:lighthouseSlotGuard});out.qualificationReason=out.mediated.reason;if(!out.mediated.qualified)return out;}
  const owned=new Set(r.tokenDeltas.flatMap(t=>t.accounts.map(a=>a.address)));
  const wrapped=new Set(r.tokenDeltas.filter(t=>t.mint===SOL).flatMap(t=>t.accounts.map(a=>a.address)));
