@@ -28,5 +28,25 @@ test('explicit Token-2022 fee uses gross debit and net credit; implicit residual
  nested[1].parsed.type='transferChecked';delete nested[1].parsed.info.feeAmount;const gap=run();assert.equal(gap.fees.status,'UNEXPLAINED_SHORTFALL');assert.equal(gap.fees.implicitCandidates[0].feeVerified,false);
 });
 test('duplicate event identity is not allocated twice and multi-asset vector preserves independent units',()=>{
- const {tx,r,decoded,observed}=fixture();decoded.events.push({...decoded.events[0]});const v=complexEconomics(tx,w,r,decoded,observed);assert.equal(v.events.records[1].reason,'EVENT_CPI_AMBIGUOUS');assert.equal(v.assets.vector.length,2);assert.equal(v.assets.nonNativeAssetsPriced,false);assert.equal(v.assets.inventoryAdmission,false);
+ const {tx,r,decoded,observed}=fixture();decoded.events.push({...decoded.events[0]});const v=complexEconomics(tx,w,r,decoded,observed);assert.ok(v.events.records.every(e=>e.reason==='EVENT_CPI_AMBIGUOUS'));assert.notEqual(v.cycle.status,'EXACT_OBSERVED_SOL_CYCLE');assert.equal(v.assets.vector.length,2);assert.equal(v.assets.nonNativeAssetsPriced,false);assert.equal(v.assets.inventoryAdmission,false);
+});
+
+test('two distinct venue events bind independently and the transaction fee is never duplicated',()=>{
+ const {tx,r,decoded,observed,nested}=fixture(),m=tx.meta,keys=tx.transaction.message.accountKeys.map(x=>x.pubkey),payload='cdef';
+ nested[5].programId=AMM;nested[5].accounts=[w,b,q,pool2];
+ nested.push({programId:AMM,stackHeight:3,accounts:[ev],data:base58Encode(Buffer.from('e445a52e51cb9a1d'+payload,'hex'))});
+ decoded.events.push({program:'pumpswap',name:'SellEvent',payload,fields:{user:w,pool:pool2,user_base_token_account:b,user_quote_token_account:q,base_amount_in:'100',quote_amount_out:'123',user_quote_amount_out:'120',lp_fee:'1',protocol_fee:'1',coin_creator_fee:'1',buyback_fee:'1',cashback:'0'}});
+ observed.push({wallet:w,program:'pumpswap',payload,mint,side:'sell',quoteSymbol:'SOL',baseRaw:'100',quoteRaw:'123',eventKey:'e2'});
+ const run=()=>complexEconomics(tx,w,r,decoded,observed),v=run();
+ assert.equal(v.events.status,'ALL_EVENT_LEGS_RECONCILED');assert.equal(v.events.records.length,2);assert.equal(v.events.transactionNetworkFeeLamports,'5');assert.equal(v.events.feeAllocatedToEvents,false);assert.equal(v.cycle.transactionNetLamports,'13');
+ tx.transaction.message.instructions[1].parsed.info.lamports=25;m.postBalances[0]-=23;m.postBalances[keys.indexOf(tip)]+=23;
+ const loss=run();assert.equal(loss.cycle.status,'EXACT_OBSERVED_SOL_CYCLE');assert.equal(loss.cycle.transactionNetLamports,'-10');assert.equal(loss.cycle.positive,false);
+});
+test('nonpayer flat intermediary has an exact event leg but no cycle or wallet-profit admission',()=>{
+ const {tx,r,decoded,observed,nested}=fixture(),msg=tx.transaction.message,m=tx.meta,ti=msg.accountKeys.findIndex(x=>x.pubkey===tip),qi=msg.accountKeys.findIndex(x=>x.pubkey===q),v2=msg.accountKeys.findIndex(x=>x.pubkey===qv2);
+ nested.at(-1).parsed.info.tokenAmount.amount='100';m.postTokenBalances.find(x=>x.accountIndex===qi).uiTokenAmount.amount='1000';m.postTokenBalances.find(x=>x.accountIndex===v2).uiTokenAmount.amount='900';m.postBalances[qi]-=20;m.postBalances[v2]+=20;
+ msg.instructions.pop();m.postBalances[0]=m.preBalances[0];m.postBalances[ti]=m.preBalances[ti]-5;
+ for(const a of [msg.accountKeys,m.preBalances,m.postBalances])[a[0],a[ti]]=[a[ti],a[0]];
+ msg.accountKeys[0].signer=true;msg.accountKeys[ti].signer=false;
+ const v=complexEconomics(tx,w,r,decoded,observed);assert.equal(v.intermediary.status,'RECONCILED_FLAT_INTERMEDIARY_ACTIVITY');assert.equal(v.cycle.status,'UNRESOLVED');assert.equal(v.netProfitVerified,false);
 });
