@@ -83,3 +83,23 @@ export function category5Completion(base,complex,full,state,activity){
  const aggregate=k=>{const ws=results.filter(w=>w[k].matched>0),v=ws.map(w=>BigInt(w[k].conditionalPnlLamports)),total=sum(ws,w=>BigInt(w[k].conditionalPnlLamports)),positive=v.filter(x=>x>0n).reduce((a,b)=>a+b,0n),largest=ws.reduce((a,b)=>!a||BigInt(b[k].conditionalPnlLamports)>BigInt(a[k].conditionalPnlLamports)?b:a,null);return {sales:sum(results,w=>BigInt(w[k].sales)).toString(),matched:sum(results,w=>BigInt(w[k].matched)).toString(),wallets:ws.length,conditionalPnlLamports:ws.length?total.toString():null,positiveWallets:count(ws,w=>BigInt(w[k].conditionalPnlLamports)>0n),negativeWallets:count(ws,w=>BigInt(w[k].conditionalPnlLamports)<0n),largestWallet:largest?.wallet??null,largestSharePositivePnl:largest&&positive>0n?Number(BigInt(largest[k].conditionalPnlLamports)*1000000n/positive)/1000000:null,withoutLargestLamports:largest?(total-BigInt(largest[k].conditionalPnlLamports)).toString():null,afterMatchedWalletFailedFeesLamports:ws.length?(total-sum(ws,w=>BigInt(w.activity.failedFeeLamports))).toString():null}};
  return {version:'CATEGORY5-COMPLETION-READINESS-1',scope:'FIXED_HISTORICAL_WINDOW_NOT_COMPLETE_WALLET_ECONOMICS',slotWindow:base.slotWindow,selectedWallets:results.length,activeWallets:count(results,w=>w.activity.transactions>0),profitability:{strict:aggregate('strict'),includingPayments:aggregate('includingPayments'),excludingPayments:aggregate('excludingPayments'),allWindowPayerFees:fee([...activity.values()].flat()),inventoryAndCyclePnlCombined:false},complex:{participantRecords:ledger.size,unionCanonicalEventLegs:goodEvents.length,fullyAttributedParticipantRecords:ledger.size-unresolved.length,eventConflicts,cycleConflicts,intermediaryRecords:intermediary.size,exactCycleRecords:goodCycles.length,cycleNetLamports:sum(goodCycles,r=>BigInt(r.transactionNetLamports)).toString(),cycleInventoryOverlapRecords:results.reduce((n,w)=>n+w.cycleInventorySignatureOverlaps.length,0),unresolved,events:goodEvents,cycles:goodCycles},wallets:results,acceptance:{frozenHistoricalEvidence:true,profitabilityReconstructionComplete:false,systematicTraderIdentificationComplete:false,complexAccountingComplete:false,performanceConsistencyComplete:false,forwardValidationComplete:false,category5Green:false},limitations:['Labels are overlapping descriptive activity, not permanent entity or bot identity. Ten signed payer observations across three slots is a diagnostic threshold, not statistical proof.','Four chronological blocks within one selected historical window are not independent samples. Sale-time blocks may include acquisition cost from earlier blocks.','Failed fee deductions are sensitivity measures only; successful fees already embedded in inventory and cycle cash are never deducted again. Inventory, external-payment scenarios, cycle net and routed volume remain separate; no wallet-wide profit sum.','V15 fixed-window inventory does not incorporate prior targeted backfill results unless exact ancestry and source lot membership are revalidated. Forward evidence is a separate gate.'],inventoryVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,category5Green:false,auditRpcRequests:0};
 }
+
+ // Reuse only the independently replayed V15 basis report. Keep every
+ // original strict sale and its original transaction membership intact.
+export function applyReplayedBasis(base,basis){
+ assert.equal(basis.version,'CATEGORY5-V15-BASIS-INTEGRATION-1');
+ const rows=new Map();
+ const key=(w,o)=>JSON.stringify([w,saleId(o),o.proceedsLamports]);
+ for(const r of basis.rows){const k=key(r.wallet,r.original);assert(!rows.has(k),'duplicate basis row');rows.set(k,r)}
+ let recovered=0,matched=0,total=0n;
+ const wallets=base.wallets.map(w=>({...w,inventoryReplay:{...w.inventoryReplay,outcomes:w.inventoryReplay.outcomes.map(o=>{
+  const k=key(w.wallet,o),r=rows.get(k);assert(r,'missing basis row');rows.delete(k);
+  assert.deepEqual(r.original,o);assert.equal(key(w.wallet,r.strict),k,'basis identity changed');
+  if(r.source==='V15')assert.deepEqual(r.strict,o);
+  else {assert.equal(r.source,'V15_WIDER_ACCOUNT_REPLAY');assert(o.classification!==FULL&&r.strict.classification===FULL,'invalid recovery');recovered++}
+  if(r.strict.classification===FULL){sales([r.strict]);matched++;total+=BigInt(r.strict.conditionalPnlLamports)}
+  return r.strict;
+ })}}));
+ assert.equal(rows.size,0,'unexpected basis rows');assert.equal(recovered,basis.recovered);assert.equal(matched,basis.matched);assert.equal(matched?total.toString():null,basis.conditionalMatchedPnlLamports);
+ return {...base,wallets};
+}
