@@ -1,0 +1,5 @@
+# Category 5 — exact nonce-mediated purchase research
+
+Routing V1 validated on AWS: 40/40 tests, 40 pass-through sell legs with 29,529,562,246 intermediate WSOL raw units, all ARu4… / proVF4…; five downstream programs, including the token program itself. No global role or full route inference. Eleven nonce cases remain. First witness is buy_exact_quote_in: 444,444,443 quote + 4,222,223 fee + 1,333,334 creator fee = 450,000,000 exact nested system transfer, plus 125,010 network fee and 200,000 explicit external payment = 450,325,010 observed spend.
+
+V8 opt-in audit-mediated-buy-sell retains V7 sell-only mode and all prior outcomes exactly, verifies V7 plan and journal lineage, and adds only buy_exact_quote_in with zero quote transfer/block0 fee fields, matching isolated venue transfer from signed fee payer to nested trade account, and exact wallet cash conservation. Payments remain sensitivity-only, including on buys. No changes to V6 backfill or consolidated parent. No claim of known purchase basis until FIFO audit. No RPC; AWS validation pending.

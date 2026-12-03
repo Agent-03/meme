@@ -9,6 +9,7 @@ import {PROGRAMS,HeliusCollector} from '../mi/helius-collector.mjs';
 import {NATIVE_SCHEMAS} from '../mi/native-schema.mjs';
 import {base58Encode,base58Decode} from '../mi/native-decoder.mjs';
 import {deriveHistoryEvidence,reconstructHistory,historyFingerprint} from '../mi/wallet-history-accounting.mjs';
+import {externalPaymentEvidence} from '../mi/wallet-account-inventory.mjs';
 import {selectHistoryCohort,evaluateHistoryCohort} from '../mi/wallet-history-validation.mjs';
 import {WalletStore} from '../mi/wallet-store.mjs';
 import {WalletResearch} from '../mi/wallet-research.mjs';
@@ -408,4 +409,26 @@ test('opt-in nonce-mediated sell reconciles gross event fees and explicit outer 
  assert.equal(research().status,'MEDIATED_SWAP_CASH_FLOW_CANDIDATE');
  m.postBalances[0]++;assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');m.postBalances[0]--;
  m.postBalances[msg.accountKeys.findIndex(k=>k.pubkey===nonce)]++;assert.equal(research().status,'ACCOUNT_CHANGES_ONLY');
+});
+
+test('opt-in nonce exact quote buy needs exact independent nested SOL expenditure',()=>{
+ const x=mediatedTx(1,'buy'),msg=x.transaction.message,m=x.meta,nonce=pk(19),sysvar='SysvarRecentB1ockHashes11111111111111111111',recipient=pk(20),program=PROGRAMS.pumpfun;
+ [msg.accountKeys[0],msg.accountKeys[1]]=[{pubkey:wallet,signer:true},{pubkey:pk(12),signer:false}];
+ m.postBalances[0]=m.preBalances[0]-1000000000-1000-2000-m.fee-10000;m.postBalances[1]=m.preBalances[1];
+ msg.accountKeys.push({pubkey:nonce,signer:false},{pubkey:sysvar,signer:false},{pubkey:recipient,signer:false});
+ m.preBalances.push(1000000,1,1000000);m.postBalances.push(1000000,1,1010000);
+ msg.instructions.unshift({programId:zero,stackHeight:1,parsed:{type:'advanceNonce',info:{nonceAccount:nonce,nonceAuthority:wallet,recentBlockhashesSysvar:sysvar}}},{programId:zero,stackHeight:1,parsed:{type:'transfer',info:{source:wallet,destination:recipient,lamports:10000}}});
+ const group=m.innerInstructions[0];group.index=2;
+ m.logMessages.unshift('Program '+zero+' invoke [1]','Program '+zero+' success','Program '+zero+' invoke [1]','Program '+zero+' success');
+ const payload=encode('pumpfun','TradeEvent',{mint,user:wallet,is_buy:true,ix_name:'buy_exact_quote_in',sol_amount:1000000000,quote_mint:zero,quote_amount:1000000000,token_amount:1000000,fee:1000,creator_fee:2000,timestamp:NOW/1000+1});
+ group.instructions[2].data=base58Encode(Buffer.concat([Buffer.from('e445a52e51cb9a1d','hex'),payload]));
+ group.instructions[0].accounts.push(pk(15));
+ group.instructions.splice(2,0,{programId:zero,stackHeight:3,parsed:{type:'transfer',info:{source:wallet,destination:pk(15),lamports:1000003000}}});
+ m.logMessages.splice(8,0,'Program '+zero+' invoke [3]','Program '+zero+' success');
+ const research=mode=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot,nonceResearch:mode});
+ assert.equal(research(true).status,'ACCOUNT_CHANGES_ONLY');
+ const r=research('buy-sell');assert.equal(r.status,'SWAP_WITH_EXTERNAL_TRANSFERS',r.qualificationReason);
+ assert.equal(r.trade.cashLamports,'1000018000');assert.equal(externalPaymentEvidence(r).excludingLamports,'1000008000');
+ group.instructions[2].parsed.info.lamports--;assert.equal(research('buy-sell').status,'ACCOUNT_CHANGES_ONLY');
+ group.instructions[2].parsed.info.lamports++;m.postBalances[0]++;assert.equal(research('buy-sell').status,'ACCOUNT_CHANGES_ONLY');
 });

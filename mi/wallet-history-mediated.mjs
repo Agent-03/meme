@@ -70,6 +70,7 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  if(tradeIx?.programId!==PUMP||tradeIx.stackHeight!==2||!Array.isArray(tradeIx.accounts)||!tradeIx.accounts.includes(wallet)||!tradeIx.accounts.includes(change.mint))return fail('MISSING_NESTED_TRADE');
  const eventBytes=CPI+event.payload;
  let eventProof=0,baseTransfers=0,baseNet=0n,closed=false;
+ const venueNativeTransfers=[];
  for(const ix of instructions.slice(1)){
   if(ix.stackHeight===2){
    closed=true;
@@ -91,7 +92,7 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
   // Native transfers inside the isolated venue invocation are admitted only
   // when parsed and involving the asset account as the source or recipient.
   if(ix.programId===SYSTEM&&ix.parsed?.type==='transfer'&&safe(info?.lamports)&&key(info.source)&&key(info.destination)&&
-     (info.source===wallet||info.destination===wallet)&&!owned.has(info.source)&&!owned.has(info.destination))continue;
+     (info.source===wallet||info.destination===wallet)&&!owned.has(info.source)&&!owned.has(info.destination)){venueNativeTransfers.push({source:info.source,destination:info.destination,lamports:info.lamports});continue}
   return fail('UNCLASSIFIED_VENUE_DESCENDANT');
  }
  if(eventProof!==1||baseTransfers!==1||baseNet!==(side==='buy'?1n:-1n)*BigInt(base)||baseNet!==BigInt(change.delta))return fail('TOKEN_OR_EVENT_PROOF_MISMATCH');
@@ -104,15 +105,25 @@ export function inspectMediatedSwap(tx,{wallet,event,change,balance,cash,side,ba
  let expectedCash=(side==='buy'?-BigInt(quote):BigInt(quote))-fee,reason='EXACT_NESTED_NATIVE_SWAP';
  let eventFeeReconciliation=null;
  if(nonceAccepted){
-  // This opt-in scope is single native SOL sell only. The retained
-  // witnesses reconcile gross quote less event fee and creator_fee.
-  // Do not add buyback/cashback fields as independent charges.
+  // Preserve V7 sell-only mode; V8 adds exactly the witnessed
+  // buy_exact_quote_in structure with independent venue transfer proof.
   const f=event.fields;
-  if(side!=='sell'||!raw(f.fee)||!raw(f.creator_fee)||f.sol_amount!==quote||BigInt(f.fee)+BigInt(f.creator_fee)>=BigInt(quote))return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
-  expectedCash=BigInt(quote)-BigInt(f.fee)-BigInt(f.creator_fee)-fee-external;
-  if(expectedCash<=0n)return fail('NONCE_RESEARCH_NONPOSITIVE_PROCEEDS');
-  reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_SELL_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_SELL';
-  eventFeeReconciliation={grossQuoteLamports:quote,eventFeeLamports:f.fee,creatorFeeLamports:f.creator_fee,networkFeeLamports:fee.toString(),explicitExternalLamports:external.toString(),expectedCashLamports:expectedCash.toString()};
+  if(!raw(f.fee)||!raw(f.creator_fee)||f.sol_amount!==quote)return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+  const venueFees=BigInt(f.fee)+BigInt(f.creator_fee);
+  if(side==='sell'){
+   if(venueFees>=BigInt(quote))return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+   expectedCash=BigInt(quote)-venueFees-fee-external;
+   if(expectedCash<=0n)return fail('NONCE_RESEARCH_NONPOSITIVE_PROCEEDS');
+   reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_SELL_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_SELL';
+  }else{
+   if(nonceResearch!=='buy-sell'||f.ix_name!=='buy_exact_quote_in'||f.quote_transfer_fee!=='0'||f.block0_fee!=='0')return fail('NONCE_RESEARCH_EVENT_FEE_PROOF_UNSUPPORTED');
+   const spend=BigInt(quote)+venueFees;
+   const transfer=venueNativeTransfers[0];
+   if(venueNativeTransfers.length!==1||transfer.source!==wallet||transfer.destination===wallet||!tradeIx.accounts.includes(transfer.destination)||BigInt(transfer.lamports)!==spend)return fail('NONCE_RESEARCH_BUY_VENUE_TRANSFER_MISMATCH');
+   expectedCash=-spend-fee-external;
+   reason=external>0n?'EXACT_NONCE_NESTED_NATIVE_BUY_WITH_OUTFLOWS':'EXACT_NONCE_NESTED_NATIVE_BUY';
+  }
+  eventFeeReconciliation={grossQuoteLamports:quote,eventFeeLamports:f.fee,creatorFeeLamports:f.creator_fee,networkFeeLamports:fee.toString(),explicitExternalLamports:external.toString(),expectedCashLamports:expectedCash.toString(),...(side==='buy'?{venueSpendLamports:(BigInt(quote)+venueFees).toString(),venueTransfer:venueNativeTransfers[0]}:{})};
  }
  if(BigInt(cash)!==expectedCash||balance.walletNativeLamportDelta!==cash)return fail('EXACT_SOL_FLOW_MISMATCH');
  return {qualified:true,reason,roles,executor:root.programId,rootIndex,venueProgram:PUMP,...(nonceAccepted?{nonceResearch:true,administrative,externalTransfers,externalTransferLamports:external.toString(),eventFeeReconciliation}:{}),
