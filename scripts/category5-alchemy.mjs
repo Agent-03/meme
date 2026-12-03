@@ -12,6 +12,10 @@ import {decodeTransactionEvents} from '../mi/native-decoder.mjs';
 import {replayAccountInventory,INVENTORY_VERSION} from '../mi/wallet-account-inventory.mjs';
 
 const VERSION='CATEGORY5-ALCHEMY-1',CU=100,MAX_BODY=32*1024*1024;
+const MAYHEM_VAULT='BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s';
+const ROLE_VERSION='CATEGORY5-ROLE-1',BACKFILL_ALL='UNKNOWN_BASIS_TOKEN_ACCOUNTS',BACKFILL_OTHER='UNKNOWN_BASIS_TOKEN_ACCOUNTS_EXCLUDING_DOCUMENTED_MAYHEM_V1';
+const isBackfill=selection=>[BACKFILL_ALL,BACKFILL_OTHER].includes(selection);
+const participantRole=wallet=>wallet===MAYHEM_VAULT?'DOCUMENTED_PUMP_MAYHEM_SOL_VAULT':'UNRESOLVED_PARTICIPANT_ROLE';
 const sha=b=>createHash('sha256').update(b).digest('hex');
 const json=x=>JSON.stringify(x),read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
 const safe=x=>Number.isSafeInteger(x)&&x>=0;
@@ -48,12 +52,12 @@ function init(args){
 function load(root,allowBackfill=true){
  const dir=fs.realpathSync(root),planBytes=fs.readFileSync(path.join(dir,'plan.json')),plan=JSON.parse(planBytes),v=verifyBaseline(plan.baseline);
  need(plan.version===VERSION&&plan.cohortSha256===v.hash&&plan.baselineCursor===v.cohort.cursor&&plan.baselineCheckpointHash===v.cohort.checkpointHash&&plan.baselineSource===v.report.snapshot.source&&plan.upperSlot===v.cohort.cutoffSlot&&safe(plan.lowerSlot)&&plan.lowerSlot<=plan.upperSlot&&plan.upperSlot-plan.lowerSlot<1000000,'plan baseline changed');
- if(plan.selection==='UNKNOWN_BASIS_TOKEN_ACCOUNTS'){
+ if(isBackfill(plan.selection)){
   need(allowBackfill,'nested backfill is forbidden');
   const p=load(plan.parentRoot,false),a=parentAudit(p);
   need(plan.parentPlanSha256===p.planSha256&&plan.parentAuditSha256===a.hash&&plan.source===p.plan.source&&plan.baseline===p.plan.baseline&&plan.upperSlot===p.plan.upperSlot&&plan.lowerSlot<p.plan.lowerSlot,'backfill parent binding changed');
   int(plan.targets?.length,1,8);
-  need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length))&&json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill target membership changed');
+  need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection))&&json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill target membership changed');
  }else{
   need(plan.selection==='FIRST_N_FROZEN_ACTIVITY_COHORT_NOT_PROFIT_RANKING'&&Array.isArray(plan.wallets)&&plan.wallets.length>=1&&plan.wallets.length<=64&&json(plan.wallets)===json(v.cohort.wallets.slice(0,plan.wallets.length).map(w=>w.wallet)),'plan wallet membership changed');
  }
@@ -78,7 +82,7 @@ function validatePage(body,ticket,plan,prior){
   need(!prior.signatures.has(sig)&&!validated.some(x=>x.sig===sig),'repeated signature in wallet pagination');
   const present=msg.accountKeys.some(k=>k.pubkey===ticket.wallet);
   const owned=[...(Array.isArray(meta.preTokenBalances)?meta.preTokenBalances:[]),...(Array.isArray(meta.postTokenBalances)?meta.postTokenBalances:[])].some(b=>b?.owner===ticket.wallet);
-  need(plan.selection==='UNKNOWN_BASIS_TOKEN_ACCOUNTS'?present:present||owned,'unbound address-history result');
+  need(isBackfill(plan.selection)?present:present||owned,'unbound address-history result');
   prev={slot,index};validated.push({sig,tx,present,owned});
  }
  // A full page without a token is ambiguous even if the provider omitted its cursor.
@@ -220,9 +224,11 @@ function audit(root,out){
  console.log(JSON.stringify({report:dest,largestWallets:wallets.filter(w=>w.providerTransactions>0).sort((a,b)=>b.providerTransactions-a.providerTransactions).slice(0,5).map(w=>({wallet:w.wallet,providerTransactions:w.providerTransactions,legacyMatchedSales:w.conditionalProfile.matchedSales,legacyUnknownSales:w.conditionalProfile.unknownSales,inventoryReplay:w.inventoryReplay&&{qualifiedBuys:w.inventoryReplay.qualifiedBuys,fullyMatchedSales:w.inventoryReplay.fullyMatchedSales,mixedBasisSales:w.inventoryReplay.mixedBasisSales,unknownBasisSales:w.inventoryReplay.unknownBasisSales,nonzeroOpeningAccounts:w.inventoryReplay.nonzeroOpeningAccounts,conditionalMatchedPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}}))},null,2));
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.
-function selectTargets(report,n){
+function selectTargets(report,n,selection=BACKFILL_ALL){
+ need(isBackfill(selection),'unsupported target selection');
  const groups=new Map();
  for(const w of report.wallets??[])for(const o of w.inventoryReplay?.outcomes??[]){
+  if(selection===BACKFILL_OTHER&&participantRole(w.wallet)==='DOCUMENTED_PUMP_MAYHEM_SOL_VAULT')continue;
   if(!['UNKNOWN_BASIS','MIXED_UNKNOWN_BASIS'].includes(o.classification))continue;
   need(key(w.wallet)&&key(o.account)&&key(o.mint),'invalid replay identity');
   const k=o.account,g=groups.get(k)??{wallet:w.wallet,account:o.account,mint:o.mint,unknownSales:0,ambiguous:false};
@@ -237,9 +243,11 @@ function parentAudit(ctx){
  return {report,hash:sha(b)};
 }
 function initBackfill(args){
- const [parentRoot,root,count='3',span='10000',pages='40']=args;
- need(parentRoot&&root,'usage: backfill-init PARENT NEW_ROOT [ACCOUNTS=3] [EARLIER_SLOTS=10000] [PAGES_PER_ACCOUNT=40]');
- const p=load(parentRoot,false),a=parentAudit(p),targets=selectTargets(a.report,int(count,1,8)),width=int(span,1,999000),maxPages=int(pages,1,60);
+ const [parentRoot,root,count='3',span='10000',pages='40',mode='all']=args;
+ need(['all','non-mayhem'].includes(mode),'mode must be all or non-mayhem');
+ const selection=mode==='non-mayhem'?BACKFILL_OTHER:BACKFILL_ALL;
+ need(parentRoot&&root,'usage: backfill-init PARENT NEW_ROOT [ACCOUNTS=3] [EARLIER_SLOTS=10000] [PAGES_PER_ACCOUNT=40] [all|non-mayhem]');
+ const p=load(parentRoot,false),a=parentAudit(p),targets=selectTargets(a.report,int(count,1,8),selection),width=int(span,1,999000),maxPages=int(pages,1,60);
  need(targets.length>0&&p.plan.lowerSlot>=width&&p.plan.upperSlot-p.plan.lowerSlot+width<1000000,'invalid backfill range or empty targets');
  // Revalidate parent page hashes and ensure all selected target accounts appeared in parent raw wallet evidence.
  const witnesses=new Set(),observed=inspect(p,(wallet,item)=>{
@@ -249,13 +257,13 @@ function initBackfill(args){
  need(observed.unresolved===0&&Object.keys(observed.failures).length===0&&[...observed.states.values()].every(x=>x.terminal)&&targets.every(t=>witnesses.has(t.account)),'parent raw receipts incomplete');
  const dest=path.resolve(root),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[p.dir,p.plan.source,p.plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external backfill directory required');
- const plan={...p.plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS',parentRoot:p.dir,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,targets,wallets:targets.map(t=>t.account),lowerSlot:p.plan.lowerSlot-width,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
+ const plan={...p.plan,selection,parentRoot:p.dir,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,targets,wallets:targets.map(t=>t.account),lowerSlot:p.plan.lowerSlot-width,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
  fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
  immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
 }
 function auditBackfill(root,out){
  const ctx=load(root),{plan,dir}=ctx;
- need(plan.selection==='UNKNOWN_BASIS_TOKEN_ACCOUNTS'&&!fs.existsSync(path.join(dir,'.collector-lock')),'completed token account backfill required');
+ need(isBackfill(plan.selection)&&!fs.existsSync(path.join(dir,'.collector-lock')),'completed token account backfill required');
  const p=load(plan.parentRoot,false),a=parentAudit(p),dest=path.resolve(out??path.join(dir,'backfill-audit.json')),parent=fs.realpathSync(path.dirname(dest));
  need(!fs.existsSync(dest)&&[p.dir,plan.source,plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external audit path required');
  const prior=new Map(plan.targets.map(t=>[t.account,new Map()])),pages=new Map(plan.targets.map(t=>[t.account,new Map()]));
@@ -294,11 +302,38 @@ function auditBackfill(root,out){
     replay={scope:ledger.scope,qualifiedBuys:ledger.qualifiedBuys,originalUnknownSales:originalUnknown.length,recoveredOriginalSales:recovered.length,originalUnknownSalesNotReproduced:originalUnknown.filter(o=>!bySig.has(txKey(o.signature,o.slot))).length,windowFullyMatchedSales:window.filter(o=>o.classification==='FULL_KNOWN_ACCOUNT_FIFO').length,windowMixedSales:window.filter(o=>o.classification==='MIXED_UNKNOWN_BASIS').length,windowUnknownSales:window.filter(o=>o.classification==='UNKNOWN_BASIS').length,windowConditionalPnlLamports:window.some(o=>o.conditionalPnlLamports!==null)?window.reduce((n,o)=>n+BigInt(o.conditionalPnlLamports??'0'),0n).toString():null,continuityResets:ledger.continuityResets,partialEvidenceBarriers:ledger.partialEvidenceBarriers,positions:ledger.positions.filter(x=>x.account===t.account&&x.mint===t.mint),outcomes};
    }
   }
-  targets.push({...t,pages:state.pages,transactions:state.transactions,earlierTransactions:earlier,providerWindowExhausted:state.terminal,overlapExpected:old.size,missingOverlap,conflictingOverlap,additionalOverlap,usable,derivationErrors,ownerBarriers,replay});
+  targets.push({...t,participantRole:participantRole(t.wallet),pages:state.pages,transactions:state.transactions,earlierTransactions:earlier,providerWindowExhausted:state.terminal,overlapExpected:old.size,missingOverlap,conflictingOverlap,additionalOverlap,usable,derivationErrors,ownerBarriers,replay});
  }
- const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
+ const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',selection:plan.selection,planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
  immutable(dest,report);
  console.log(JSON.stringify({...report,targets:targets.map(({replay,...t})=>({...t,replay:replay&&Object.fromEntries(Object.entries(replay).filter(([k])=>!['outcomes','positions'].includes(k)))}))},null,2));
+}
+
+// A documented address is classified narrowly; every other address remains unresolved.
+// The role partition is supplementary. Do not mutate the activity cohort or prior audits.
+function roleAudit(root,out){
+ const ctx=load(root,false),a=parentAudit(ctx),{plan,dir}=ctx;
+ need(!fs.existsSync(path.join(dir,'.collector-lock')),'completed parent collection required');
+ const st=inspect(ctx);
+ need(st.unresolved===0&&Object.keys(st.failures).length===0&&st.validPages===a.report.acquisition.validPages&&[...st.states.values()].every(x=>x.terminal),'parent receipt journal not qualified');
+ need(a.report.wallets.length===plan.wallets.length&&json(a.report.wallets.map(w=>w.wallet))===json(plan.wallets),'parent audit wallet membership mismatch');
+ const wallets=a.report.wallets.map(w=>{
+  const r=w.inventoryReplay,p=w.conditionalProfile;
+  need(r?.version===INVENTORY_VERSION&&st.states.get(w.wallet).transactions===w.providerTransactions,'parent wallet evidence mismatch');
+  return {wallet:w.wallet,role:participantRole(w.wallet),providerTransactions:w.providerTransactions,matchedCanonical:w.matchedCanonical,cashFlowCandidates:p.cashFlowCandidates,qualifiedBuys:r.qualifiedBuys,fullyMatchedSales:r.fullyMatchedSales,mixedBasisSales:r.mixedBasisSales,unknownBasisSales:r.unknownBasisSales,nonzeroOpeningAccounts:r.nonzeroOpeningAccounts,independentTraderVerified:false,netProfitVerified:false};
+ });
+ const groups=[];
+ for(const role of [...new Set(wallets.map(w=>w.role))]){
+  const ws=wallets.filter(w=>w.role===role),g={role,wallets:ws.length,activeWallets:ws.filter(w=>w.providerTransactions>0).length};
+  for(const k of ['providerTransactions','matchedCanonical','cashFlowCandidates','qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','nonzeroOpeningAccounts'])g[k]=ws.reduce((n,w)=>n+w[k],0);
+  groups.push(g);
+ }
+ const targets=selectTargets(a.report,8,BACKFILL_OTHER);
+ const report={version:ROLE_VERSION,parentPlanSha256:ctx.planSha256,parentAuditSha256:a.hash,cohortSha256:plan.cohortSha256,roleRegistry:[{address:MAYHEM_VAULT,role:participantRole(MAYHEM_VAULT),sources:['https://github.com/pump-fun/pump-public-docs/blob/main/docs/instructions/COIN_CREATION.md','https://pump.fun/docs/mayhem-mode-disclaimer','https://github.com/chainstacklabs/pumpfun-cli/blob/main/src/pumpfun_cli/protocol/contracts.py'],basis:'Documented Mayhem SOL vault and launch-issued token allocation; exact address only.'}],groups,wallets,nextUnresolvedRoleBackfillTargets:targets,cohortChanged:false,originalEvidenceRetained:true,independentTraderVerified:false,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Only the documented Mayhem vault is classified here. All other participant roles remain unresolved; non-Mayhem does not mean independent, human, profitable or trader.','Minted inventory is not a market purchase; no zero-cost assumption or inferred economic profit.','Group counts are participant observations, not distinct blockchain transactions or proof of complete account history.']};
+ const dest=path.resolve(out??path.join(dir,'role-audit-v1.json')),parent=fs.realpathSync(path.dirname(dest));
+ need(!fs.existsSync(dest)&&[plan.source,plan.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external role audit path required');
+ immutable(dest,report);
+ console.log(JSON.stringify({...report,wallets:undefined,report:dest},null,2));
 }
 
 function selfTest(){
@@ -314,10 +349,16 @@ function selfTest(){
  assert.equal(validatePage(body([],null),ticket,plan,state).terminal,true);
  const sample={wallets:[{wallet,inventoryReplay:{outcomes:[{classification:'UNKNOWN_BASIS',account:wallet,mint:'So11111111111111111111111111111111111111112'},{classification:'FULL_KNOWN_ACCOUNT_FIFO',account:wallet,mint:'So11111111111111111111111111111111111111112'}]}}]};
  assert.equal(selectTargets(sample,1)[0].unknownSales,1);
+ const special={wallets:[...sample.wallets,{wallet:MAYHEM_VAULT,inventoryReplay:{outcomes:[{classification:'UNKNOWN_BASIS',account:MAYHEM_VAULT,mint:'So11111111111111111111111111111111111111112'}]}}]};
+ assert.equal(selectTargets(special,8,BACKFILL_ALL).length,2);
+ assert.equal(selectTargets(special,8,BACKFILL_OTHER).length,1);
+ assert.equal(selectTargets(special,8,BACKFILL_OTHER)[0].wallet,wallet);
+ assert.equal(participantRole(MAYHEM_VAULT),'DOCUMENTED_PUMP_MAYHEM_SOL_VAULT');
+ assert.equal(participantRole(wallet),'UNRESOLVED_PARTICIPANT_ROLE');
  assert.throws(()=>validatePage(body([tx],null),{...ticket,wallet:'So11111111111111111111111111111111111111112'},{...plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS'},state));
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|audit|backfill-init|backfill-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|audit|backfill-init|backfill-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
