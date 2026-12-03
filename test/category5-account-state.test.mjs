@@ -39,3 +39,8 @@ test('unsupported token instructions and overdraws remain fail closed',()=>{
  const tx=fixture(),msg=tx.transaction.message;msg.instructions.splice(3,0,ix(TOKEN,'batch',{account:temp}));assert.equal(run(tx).ownedExact,false);
  msg.instructions.splice(3,1);msg.instructions[3].parsed.info.tokenAmount.amount='11';assert.equal(run(tx).ownedExact,false);
 });
+
+test('rent and native receipts are independently reconciled; temporary transfers cannot become arbitrary cycle profit',()=>{
+ const tx=fixture(),v=run(tx);assert.equal(v.cycle.status,'UNRESOLVED');assert.equal(v.intermediary.status,'UNRESOLVED');
+ tx.meta.postBalances[0]++;const invalid=run(tx);assert.equal(invalid.allLamportsReconciled,false);assert.equal(invalid.cycle.status,'UNRESOLVED');
+});

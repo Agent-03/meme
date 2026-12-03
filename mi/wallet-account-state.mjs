@@ -114,7 +114,7 @@ export function replayAccountState(tx,wallet,decoded,observed){
  for(const [a,b] of post)if(!states.has(a)){mark(null,'POST_TOKEN_ACCOUNT_UNRECONSTRUCTED',[a]);accounts.push({account:a,mint:b.mint,finalOwner:b.owner,observedFinalRaw:str(b.amount),exact:false})}
  const byAccount=new Map(accounts.map(a=>[a.account,a])),exact=a=>byAccount.get(a)?.exact===true;
  const owned=accounts.filter(a=>a.initialOwner===wallet||a.finalOwner===wallet||a.ownerHistory?.includes(wallet)),ownedKeys=new Set(owned.map(a=>a.account)),ownedLegs=transfers.filter(l=>l.sourceOwner===wallet||l.destinationOwner===wallet);
- const ownedExact=owned.length>0&&owned.every(a=>a.exact)&&ownedLegs.every(l=>l.quantityAnchored&&exact(l.source)&&exact(l.destination))&&!issues.some(i=>i.accounts.includes(wallet)||!i.accounts.length)&&!owned.some(a=>ownerChanged.has(a.account));
+ const ownedExact=owned.length>0&&owned.every(a=>a.exact)&&ownedLegs.every(l=>l.quantityAnchored&&exact(l.source)&&exact(l.destination)&&(!ownedKeys.has(l.source)||l.sourceOwner===wallet&&l.authority===wallet))&&!issues.some(i=>i.accounts.includes(wallet)||!i.accounts.length)&&!owned.some(a=>ownerChanged.has(a.account));
  const events=[],all=decoded.events.filter(trade);
  for(const [eventIndex,e] of all.entries()){
   const f=e.fields,program=e.program==='pumpswap'?AMM:PUMP,buy=e.program==='pumpswap'?e.name==='BuyEvent':f.is_buy===true,side=buy?'buy':'sell',canon=observed.filter(o=>o.wallet===f.user&&o.program===e.program&&o.payload===e.payload&&o.side===side),row={eventIndex,user:f.user,program:e.program,side,canonicalEventKeys:canon.map(o=>o.eventKey),status:'UNRESOLVED',networkFeeAllocated:false};
@@ -127,9 +127,9 @@ export function replayAccountState(tx,wallet,decoded,observed){
   if(e.program==='pumpfun'){
    const bl=ls.filter(l=>l.mint===f.mint&&(buy?l.destinationOwner===f.user:l.sourceOwner===f.user)),nl=native.filter(l=>l.parentOrder===v.order&&l.order<c[0].order&&l.type==='SYSTEM_TRANSFER'&&(buy?l.source===f.user:l.destination===f.user));
    const bd=sum(bl,l=>BigInt(buy?l.creditRaw:l.debitRaw));row.baseEventRaw=base;row.baseTransferRaw=bd.toString();
-   if(!raw(f.fee)||!raw(f.creator_fee)||f.quote_transfer_fee!=='0'||f.block0_fee!=='0'||bl.length!==1||!bl.every(bound)||bd!==BigInt(base)||canon.some(o=>o.mint!==f.mint)||!['buy','buy_exact_quote_in','sell'].includes(f.ix_name)){row.reason='PUMPFUN_BASE_OR_FEE_PROOF';events.push(row);continue}
+   if(!raw(f.fee)||!raw(f.creator_fee)||f.quote_transfer_fee!=='0'||f.block0_fee!=='0'||bl.length!==1||!bl.every(bound)||bl.some(l=>!v.ix.accounts.includes(l.source)||!v.ix.accounts.includes(l.destination)||l.sourceOwner===l.destinationOwner||!buy&&l.authority!==f.user)||bd!==BigInt(base)||canon.some(o=>o.mint!==f.mint)||!['buy','buy_exact_quote_in','sell'].includes(f.ix_name)){row.reason='PUMPFUN_BASE_OR_FEE_PROOF';events.push(row);continue}
    const q=BigInt(quote)+(buy?1n:-1n)*(BigInt(f.fee)+BigInt(f.creator_fee));row.expectedNativeQuoteRaw=q.toString();row.observedNativeTransferRaw=sum(nl,l=>BigInt(l.lamports)).toString();
-   if(q<=0n||!nl.length||sum(nl,l=>BigInt(l.lamports))!==q||nl.some(l=>!v.ix.accounts.includes(buy?l.destination:l.source))||!idx.has(f.user)||lam.get(f.user)!==BigInt(m.postBalances[idx.get(f.user)])||bad.has(f.user)){row.reason='PUMPFUN_NATIVE_SETTLEMENT_UNPROVEN';events.push(row);continue}
+   if(q<=0n||!nl.length||sum(nl,l=>BigInt(l.lamports))!==q||nl.some(l=>!v.ix.accounts.includes(buy?l.destination:l.source))||!idx.has(f.user)||lam.get(f.user)!==BigInt(m.postBalances[idx.get(f.user)])||bad.has(f.user)||nl.some(l=>[l.source,l.destination].some(a=>lam.get(a)!==BigInt(m.postBalances[idx.get(a)])||bad.has(a)))){row.reason='PUMPFUN_NATIVE_SETTLEMENT_UNPROVEN';events.push(row);continue}
    row.status='EXACT_LIFECYCLE_EVENT_LEG';row.reason=null;row.venueQuoteRaw=q.toString();events.push(row);continue
   }
   const b=f.user_base_token_account,q=f.user_quote_token_account,bl=ls.filter(l=>l.source===b||l.destination===b),ql=ls.filter(l=>l.source===q||l.destination===q),u=buy?f.user_quote_amount_in:f.user_quote_amount_out;
@@ -148,5 +148,34 @@ export function replayAccountState(tx,wallet,decoded,observed){
  const exactEvents=events.filter(e=>e.user===wallet&&e.status==='EXACT_LIFECYCLE_EVENT_LEG');
  const exactCanonical=exactEvents.flatMap(e=>e.canonicalEventKeys),canonicalExact=exactCanonical.length===observed.length&&new Set(exactCanonical).size===exactCanonical.length&&observed.every(o=>exactCanonical.includes(o.eventKey));
  const explicitFees=transfers.filter(l=>l.encoding==='transferCheckedWithFee'&&l.quantityAnchored&&exact(l.source)&&exact(l.destination));
- return {status:ownedExact?'OWNED_STATE_RECONCILED':'PARTIAL',ownedExact,canonicalExact,ownedAccounts:owned.length,accounts,operations,transfers,native,issues,events,assets,explicitFees,lamportMismatches,allLamportsReconciled:!lamportMismatches.length,accountOwnerChanges:[...ownerChanged],historicalMintFeeScheduleVerified:false,netProfitVerified:false,inventoryAdmission:false};
+ // A lifecycle-supported cycle must be composed solely of observed,
+ // ordered exchange legs. Rent flows are internal only when their endpoints
+ // are both proven to belong to the participant throughout this replay.
+ const signed=msg.accountKeys[idx.get(wallet)].signer===true,payer=keys[0]===wallet;
+ const ownAddresses=new Set([wallet,...ownedKeys]);
+ const tokenFlat=owned.filter(a=>a.mint!==SOL).every(a=>a.exact&&BigInt(a.initialRaw??'0')===BigInt(a.observedFinalRaw??'0'));
+ const allTokenFlat=owned.every(a=>a.exact&&BigInt(a.initialRaw??'0')===BigInt(a.observedFinalRaw??'0'));
+ const ownLamports=sum([...ownAddresses],a=>BigInt(m.postBalances[idx.get(a)])-BigInt(m.preBalances[idx.get(a)]));
+ const changedSupply=operations.some(o=>ownedKeys.has(o.account)&&o.supplyChangeRaw!==undefined);
+ const transactionConserved=sum(keys,a=>BigInt(m.postBalances[idx.get(a)])-BigInt(m.preBalances[idx.get(a)]))===-BigInt(m.fee);
+ const byVenue=new Map();
+ for(const l of ownedLegs)if(l.parentOrder!==null){const a=byVenue.get(l.parentOrder)??[];a.push(l);byVenue.set(l.parentOrder,a)}
+ const exchanges=[];
+ for(const [order,ls] of byVenue){
+  const n=nodes[order],out=ls.filter(l=>l.sourceOwner===wallet&&l.destinationOwner!==wallet),inc=ls.filter(l=>l.destinationOwner===wallet&&l.sourceOwner!==wallet);
+  if([TOKEN,T22,SYS].includes(n.ix.programId)||!out.length||!inc.length||out.length+inc.length!==ls.length||new Set(out.map(l=>l.source)).size!==1||new Set(inc.map(l=>l.destination)).size!==1||out[0].mint===inc[0].mint||ls.some(l=>!l.quantityAnchored||!exact(l.source)||!exact(l.destination))||out.some(l=>l.authority!==wallet))continue;
+  exchanges.push({order,program:n.ix.programId,inputAccount:out[0].source,inputMint:out[0].mint,inputRaw:sum(out,l=>BigInt(l.debitRaw)).toString(),outputAccount:inc[0].destination,outputMint:inc[0].mint,outputRaw:sum(inc,l=>BigInt(l.creditRaw)).toString(),transferOrders:ls.map(l=>l.order)});
+ }
+ exchanges.sort((a,b)=>a.order-b.order);
+ const covered=new Set(exchanges.flatMap(x=>x.transferOrders)),allTransfersCovered=ownedLegs.length>0&&ownedLegs.every(l=>covered.has(l.order));
+ const chain=exchanges.length>=2&&exchanges.every((x,i)=>i===0||exchanges[i-1].outputAccount===x.inputAccount&&exchanges[i-1].outputRaw===x.inputRaw&&Math.max(...exchanges[i-1].transferOrders)<x.order);
+ const first=exchanges[0],last=exchanges.at(-1);
+ const rentMoves=native.filter(l=>ownAddresses.has(l.source)||ownAddresses.has(l.destination)).filter(l=>l.type!=='WSOL_TOKEN_TRANSFER');
+ const external=rentMoves.filter(l=>l.type==='SYSTEM_TRANSFER'&&l.source===wallet&&!ownAddresses.has(l.destination)&&!states.has(l.destination));
+ const externalOut=sum(external,l=>BigInt(l.lamports));
+ const nativeScope=rentMoves.every(l=>external.includes(l)||l.type==='TOKEN_ACCOUNT_FUNDING'&&l.source===wallet&&ownedKeys.has(l.destination)||l.type==='TOKEN_ACCOUNT_CLOSE'&&ownedKeys.has(l.source)&&l.destination===wallet);
+ const closed=!!(signed&&payer&&ownedExact&&canonicalExact&&observed.length>0&&exactEvents.every(e=>exchanges.some(g=>g.order===e.venueOrder))&&tokenFlat&&!changedSupply&&transactionConserved&&!lamportMismatches.length&&nativeScope&&chain&&allTransfersCovered&&first.inputMint===SOL&&last.outputMint===SOL&&first.inputAccount===last.outputAccount&&pre.get(first.inputAccount)?.owner===wallet&&post.get(last.outputAccount)?.owner===wallet&&ownLamports===BigInt(last.outputRaw)-BigInt(first.inputRaw)-BigInt(m.fee)-externalOut);
+ const cycle={status:closed?'EXACT_STATE_SOL_CYCLE':'UNRESOLVED',exchanges,chain,allTransfersCovered,nativeScope,transactionConserved,networkFeeLamports:payer?String(m.fee):null,externalOutflowLamports:externalOut.toString(),...(closed?{transactionNetLamports:ownLamports.toString(),positive:ownLamports>0n}:{}),strategyEdgeVerified:false,netProfitVerified:false};
+ const intermediary={status:!signed&&!payer&&ownedExact&&canonicalExact&&observed.length>0&&allTokenFlat&&ownLamports===0n&&!changedSupply&&transactionConserved&&!lamportMismatches.length&&ownedLegs.length>0?'STATE_RECONCILED_FLAT_INTERMEDIARY':'UNRESOLVED',beneficialOwnershipVerified:false,routePriceVerified:false,netProfitVerified:false};
+ return {cycle,intermediary,status:ownedExact?'OWNED_STATE_RECONCILED':'PARTIAL',ownedExact,canonicalExact,ownedAccounts:owned.length,accounts,operations,transfers,native,issues,events,assets,explicitFees,lamportMismatches,allLamportsReconciled:!lamportMismatches.length,accountOwnerChanges:[...ownerChanged],historicalMintFeeScheduleVerified:false,netProfitVerified:false,inventoryAdmission:false};
 }
