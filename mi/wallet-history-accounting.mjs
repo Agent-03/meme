@@ -59,9 +59,28 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  // ownership even if the account is closed before the transaction ends.
  for(const i of ix)if(i.programId===ATA&&['create','createIdempotent'].includes(i.parsed?.type)&&i.parsed.info?.wallet===wallet&&i.parsed.info?.mint===SOL&&key(i.parsed.info?.account)){owned.add(i.parsed.info.account);wrapped.add(i.parsed.info.account)}
  let external=0n;const externalTransfers=[];
- for(const i of direct?ix:[]){
+ const administrative=[];
+ const innerAbsent=index=>Array.isArray(m.innerInstructions)&&m.innerInstructions.every(g=>g.index!==index||Array.isArray(g.instructions)&&g.instructions.length===0);
+ for(const [index,i] of (direct?ix:[]).entries()){
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
+  // AdvanceNonce updates system account state, not spend. Admit only the
+  // canonical first instruction, with signer authority, unchanged balance
+  // and no token-account involvement or inner calls.
+  if(i.programId===SYSTEM&&p?.type==='advanceNonce'&&index===0&&key(info?.nonceAccount)&&info.nonceAccount!==wallet&&keys[0]!==info.nonceAccount&&info.recentBlockhashesSysvar==='SysvarRecentB1ockHashes11111111111111111111'&&keys.includes(info.recentBlockhashesSysvar)&&key(info.nonceAuthority)&&msg.accountKeys.some(k=>k?.pubkey===info.nonceAuthority&&k.signer===true)&&!owned.has(info.nonceAccount)&&innerAbsent(index)){
+   const n=keys.indexOf(info.nonceAccount);
+   if(n>=0&&safe(m.preBalances[n])&&m.preBalances[n]>0&&m.preBalances[n]===m.postBalances[n]&&![...m.preTokenBalances,...m.postTokenBalances].some(b=>b.accountIndex===n)){
+    administrative.push({type:'DURABLE_NONCE_ADVANCE_NO_BALANCE_CHANGE',account:info.nonceAccount});continue;
+   }
+  }
+  // Closing a proven owned non-WSOL account after the swap returns its
+  // existing rent to the wallet. Its lamports are already included in cash.
+  if([TOKEN,TOKEN22].includes(i.programId)&&p?.type==='closeAccount'&&info?.owner===wallet&&info?.destination===wallet&&owned.has(info?.account)&&!wrapped.has(info.account)&&index>ix.findIndex(x=>[PUMP,AMM].includes(x.programId))&&innerAbsent(index)){
+   const n=keys.indexOf(info.account),a=r.tokenDeltas.flatMap(x=>x.accounts).find(x=>x.address===info.account);
+   if(n>=0&&a?.postRaw==='0'&&safe(m.preBalances[n])&&m.preBalances[n]>0&&m.postBalances[n]===0&&m.preTokenBalances.some(b=>b.accountIndex===n&&b.owner===wallet&&b.programId===i.programId)&&!m.postTokenBalances.some(b=>b.accountIndex===n)){
+    administrative.push({type:'OWNED_TOKEN_ACCOUNT_CLOSE_RENT_INTERNAL',account:info.account,preLamports:String(m.preBalances[n])});continue;
+   }
+  }
   if(i.programId===ATA&&['create','createIdempotent'].includes(p?.type)&&info?.wallet===wallet&&info?.source===wallet&&key(info?.account))continue;
   if(i.programId===SYSTEM&&p?.type==='transfer'&&info?.source===wallet&&key(info.destination)&&safe(info.lamports)){
    if(!owned.has(info.destination)){external+=BigInt(info.lamports);externalTransfers.push({destination:info.destination,lamports:String(info.lamports)})}
@@ -75,6 +94,7 @@ export function deriveHistoryEvidence(tx,{wallet,signature,slot,observed=[]}){
  }
  // Extra native transfers are explicit wallet cash movements, not proven
  // tips/fees. Keep them visible; exclude them from strict swap FIFO.
+ out.qualifiedAdministrativeInstructions=administrative;
  out.externalNativeTransfers=externalTransfers;out.externalNativeTransferLamports=external.toString();
  
  if(side==='buy'&&BigInt(cash)>=0n||side==='sell'&&BigInt(cash)<=0n)return out;

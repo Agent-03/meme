@@ -42,6 +42,25 @@ function tx(n,side,{external=false,preRaw=side==='buy'?'0':'1000000',postRaw=sid
  logMessages:['Program '+PROGRAMS.pumpfun+' invoke [1]','Program data: '+payload.toString('base64'),'Program '+PROGRAMS.pumpfun+' success'],innerInstructions:[]}};
 }
 const derive=x=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot});
+test('durable nonce only admitted with canonical first instruction and unchanged non-token balance',()=>{
+ const x=tx(1,'buy'),msg=x.transaction.message,nonce=pk(19),sysvar='SysvarRecentB1ockHashes11111111111111111111';
+ msg.accountKeys.push({pubkey:nonce},{pubkey:sysvar});x.meta.preBalances.push(1000000,1);x.meta.postBalances.push(1000000,1);
+ msg.instructions.unshift({programId:zero,parsed:{type:'advanceNonce',info:{nonceAccount:nonce,nonceAuthority:wallet,recentBlockhashesSysvar:sysvar}}});
+ assert.equal(derive(x).trade.cashLamports,'1000005000');assert.equal(derive(x).qualifiedAdministrativeInstructions[0].type,'DURABLE_NONCE_ADVANCE_NO_BALANCE_CHANGE');
+ x.meta.postBalances[2]++;assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');x.meta.postBalances[2]--;
+ msg.instructions.reverse();assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');msg.instructions.reverse();
+ msg.instructions[0].parsed.info.nonceAuthority=nonce;assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+});
+test('owned token account closure counts rent internally only with matching program and owner evidence',()=>{
+ const x=tx(2,'sell'),program='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+ x.meta.preTokenBalances[0].programId=program;x.meta.postTokenBalances=[];
+ x.meta.postBalances[0]+=x.meta.preBalances[1];x.meta.postBalances[1]=0;
+ x.transaction.message.instructions.push({programId:program,parsed:{type:'closeAccount',info:{account:token,owner:wallet,destination:wallet}}});
+ assert.equal(derive(x).trade.cashLamports,'1199995000');assert.equal(derive(x).qualifiedAdministrativeInstructions[0].type,'OWNED_TOKEN_ACCOUNT_CLOSE_RENT_INTERNAL');
+ x.transaction.message.instructions[1].parsed.info.destination=pk(20);assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ x.transaction.message.instructions[1].parsed.info.destination=wallet;delete x.meta.preTokenBalances[0].programId;assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+});
+
 test('native historical swap evidence preserves exact fee-inclusive SOL cash and FIFO basis',()=>{
  const a=derive(tx(1,'buy')),b=derive(tx(2,'sell'));
  assert.equal(a.status,'SINGLE_SWAP_CASH_FLOW_CANDIDATE');assert.equal(a.trade.cashLamports,'1000005000');assert.equal(a.trade.feeFields.fee,'1000');

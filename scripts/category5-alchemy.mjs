@@ -71,39 +71,45 @@ function load(root,allowBackfill=true){
  }
  int(plan.maxPagesPerWallet,1,100);int(plan.maxRequests,1,512);need(plan.estimatedMaxCU===plan.maxRequests*CU&&plan.pageSize===100,'plan budget changed');
  const ctx={dir,plan,planSha256:sha(planBytes),attempts:path.join(dir,'attempts')};
- const extension=path.join(dir,'continuation-v1.json');
- if(fs.existsSync(extension)){
+ ctx.continuations=[];
+ for(let i=1;i<=2;i++){
+  const extension=path.join(dir,'continuation-v'+i+'.json');
+  if(!fs.existsSync(extension)){need(i!==1||!fs.existsSync(path.join(dir,'continuation-v2.json')),'missing first continuation');break}
   const b=fs.readFileSync(extension),e=JSON.parse(b);
-  validateContinuation(ctx,e);ctx.continuation=e;ctx.continuationSha256=sha(b);
+  validateContinuation(ctx,e);ctx.continuation=e;ctx.continuationSha256=sha(b);ctx.continuations.push({...e,sha256:ctx.continuationSha256});
  }
  return ctx;
 }
 // Extend only a completed, error-free prefix; preserve plan bytes and all RPC tickets.
+function extensionAt(ctx,id){
+ return (ctx.continuations??(ctx.continuation?[{...ctx.continuation,sha256:ctx.continuationSha256}]:[])).filter(e=>id>e.afterAttempt).at(-1);
+}
 function pageCap(ctx,wallet,id){
- const e=ctx.continuation;
- return e&&id>e.afterAttempt&&e.wallets.includes(wallet)?e.maxPagesPerWallet:ctx.plan.maxPagesPerWallet;
+ const chain=ctx.continuations??(ctx.continuation?[ctx.continuation]:[]);
+ return chain.filter(e=>id>e.afterAttempt&&e.wallets.includes(wallet)).at(-1)?.maxPagesPerWallet??ctx.plan.maxPagesPerWallet;
 }
 function cappedWallets(ctx,st){
- return [...st.states].filter(([,v])=>!v.terminal&&!v.ambiguousEnd&&v.token!==null&&v.pages===ctx.plan.maxPagesPerWallet).map(([w])=>w);
+ return [...st.states].filter(([w,v])=>!v.terminal&&!v.ambiguousEnd&&v.token!==null&&v.pages===pageCap(ctx,w,st.attempted+1)).map(([w])=>w);
 }
 function validateContinuation(ctx,e){
  const {plan}=ctx;
- need(!isBackfill(plan.selection)&&plan.selection===COHORT_OTHER&&e.version==='CATEGORY5-CONTINUATION-1'&&e.planSha256===ctx.planSha256,'continuation plan mismatch');
- int(e.afterAttempt,1,plan.maxRequests);int(e.maxPagesPerWallet,plan.maxPagesPerWallet+1,100);
+ need(!isBackfill(plan.selection)&&plan.selection===COHORT_OTHER&&e.version===(ctx.continuation?'CATEGORY5-CONTINUATION-2':'CATEGORY5-CONTINUATION-1')&&e.planSha256===ctx.planSha256&&e.previousContinuationSha256===ctx.continuationSha256,'continuation plan mismatch');
+ int(e.afterAttempt,1,plan.maxRequests);int(e.maxPagesPerWallet,(ctx.continuation?.maxPagesPerWallet??plan.maxPagesPerWallet)+1,100);
+ need(!ctx.continuation||e.afterAttempt>ctx.continuation.afterAttempt,'continuation must advance journal');
  const st=inspect(ctx,()=>{},e.afterAttempt);
  need(st.attempted===e.afterAttempt&&st.validPages===e.afterAttempt&&st.unresolved===0&&Object.keys(st.failures).length===0&&st.journalSha256===e.prefixJournalSha256,'continuation prefix mismatch');
  const targets=cappedWallets(ctx,st);
  need(targets.length>0&&json(e.wallets)===json(targets)&&[...st.states].every(([w,v])=>v.terminal||targets.includes(w)),'continuation target mismatch');
- need(e.maxAdditionalRequests===targets.length*(e.maxPagesPerWallet-plan.maxPagesPerWallet)&&e.afterAttempt+e.maxAdditionalRequests<=plan.maxRequests,'continuation exceeds original RPC budget');
+ need(e.maxAdditionalRequests===targets.reduce((n,w)=>n+e.maxPagesPerWallet-pageCap(ctx,w,e.afterAttempt+1),0)&&e.afterAttempt+e.maxAdditionalRequests<=plan.maxRequests,'continuation exceeds original RPC budget');
 }
 function initContinuation(root,pages='24'){
  const ctx=load(root),{dir,plan}=ctx,lock=path.join(dir,'.collector-lock');
- need(!ctx.continuation,'continuation already exists; resume collect');
+ need((ctx.continuations?.length??0)<2,'second continuation already exists; resume collect');
  fs.mkdirSync(lock,{mode:0o700});
  try{
-  const st=inspect(ctx),wallets=cappedWallets(ctx,st),maxPagesPerWallet=int(pages,plan.maxPagesPerWallet+1,100);
-  const e={version:'CATEGORY5-CONTINUATION-1',planSha256:ctx.planSha256,afterAttempt:st.attempted,prefixJournalSha256:st.journalSha256,wallets,maxPagesPerWallet,maxAdditionalRequests:wallets.length*(maxPagesPerWallet-plan.maxPagesPerWallet)};
-  validateContinuation(ctx,e);immutable(path.join(dir,'continuation-v1.json'),e);console.log(JSON.stringify({...e,estimatedAdditionalCU:e.maxAdditionalRequests*CU},null,2));
+  const st=inspect(ctx),wallets=cappedWallets(ctx,st),maxPagesPerWallet=int(pages,(ctx.continuation?.maxPagesPerWallet??plan.maxPagesPerWallet)+1,100);
+  const e={version:ctx.continuation?'CATEGORY5-CONTINUATION-2':'CATEGORY5-CONTINUATION-1',planSha256:ctx.planSha256,...(ctx.continuation?{previousContinuationSha256:ctx.continuationSha256}:{}),afterAttempt:st.attempted,prefixJournalSha256:st.journalSha256,wallets,maxPagesPerWallet,maxAdditionalRequests:wallets.reduce((n,w)=>n+maxPagesPerWallet-pageCap(ctx,w,st.attempted+1),0)};
+  validateContinuation(ctx,e);immutable(path.join(dir,'continuation-v'+(ctx.continuation?2:1)+'.json'),e);console.log(JSON.stringify({...e,estimatedAdditionalCU:e.maxAdditionalRequests*CU},null,2));
  }finally{fs.rmSync(lock,{recursive:true,force:true})}
 }
 
@@ -145,7 +151,7 @@ function inspect(ctx,onTx=()=>{},prefixLimit=null){
   const ticketBytes=fs.readFileSync(path.join(attempts,files[i])),ticket=JSON.parse(ticketBytes),s=states.get(ticket.wallet);
   journalHash.update(sha(ticketBytes));
   need(s&&ticket.id===id&&ticket.planSha256===planSha256&&ticket.page===s.pages+1&&ticket.token===s.token&&json(ticket.request)===json({jsonrpc:'2.0',id,method:'getTransactionsForAddress',params:[ticket.wallet,config(plan,ticket.token)]})&&!s.terminal&&!s.ambiguousEnd&&s.pages<pageCap(ctx,ticket.wallet,id),'request journal provenance mismatch');
-  need(ticket.continuationSha256===(ctx.continuation&&id>ctx.continuation.afterAttempt?ctx.continuationSha256:undefined),'continuation ticket provenance mismatch');
+  need(ticket.continuationSha256===extensionAt(ctx,id)?.sha256,'continuation ticket provenance mismatch');
   const p=path.join(attempts,prefix+'.result.json');
   if(!fs.existsSync(p)){unresolved++;continue}
   const resultBytes=fs.readFileSync(p),result=JSON.parse(resultBytes);journalHash.update(sha(resultBytes));need(result.id===id&&result.planSha256===planSha256,'result provenance mismatch');
@@ -180,7 +186,7 @@ async function collect(root){
    const available=[...st.states].filter(([w,s])=>!s.terminal&&!s.ambiguousEnd&&s.pages<pageCap(ctx,w,id+1)).sort((a,b)=>a[1].pages-b[1].pages);
    if(!available.length)break;
    const [wallet,s]=available[0],ticket={id:++id,planSha256,wallet,page:s.pages+1,token:s.token,at:new Date().toISOString()};
-   if(ctx.continuation&&id>ctx.continuation.afterAttempt)ticket.continuationSha256=ctx.continuationSha256;
+   if(extensionAt(ctx,id))ticket.continuationSha256=extensionAt(ctx,id).sha256;
    ticket.request={jsonrpc:'2.0',id,method:'getTransactionsForAddress',params:[wallet,config(plan,s.token)]};
    const prefix=path.join(attempts,String(id).padStart(6,'0'));
    // Charge the persistent attempt budget BEFORE any external call; crashes never reset it.
@@ -270,6 +276,7 @@ function audit(root,out){
  for(const k of ['qualifiedBuys','fullyMatchedSales','mixedBasisSales','unknownBasisSales','unsupportedSwapCandidates','nonzeroOpeningAccounts','continuityResets','inventoryResets','partialEvidenceBarriers','ambiguousOrderBarriers'])result.inventoryReplay[k]=wallets.reduce((n,w)=>n+(w.inventoryReplay?.[k]??0),0);
  result.inventoryReplay.walletsWithMatchedSales=wallets.filter(w=>(w.inventoryReplay?.fullyMatchedSales??0)>0).length;
  result.canonicalQualification=canonicalQualification;
+ result.continuations=ctx.continuations;
  result.continuation=ctx.continuation?{...ctx.continuation,sha256:ctx.continuationSha256}:null;
  result.directRejectionShapes=[...rejectionShapes.values()].sort((a,b)=>b.count-a.count);
  result.matchedWallets=wallets.filter(w=>w.inventoryReplay?.fullyMatchedSales>0).map(w=>({wallet:w.wallet,matchedSales:w.inventoryReplay.fullyMatchedSales,unknownSales:w.inventoryReplay.unknownBasisSales,conditionalPnlLamports:w.inventoryReplay.conditionalMatchedPnlLamports}));
@@ -416,6 +423,8 @@ function selfTest(){
  assert.throws(()=>cohortMembers(cohort,'unrecognized',2));
  const ec={plan:{maxPagesPerWallet:8},continuation:{wallets:[wallet],afterAttempt:142,maxPagesPerWallet:24}};
  assert.equal(pageCap(ec,wallet,142),8);assert.equal(pageCap(ec,wallet,143),24);assert.equal(pageCap(ec,MAYHEM_VAULT,143),8);
+ const ec2={...ec,continuations:[{...ec.continuation,sha256:'a'},{wallets:[wallet],afterAttempt:164,maxPagesPerWallet:80,sha256:'b'}]};
+ assert.equal(pageCap(ec2,wallet,164),24);assert.equal(pageCap(ec2,wallet,165),80);assert.equal(extensionAt(ec2,164).sha256,'a');assert.equal(extensionAt(ec2,165).sha256,'b');
  assert.throws(()=>validatePage(body([tx],null),{...ticket,wallet:'So11111111111111111111111111111111111111112'},{...plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS'},state));
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
