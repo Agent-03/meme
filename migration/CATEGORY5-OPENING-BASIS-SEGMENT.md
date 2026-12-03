@@ -1,0 +1,5 @@
+# Category 5 — earlier-only opening basis segment
+
+Operator V3 backfill: 35/35 tests, strict 12/33 recovered, separate payment scenarios 9/21, 12 remain unresolved across three token accounts of 27XXfWPJ1fsQkvYSW1X6e29bb3N5ez8nsUYsFhtjntBy. First observed balances nonzero; zero unqualified movements and continuity resets. No claim of trader independence or net profit.
+
+opening-init selects only accounts with unresolved original strict sale provenance entirely from nonzero first observation, no preceding barrier, no unqualified movements, and no payment-scenario recovery. Bind original cohort audit, prior backfill plan and V3 audit. Fetch disjoint earlier slots 476150915–476400914 (250,000 slots); retain original 476400915–476651914 receipts, verify both journals and parent overlap, replay across boundary. New requests capped at 40 pages per target, 120 total (12,000 estimated CU). No duplicate RPC acquisition of the prior window. Raw witness references specify segment plan hash. If pagination is incomplete, no merged replay admitted for that target. Earlier inventory may still predate extended window. Tests and AWS validation pending; Category 5 remains open.

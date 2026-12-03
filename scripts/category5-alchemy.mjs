@@ -15,7 +15,8 @@ import {replayAccountInventory,INVENTORY_VERSION,externalPaymentEvidence,replayE
 const VERSION='CATEGORY5-ALCHEMY-1',CU=100,MAX_BODY=32*1024*1024;
 const MAYHEM_VAULT='BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s';
 const ROLE_VERSION='CATEGORY5-ROLE-1',BACKFILL_ALL='UNKNOWN_BASIS_TOKEN_ACCOUNTS',BACKFILL_OTHER='UNKNOWN_BASIS_TOKEN_ACCOUNTS_EXCLUDING_DOCUMENTED_MAYHEM_V1';
-const isBackfill=selection=>[BACKFILL_ALL,BACKFILL_OTHER].includes(selection);
+const BACKFILL_OPEN='EARLIER_OPENING_BASIS_SEGMENT_V1';
+const isBackfill=selection=>[BACKFILL_ALL,BACKFILL_OTHER,BACKFILL_OPEN].includes(selection);
 const COHORT_ALL='FIRST_N_FROZEN_ACTIVITY_COHORT_NOT_PROFIT_RANKING',COHORT_OTHER='FIRST_N_FROZEN_ACTIVITY_COHORT_EXCLUDING_DOCUMENTED_MAYHEM_V1';
 function cohortMembers(cohort,selection,n){
  need([COHORT_ALL,COHORT_OTHER].includes(selection),'unknown cohort selection');
@@ -60,13 +61,17 @@ function init(args){
 }
 function load(root,allowBackfill=true){
  const dir=fs.realpathSync(root),planBytes=fs.readFileSync(path.join(dir,'plan.json')),plan=JSON.parse(planBytes),v=verifyBaseline(plan.baseline);
- need(plan.version===VERSION&&plan.cohortSha256===v.hash&&plan.baselineCursor===v.cohort.cursor&&plan.baselineCheckpointHash===v.cohort.checkpointHash&&plan.baselineSource===v.report.snapshot.source&&plan.upperSlot===v.cohort.cutoffSlot&&safe(plan.lowerSlot)&&plan.lowerSlot<=plan.upperSlot&&plan.upperSlot-plan.lowerSlot<1000000,'plan baseline changed');
+ need(plan.version===VERSION&&plan.cohortSha256===v.hash&&plan.baselineCursor===v.cohort.cursor&&plan.baselineCheckpointHash===v.cohort.checkpointHash&&plan.baselineSource===v.report.snapshot.source&&(plan.selection===BACKFILL_OPEN?plan.upperSlot<v.cohort.cutoffSlot:plan.upperSlot===v.cohort.cutoffSlot)&&safe(plan.upperSlot)&&safe(plan.lowerSlot)&&plan.lowerSlot<=plan.upperSlot&&plan.upperSlot-plan.lowerSlot<1000000,'plan baseline changed');
  if(isBackfill(plan.selection)){
   need(allowBackfill,'nested backfill is forbidden');
   const p=load(plan.parentRoot,false),a=parentAudit(p,plan.parentAuditFile);
-  need(plan.parentPlanSha256===p.planSha256&&plan.parentAuditSha256===a.hash&&plan.source===p.plan.source&&plan.baseline===p.plan.baseline&&plan.upperSlot===p.plan.upperSlot&&plan.lowerSlot<p.plan.lowerSlot,'backfill parent binding changed');
+  need(plan.parentPlanSha256===p.planSha256&&plan.parentAuditSha256===a.hash&&plan.source===p.plan.source&&plan.baseline===p.plan.baseline&&(plan.selection===BACKFILL_OPEN?plan.upperSlot<p.plan.lowerSlot:plan.upperSlot===p.plan.upperSlot)&&plan.lowerSlot<p.plan.lowerSlot,'backfill parent binding changed');
   int(plan.targets?.length,1,8);
-  need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection))&&json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill target membership changed');
+  if(plan.selection===BACKFILL_OPEN){
+   const prior=openingParent(plan.previousBackfillRoot);
+   need(prior.ctx.planSha256===plan.previousBackfillPlanSha256&&prior.hash===plan.previousBackfillAuditSha256&&prior.ctx.plan.parentPlanSha256===p.planSha256&&prior.ctx.plan.parentAuditSha256===a.hash&&plan.upperSlot===prior.ctx.plan.lowerSlot-1&&p.plan.upperSlot-plan.lowerSlot<1000000&&json(plan.targets)===json(prior.targets),'opening segment parent or targets changed');
+  }else need(json(plan.targets)===json(selectTargets(a.report,plan.targets.length,plan.selection)),'backfill target membership changed');
+  need(json(plan.wallets)===json(plan.targets.map(t=>t.account)),'backfill addresses changed');
  }else{
   need([COHORT_ALL,COHORT_OTHER].includes(plan.selection)&&Array.isArray(plan.wallets)&&plan.wallets.length>=1&&plan.wallets.length<=64&&json(plan.wallets)===json(cohortMembers(v.cohort,plan.selection,plan.wallets.length)),'plan wallet membership changed');
  }
@@ -308,7 +313,7 @@ function audit(root,out){
 }
 // Target selection is deterministic by unresolved sales, never by apparent profit.
 function selectTargets(report,n,selection=BACKFILL_ALL){
- need(isBackfill(selection),'unsupported target selection');
+ need([BACKFILL_ALL,BACKFILL_OTHER].includes(selection),'unsupported target selection');
  const groups=new Map();
  for(const w of report.wallets??[])for(const o of w.inventoryReplay?.outcomes??[]){
   if(selection===BACKFILL_OTHER&&participantRole(w.wallet)==='DOCUMENTED_PUMP_MAYHEM_SOL_VAULT')continue;
@@ -346,6 +351,38 @@ function initBackfill(args){
  fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
  immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
 }
+// Earlier-only extension, selected by unresolved original-sale provenance,
+// not by P&L. Only one level of extension is permitted.
+function openingTargets(report){
+ return report.targets.filter(t=>{
+  const r=t.replay,unresolved=r?.originalSalesComparison?.filter(o=>o.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&o.identityMatched&&o.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')??[];
+  return t.usable&&t.ownerBarriers===0&&t.derivationErrors===0&&r?.continuityResets===0&&r?.partialEvidenceBarriers===0&&r?.targetTrace?.unqualifiedMovements===0&&BigInt(r.targetTrace.firstObservation?.preRaw??'0')>0n&&unresolved.length>0&&unresolved.every(o=>o.unknownBasisOrigins?.length&&o.unknownBasisOrigins.every(x=>x.reason==='NONZERO_FIRST_OBSERVED_BALANCE'&&!x.precedingBarrier))&&r.paymentRecovery?.scenarioMatched===0;
+ }).map(t=>({wallet:t.wallet,account:t.account,mint:t.mint,unknownSales:t.unknownSales}));
+}
+function openingParent(root){
+ const dir=fs.realpathSync(root),rawPlan=read(path.join(dir,'plan.json'));
+ need([BACKFILL_ALL,BACKFILL_OTHER].includes(rawPlan.selection),'only original backfill can be extended');
+ const ctx=load(dir),b=fs.readFileSync(path.join(dir,'backfill-audit-v3.json')),report=JSON.parse(b);
+ need(report.planSha256===ctx.planSha256&&report.parentPlanSha256===ctx.plan.parentPlanSha256&&report.parentAuditSha256===ctx.plan.parentAuditSha256&&report.slotWindow?.lower===ctx.plan.lowerSlot&&report.slotWindow?.upper===ctx.plan.upperSlot&&Object.values(report.checks??{}).length===4&&Object.values(report.checks).every(x=>x===true)&&report.parentSaleComparison?.identityMismatches===0&&report.acquisition?.unresolved===0&&Object.keys(report.acquisition.failures??{}).length===0,'qualified previous backfill required');
+ need(json(report.targets.map(({wallet,account,mint,unknownSales})=>({wallet,account,mint,unknownSales})))===json(ctx.plan.targets),'previous target membership mismatch');
+ const targets=openingTargets(report);
+ need(targets.length>0&&targets.length<=8,'no qualified opening basis targets');
+ return {ctx,report,hash:sha(b),targets};
+}
+function initOpening(args){
+ const [previousRoot,root,span='250000',pages='40']=args;
+ need(previousRoot&&root,'usage: opening-init PREVIOUS_BACKFILL NEW_ROOT [EARLIER_SLOTS=250000] [PAGES=40]');
+ const prior=openingParent(previousRoot),p=prior.ctx.plan,width=int(span,1,749000),maxPages=int(pages,1,60),targets=prior.targets;
+ const st=inspect(prior.ctx);
+ need(st.attempted===prior.report.acquisition.attempted&&st.validPages===st.attempted&&st.unresolved===0&&Object.keys(st.failures).length===0&&[...st.states.values()].every(x=>x.terminal),'previous journal incomplete');
+ need(p.lowerSlot>=width&&p.upperSlot-p.lowerSlot+width<1000000,'opening extension range exceeds bound');
+ const dest=path.resolve(root),parent=fs.realpathSync(path.dirname(dest));
+ need(!fs.existsSync(dest)&&[prior.ctx.dir,p.parentRoot,p.source,p.baseline].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external opening directory required');
+ const plan={...p,selection:BACKFILL_OPEN,previousBackfillRoot:prior.ctx.dir,previousBackfillPlanSha256:prior.ctx.planSha256,previousBackfillAuditSha256:prior.hash,targets,wallets:targets.map(t=>t.account),lowerSlot:p.lowerSlot-width,upperSlot:p.lowerSlot-1,maxPagesPerWallet:maxPages,maxRequests:targets.length*maxPages,estimatedMaxCU:targets.length*maxPages*CU,createdAt:new Date().toISOString()};
+ fs.mkdirSync(dest,{mode:0o700});fs.mkdirSync(path.join(dest,'attempts'),{mode:0o700});
+ immutable(path.join(dest,'plan.json'),plan);console.log(JSON.stringify(plan,null,2));
+}
+
 function auditBackfill(root,out){
  const ctx=load(root),{plan,dir}=ctx;
  need(isBackfill(plan.selection)&&!fs.existsSync(path.join(dir,'.collector-lock')),'completed token account backfill required');
@@ -356,9 +393,20 @@ function auditBackfill(root,out){
   for(const t of plan.targets)if(t.wallet===wallet&&item.tx.transaction.message.accountKeys.some(k=>k.pubkey===t.account))prior.get(t.account).set(txKey(item.sig,item.tx.slot),item.tx);
  });
  need(parentState.unresolved===0&&Object.keys(parentState.failures).length===0&&parentState.attempted===a.report.acquisition.attempted&&parentState.validPages===a.report.acquisition.validPages&&[...parentState.states.values()].every(x=>x.terminal),'parent raw receipts incomplete');
- const st=inspect(ctx,(account,item,proof)=>pages.get(account).set(txKey(item.sig,item.tx.slot),{tx:item.tx,proof}));
+ const opening=plan.selection===BACKFILL_OPEN?openingParent(plan.previousBackfillRoot):null;
+ const st=inspect(ctx,(account,item,proof)=>pages.get(account).set(txKey(item.sig,item.tx.slot),{tx:item.tx,proof:{...proof,...(opening?{segmentPlanSha256:ctx.planSha256}:{})}}));
+ let retainedRecords=0;
+ if(opening){
+  const previous=inspect(opening.ctx,(account,item,proof)=>{
+   if(!pages.has(account))return;
+   const m=pages.get(account),k=txKey(item.sig,item.tx.slot);
+   need(!m.has(k)&&item.tx.slot>plan.upperSlot,'opening segments overlap');
+   m.set(k,{tx:item.tx,proof:{...proof,segmentPlanSha256:opening.ctx.planSha256}});retainedRecords++;
+  });
+  need(previous.attempted===opening.report.acquisition.attempted&&previous.validPages===previous.attempted&&previous.unresolved===0&&Object.keys(previous.failures).length===0&&[...previous.states.values()].every(x=>x.terminal),'previous raw segment incomplete');
+ }
  // Read-only canonical join across the wider interval for the wallet owners, not the queried token addresses.
- const c=canonical({...plan,wallets:[...new Set(plan.targets.map(t=>t.wallet))]});
+ const c=canonical({...plan,upperSlot:p.plan.upperSlot,wallets:[...new Set(plan.targets.map(t=>t.wallet))]});
  const targets=[];
  for(const t of plan.targets){
   const old=prior.get(t.account),now=pages.get(t.account),state=st.states.get(t.account);
@@ -394,12 +442,12 @@ function auditBackfill(root,out){
     replay={paymentRecovery,scope:ledger.scope,qualifiedBuys:ledger.qualifiedBuys,qualifiedBuysScope:'ALL_WALLET_ACCOUNTS_IN_TARGET_ADDRESS_HISTORY',targetTrace:ledger.targetTrace,originalSalesComparison:comparison,originalUnknownSales:originalUnknown.length,recoveredOriginalSales:recovered.length,originalUnknownSalesNotReproduced:comparison.filter(o=>o.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&!o.identityMatched).length,windowFullyMatchedSales:window.filter(o=>o.classification==='FULL_KNOWN_ACCOUNT_FIFO').length,windowMixedSales:window.filter(o=>o.classification==='MIXED_UNKNOWN_BASIS').length,windowUnknownSales:window.filter(o=>o.classification==='UNKNOWN_BASIS').length,windowConditionalPnlLamports:window.some(o=>o.conditionalPnlLamports!==null)?window.reduce((n,o)=>n+BigInt(o.conditionalPnlLamports??'0'),0n).toString():null,continuityResets:ledger.continuityResets,partialEvidenceBarriers:ledger.partialEvidenceBarriers,positions:ledger.positions.filter(x=>x.account===t.account&&x.mint===t.mint),outcomes};
    }
   }
-  targets.push({...t,participantRole:participantRole(t.wallet),pages:state.pages,transactions:state.transactions,earlierTransactions:earlier,providerWindowExhausted:state.terminal,overlapExpected:old.size,missingOverlap,conflictingOverlap,additionalOverlap,usable,derivationErrors,ownerBarriers,replay});
+  targets.push({...t,participantRole:participantRole(t.wallet),pages:state.pages,transactions:now.size,...(opening?{newSegmentTransactions:state.transactions,retainedSegmentTransactions:now.size-state.transactions}:{}),earlierTransactions:earlier,providerWindowExhausted:state.terminal,overlapExpected:old.size,missingOverlap,conflictingOverlap,additionalOverlap,usable,derivationErrors,ownerBarriers,replay});
  }
  const comparison=targets.flatMap(t=>t.replay?.originalSalesComparison??[]);
  const paymentComparisons=targets.flatMap(t=>t.replay?.paymentRecovery?.comparisons??[]),paymentMatched=paymentComparisons.filter(o=>o.scenarioMatched);
  const paymentRecovery={scope:'SUPPLEMENTARY_SCENARIO_NOT_STRICT_RECOVERY',compared:paymentComparisons.length,scenarioMatched:paymentMatched.length,identityMismatches:paymentComparisons.filter(o=>!o.identityMatched).length,stillUnresolved:paymentComparisons.length-paymentMatched.length,includingPnlLamports:paymentMatched.length?paymentMatched.reduce((n,o)=>n+BigInt(o.includingPnlLamports),0n).toString():null,excludingPnlLamports:paymentMatched.length?paymentMatched.reduce((n,o)=>n+BigInt(o.excludingPnlLamports),0n).toString():null,netProfitVerified:false};
- const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',selection:plan.selection,planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:plan.upperSlot},acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),parentSaleComparison:{compared:comparison.length,identityMismatches:comparison.filter(x=>!x.identityMatched).length,previouslyMatchedNowUnmatched:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,previouslyMatchedChangedPnl:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.identityMatched&&x.newClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.originalPnlLamports!==x.newPnlLamports).length,unresolvedOriginalSales:comparison.filter(x=>x.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,scope:'COMPARISON_ONLY_NOT_MERGED_LEDGER'},paymentRecovery,targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
+ const report={version:'CATEGORY5-ACCOUNT-BACKFILL-1',selection:plan.selection,planSha256:ctx.planSha256,parentPlanSha256:p.planSha256,parentAuditSha256:a.hash,slotWindow:{lower:plan.lowerSlot,upper:p.plan.upperSlot},...(opening?{openingExtension:{previousBackfillPlanSha256:opening.ctx.planSha256,previousBackfillAuditSha256:opening.hash,newSegment:{lower:plan.lowerSlot,upper:plan.upperSlot},retainedRecords,retainedAttempts:opening.report.acquisition.attempted}}:{}),acquisition:{attempted:st.attempted,validPages:st.validPages,estimatedAttemptCU:st.attempted*CU,compressedBytes:st.compressedBytes,unresolved:st.unresolved,failures:st.failures},checks:{allTargetWindowsExhausted:targets.every(t=>t.providerWindowExhausted),allParentTouchesRecovered:targets.every(t=>t.missingOverlap===0),zeroOverlapConflicts:targets.every(t=>t.conflictingOverlap===0),allTargetsReplayed:targets.every(t=>t.replay!==null)},recoveredOriginalSales:targets.reduce((n,t)=>n+(t.replay?.recoveredOriginalSales??0),0),parentSaleComparison:{compared:comparison.length,identityMismatches:comparison.filter(x=>!x.identityMatched).length,previouslyMatchedNowUnmatched:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,previouslyMatchedChangedPnl:comparison.filter(x=>x.originalClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.identityMatched&&x.newClassification==='FULL_KNOWN_ACCOUNT_FIFO'&&x.originalPnlLamports!==x.newPnlLamports).length,unresolvedOriginalSales:comparison.filter(x=>x.originalClassification!=='FULL_KNOWN_ACCOUNT_FIFO'&&(!x.identityMatched||x.newClassification!=='FULL_KNOWN_ACCOUNT_FIFO')).length,scope:'COMPARISON_ONLY_NOT_MERGED_LEDGER'},paymentRecovery,targets,inventoryVerified:false,netProfitVerified:false,category5Green:false,auditRpcRequests:0,limitations:['Token-account address history, not all wallet-owned accounts. Provider exhaustion and overlap comparison are not independent lifetime coverage proof.','Account-local conditional FIFO only; missing or unqualified ownership/cash evidence remains a barrier. Earlier window is bounded, not guaranteed to reach original acquisition.','No implied net profit, fees paid by external entities, strategy edge or common ownership.']};
  immutable(dest,report);
  console.log(JSON.stringify({...report,targets:targets.map(({replay,...t})=>({...t,replay:replay&&Object.fromEntries(Object.entries(replay).filter(([k])=>!['outcomes','positions','originalSalesComparison'].includes(k)).map(([k,v])=>[k,k==='paymentRecovery'?{...v,comparisons:undefined}:v]))}))},null,2));
 }
@@ -464,9 +512,13 @@ function selfTest(){
  const ec2={...ec,continuations:[{...ec.continuation,sha256:'a'},{wallets:[wallet],afterAttempt:164,maxPagesPerWallet:80,sha256:'b'}]};
  assert.equal(pageCap(ec2,wallet,164),24);assert.equal(pageCap(ec2,wallet,165),80);assert.equal(extensionAt(ec2,164).sha256,'a');assert.equal(extensionAt(ec2,165).sha256,'b');
  assert.throws(()=>validatePage(body([tx],null),{...ticket,wallet:'So11111111111111111111111111111111111111112'},{...plan,selection:'UNKNOWN_BASIS_TOKEN_ACCOUNTS'},state));
+ const openingFixture={wallet,account:wallet,mint:wallet,unknownSales:1,usable:true,ownerBarriers:0,derivationErrors:0,replay:{continuityResets:0,partialEvidenceBarriers:0,targetTrace:{unqualifiedMovements:0,firstObservation:{preRaw:'10'}},paymentRecovery:{scenarioMatched:0},originalSalesComparison:[{originalClassification:'UNKNOWN_BASIS',newClassification:'UNKNOWN_BASIS',identityMatched:true,unknownBasisOrigins:[{reason:'NONZERO_FIRST_OBSERVED_BALANCE',precedingBarrier:null}]}]}};
+ assert.equal(openingTargets({targets:[openingFixture]}).length,1);
+ assert.equal(openingTargets({targets:[{...openingFixture,replay:{...openingFixture.replay,paymentRecovery:{scenarioMatched:1}}}]}).length,0);
+ assert.equal(openingTargets({targets:[{...openingFixture,replay:{...openingFixture.replay,targetTrace:{unqualifiedMovements:1,firstObservation:{preRaw:'10'}}}}]}).length,0);
  console.log('Alchemy wallet pagination, identity and backfill target tests passed');
 }
 try{
  const [cmd,...args]=process.argv.slice(2);
- if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|backfill-audit|role-audit|--self-test');
+ if(cmd==='init')init(args);else if(cmd==='collect')await collect(args[0]);else if(cmd==='continue-init')initContinuation(args[0],args[1]);else if(cmd==='audit')audit(args[0],args[1]);else if(cmd==='backfill-init')initBackfill(args);else if(cmd==='opening-init')initOpening(args);else if(cmd==='backfill-audit')auditBackfill(args[0],args[1]);else if(cmd==='role-audit')roleAudit(args[0],args[1]);else if(cmd==='--self-test')selfTest();else throw Error('usage: category5-alchemy.mjs init|collect|continue-init|audit|backfill-init|opening-init|backfill-audit|role-audit|--self-test');
 }catch(e){console.error(e.message);process.exitCode=1}
