@@ -66,7 +66,39 @@ export function lighthouseSlotGuard(tx,index){
  return {type:'LIGHTHOUSE_ACCOUNTLESS_SLOT_UPPER_BOUND',maximumSlot:max.toString(),observedSlot:tx.slot,instructionIndex:index,deployedBinaryVerified:false};
 }
 
+// Source-layout-bound AssertAccountData, silent, CompactU64 offset 64,
+// U64 comparison. Only pre-swap bounds on the same existing owned base
+// token account; previous instructions must not change that account.
+export function lighthouseTokenAmountGuard(tx,index,{wallet,mint,account,swapIndex}){
+ const m=tx?.meta,msg=tx?.transaction?.message,ix=msg?.instructions?.[index];
+ if(m?.err!==null||!Number.isInteger(index)||index<0||index>=swapIndex||msg.instructions[swapIndex]?.programId!==PUMP||ix?.programId!=='L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95'||ix.stackHeight!==1||ix.parsed!==undefined||!Array.isArray(ix.accounts)||ix.accounts.length!==1||ix.accounts[0]!==account||!Array.isArray(m.innerInstructions)||m.innerInstructions.some(g=>g.index===index&&(!Array.isArray(g.instructions)||g.instructions.length))||typeof ix.data!=='string')return null;
+ const b=base58Decode(ix.data);
+ if(!b||b.length!==13||b[0]!==2||b[1]!==0||b[2]!==64||b[3]!==7||![4,5].includes(b[12]))return null;
+ const keys=msg.accountKeys.map(k=>k.pubkey),n=keys.indexOf(account);
+ if(n<0||keys.filter(k=>k===account).length!==1||!safe(m.preBalances[n])||m.preBalances[n]<=0||m.preBalances[n]!==m.postBalances[n])return null;
+ const pre=m.preTokenBalances.filter(x=>x.accountIndex===n),post=m.postTokenBalances.filter(x=>x.accountIndex===n);
+ if(pre.length!==1||post.length!==1||![TOKEN,TOKEN22].includes(pre[0].programId)||[pre[0],post[0]].some(x=>x.owner!==wallet||x.mint!==mint||x.programId!==pre[0].programId||x.uiTokenAmount?.decimals!==pre[0].uiTokenAmount?.decimals||!raw(x.uiTokenAmount?.amount)))return null;
+ for(let j=0;j<index;j++){
+  const x=msg.instructions[j],g=m.innerInstructions.filter(v=>v.index===j);
+  if(g.some(v=>!Array.isArray(v.instructions)||v.instructions.length))return null;
+  if(x.programId===COMPUTE&&!x.accounts?.includes(account))continue;
+  if(x.programId===SYSTEM&&x.parsed?.type==='advanceNonce'&&j===0&&x.parsed.info?.nonceAccount!==account&&x.parsed.info?.nonceAuthority!==account&&x.parsed.info?.recentBlockhashesSysvar!==account)continue;
+  if(lighthouseSlotGuard(tx,j))continue;
+  // An earlier assertion of this exact type must itself be proven.
+  if(x.programId==='L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95'&&lighthouseTokenAmountGuard(tx,j,{wallet,mint,account,swapIndex}))continue;
+  return null;
+ }
+ const value=b.readBigUInt64LE(4),observed=BigInt(pre[0].uiTokenAmount.amount);
+ if(b[12]===4?observed<value:observed>value)return null;
+ return {type:'LIGHTHOUSE_OWNED_TOKEN_AMOUNT_BOUND',account,mint,operator:b[12]===4?'GTE':'LTE',boundRaw:value.toString(),observedPreRaw:observed.toString(),instructionIndex:index,deployedBinaryVerified:false};
+}
 export function deriveHistoryEvidence(tx,opts){
+ if(opts.nonceResearch==='amount-guards'){
+  const previous=deriveHistoryEvidence(tx,{...opts,nonceResearch:'amm-split'});
+  if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION'||previous.qualificationReason!=='UNCLASSIFIED_DIRECT_INSTRUCTION')return previous;
+  const next=deriveHistory(tx,opts);
+  return next?.trade&&next.qualifiedAdministrativeInstructions?.some(i=>i.type==='LIGHTHOUSE_OWNED_TOKEN_AMOUNT_BOUND')?next:previous;
+ }
  if(opts.nonceResearch==='amm-split'){
   const previous=deriveHistoryEvidence(tx,{...opts,nonceResearch:'amm-lifecycle'});
   if(!previous||previous.trade||previous.status==='FAILED_TRANSACTION')return previous;
@@ -137,7 +169,8 @@ function deriveHistory(tx,{wallet,signature,slot,observed=[],nonceResearch=false
   if([PUMP,AMM,COMPUTE].includes(i.programId))continue;
   const p=i.parsed,info=p?.info;
   if(seeded.has(index)){administrative.push(seeded.get(index));continue}
-  if(['clock','lifecycle','nested','amm-wsol'].includes(nonceResearch)){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
+  if(['clock','lifecycle','nested','amm-wsol','amount-guards'].includes(nonceResearch)){const guard=lighthouseSlotGuard(tx,index);if(guard){administrative.push(guard);continue}}
+  if(nonceResearch==='amount-guards'&&e.program==='pumpfun'&&side==='buy'&&nativeSol&&keys[0]===wallet&&change.accounts.length===1){const guard=lighthouseTokenAmountGuard(tx,index,{wallet,mint:change.mint,account:change.accounts[0].address,swapIndex});if(guard){administrative.push(guard);continue}}
   // Existing third-party ATA: successful idempotent check with no CPI.
   // Matching pre/post ownership is required; a later swap may change tokens
   // and lamports, but this instruction itself cannot fund an account.

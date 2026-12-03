@@ -8,7 +8,7 @@ import {spawnSync} from 'node:child_process';
 import {PROGRAMS,HeliusCollector} from '../mi/helius-collector.mjs';
 import {NATIVE_SCHEMAS} from '../mi/native-schema.mjs';
 import {base58Encode,base58Decode} from '../mi/native-decoder.mjs';
-import {deriveHistoryEvidence,reconstructHistory,historyFingerprint,lighthouseSlotGuard} from '../mi/wallet-history-accounting.mjs';
+import {deriveHistoryEvidence,reconstructHistory,historyFingerprint,lighthouseSlotGuard,lighthouseTokenAmountGuard} from '../mi/wallet-history-accounting.mjs';
 import {externalPaymentEvidence} from '../mi/wallet-account-inventory.mjs';
 import {selectHistoryCohort,evaluateHistoryCohort} from '../mi/wallet-history-validation.mjs';
 import {WalletStore} from '../mi/wallet-store.mjs';
@@ -492,4 +492,17 @@ test('mediated lifecycle proves seeded creation and closing rent without treatin
   assert.equal(nr.mediated.nestedLifecycleResearch.type,buy?'NESTED_SEEDED_CREATE':'NESTED_CLOSE');
   m.postBalances[0]++;assert.equal(research('nested').status,'ACCOUNT_CHANGES_ONLY');
  }
+});
+
+test('Lighthouse owned token amount bounds require pre-swap matching balance and no intervening account mutation',()=>{
+ const x=tx(1,'buy',{preRaw:'10',postRaw:'1000010'}),m=x.meta,msg=x.transaction.message,program='L2TExMFKdjpN9kozasaurPirfHy9P8sbXoAN1qA3S95';
+ for(const r of [...m.preTokenBalances,...m.postTokenBalances])r.programId='TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
+ const guard=(value,operator)=>{const b=Buffer.alloc(13);b[0]=2;b[2]=64;b[3]=7;b.writeBigUInt64LE(BigInt(value),4);b[12]=operator;return {programId:program,stackHeight:1,accounts:[token],data:base58Encode(b)}};
+ const lower=guard(1,4),upper=guard(10,5);msg.instructions.unshift(lower,upper);m.logMessages.unshift('Program '+program+' invoke [1]','Program '+program+' success','Program '+program+' invoke [1]','Program '+program+' success');
+ const run=()=>deriveHistoryEvidence(x,{wallet,signature:x.transaction.signatures[0],slot:x.slot,nonceResearch:'amount-guards'});
+ const r=run();assert.equal(r.status,'SINGLE_SWAP_CASH_FLOW_CANDIDATE',r.qualificationReason);assert.equal(r.qualifiedAdministrativeInstructions.filter(i=>i.type==='LIGHTHOUSE_OWNED_TOKEN_AMOUNT_BOUND').length,2);
+ assert.equal(derive(x).status,'ACCOUNT_CHANGES_ONLY');
+ upper.data=guard(9,5).data;assert.equal(run().status,'ACCOUNT_CHANGES_ONLY');upper.data=guard(10,5).data;
+ lower.accounts=[wallet];assert.equal(run().status,'ACCOUNT_CHANGES_ONLY');lower.accounts=[token];
+ m.innerInstructions.push({index:0,instructions:[{programId:zero}]});assert.equal(run().status,'ACCOUNT_CHANGES_ONLY');
 });
