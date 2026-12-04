@@ -642,8 +642,17 @@ fn projection_checkpoint_loop(directory:&Path,monitor:&Monitor,finished:&AtomicB
     }
     Ok(())
 }
-pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:watch::Receiver<bool>)->Result<()>{
+pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:watch::Receiver<bool>)->Result<()>{run_with_wallet(directory,monitor,hot,stop,crate::wallet_runtime::Monitor::default())}
+fn notify_wallet(db:&Connection,wallet:&crate::wallet_runtime::Monitor,last:&mut i64){
+ if !wallet.enabled(){return}
+ match db.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get::<_,i64>(0)){
+  Ok(rowid) if rowid>*last=>{*last=rowid;wallet.committed(rowid,now());}
+  Ok(_)=>{},Err(e)=>tracing::warn!(error=%e,"wallet projection notification unavailable; cursor recovery remains enabled")
+ }
+}
+pub fn run_with_wallet(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:watch::Receiver<bool>,wallet:crate::wallet_runtime::Monitor)->Result<()>{
     let (source,mut db)=open(directory)?;
+    let mut wallet_high=-1;notify_wallet(&db,&wallet,&mut wallet_high);
     let mut cursor=db.query_row("SELECT cursor FROM checkpoint WHERE id=1",[],|r|r.get(0))?;
     let finished=AtomicBool::new(false);
     let mut profile=ProjectionWriter{committed_cursor:cursor,..Default::default()};monitor.publish_writer(&profile);
@@ -670,6 +679,7 @@ pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:w
     let mut last:Option<Instant>=None;
     while !*stop.borrow()&&!reader.is_finished()&&!checkpoint.is_finished(){
         let next=advance(&source,&mut db,cursor,&mut profile)?;
+        if next!=cursor{notify_wallet(&db,&wallet,&mut wallet_high);}
         monitor.publish_writer(&profile);
         // Continue draining large dependency queues across ticks without rescanning all events.
         if last.is_none_or(|t|t.elapsed()>=Duration::from_secs(2)){
@@ -687,7 +697,7 @@ pub fn run(directory:&Path,monitor:Monitor,hot:crate::hot_memory::Monitor,stop:w
                 let rows=stmt.query_map([now()-300_000],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;rows
             };
             for (mint,uri,priority) in image_jobs{if !ident::metadata_urls(&uri).is_empty(){recover(&tx,"metadata",&mint,Some(&uri),priority)?;}}
-            tx.commit()?;profile.maintenance.record(maintenance);monitor.publish_writer(&profile);
+            tx.commit()?;notify_wallet(&db,&wallet,&mut wallet_high);profile.maintenance.record(maintenance);monitor.publish_writer(&profile);
             last=Some(Instant::now());
         }
         if next==cursor{std::thread::sleep(Duration::from_millis(100));}else{std::thread::yield_now();}

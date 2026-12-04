@@ -33,6 +33,8 @@ struct Inner {
     compute: Arc<rayon::ThreadPool>,
     ingestion: ingestion::Monitor,
     tokens: Option<tokens::Monitor>,
+    wallet: wallet_runtime::Monitor,
+    wallet_directory: Option<std::path::PathBuf>,
     storage: Option<meme_storage::Handle>,
     storage_directory: std::path::PathBuf,
     activity_gate: Arc<tokio::sync::Semaphore>,
@@ -43,11 +45,12 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), storage,storage_directory:config.storage_directory.clone(),activity_gate:Arc::new(tokio::sync::Semaphore::new(1)) }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), wallet:wallet_runtime::Monitor::new(storage.is_some()&&config.wallet_state_directory.is_some(),true),wallet_directory:config.wallet_state_directory.clone(), storage,storage_directory:config.storage_directory.clone(),activity_gate:Arc::new(tokio::sync::Semaphore::new(1)) }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }
     pub fn tokens(&self) -> Option<tokens::Monitor> { self.inner.tokens.clone() }
+    pub fn wallet(&self)->wallet_runtime::Monitor{self.inner.wallet.clone()}
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -65,6 +68,7 @@ struct Status {
     collection_ready: bool,
     coverage_complete: bool,
     token_index_healthy: bool,
+    wallet_intelligence_enabled: bool,
     storage_enabled: bool,
     trading_enabled: bool,
     bandwidth_policy: &'static str,
@@ -85,6 +89,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
         collection_ready: s.inner.ingestion.snapshot().collection_ready && s.inner.storage.as_ref().is_some_and(|h|h.status().metrics.healthy),
         coverage_complete: false,
         token_index_healthy: s.tokens().is_some_and(|m|m.status().healthy),
+        wallet_intelligence_enabled:s.wallet().enabled(),
         storage_enabled: s.inner.storage.as_ref().is_some_and(|h| h.status().metrics.healthy),
         trading_enabled: false,
         bandwidth_policy: "UNLIMITED_LOCAL",
@@ -125,6 +130,39 @@ async fn hot_tokens(State(s):State<EngineState>,axum::extract::Query(q):axum::ex
     if q.mint.as_ref().is_some_and(|k|token_identity::key(k).is_none()){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_MINT"})));}
     let result=tokio::task::spawn_blocking(move||m.view(q.limit.unwrap_or(100),q.mint.as_deref(),q.canonical.as_deref()==Some("1"))).await;
     match result{Ok(view)=>(StatusCode::OK,Json(serde_json::json!(view))),Err(_)=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"HOT_VIEW_FAILED"})))}
+}
+#[derive(serde::Deserialize)]
+struct WalletQuery{mint:Option<String>,quote:Option<String>,wallet:Option<String>}
+fn unavailable(reason:&str)->(StatusCode,Json<serde_json::Value>){(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":reason,"executionReady":false})))}
+fn valid_wallet_query(q:&WalletQuery)->bool{
+ q.mint.as_ref().is_none_or(|x|token_identity::key(x).is_some())&&q.wallet.as_ref().is_none_or(|x|token_identity::key(x).is_some())&&matches!(q.quote.as_deref().unwrap_or("SOL"),"SOL"|"USDC")
+}
+async fn wallet_status(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<WalletQuery>)->(StatusCode,Json<serde_json::Value>){
+ if !valid_wallet_query(&q)||q.wallet.is_some(){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_WALLET_QUERY"})))}
+ let Some(v)=s.wallet().view(q.mint.as_deref(),q.quote.as_deref().unwrap_or("SOL"))else{return unavailable("WALLET_COMMIT_IN_PROGRESS")};
+ (if v["current"]==true{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(v))
+}
+async fn wallet_profile(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<WalletQuery>)->(StatusCode,Json<serde_json::Value>){
+ if !valid_wallet_query(&q)||q.wallet.is_none()||q.mint.is_some(){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_WALLET_PROFILE_QUERY"})))}
+ if !s.wallet().enabled(){return unavailable("WALLET_INTELLIGENCE_DISABLED")}
+ let Some(root)=s.inner.wallet_directory.clone()else{return unavailable("WALLET_STATE_NOT_CONFIGURED")};
+ let Ok(permit)=s.inner.activity_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"INTELLIGENCE_QUERY_BUSY"})))};
+ match tokio::task::spawn_blocking(move||{let _permit=permit;wallet_runtime::profile(&root,&q.wallet.unwrap())}).await{
+  Ok(Ok(Some(v)))=>(StatusCode::OK,Json(v)),Ok(Ok(None))=>(StatusCode::NOT_FOUND,Json(serde_json::json!({"error":"WALLET_NOT_OBSERVED"}))),_=>unavailable("WALLET_PROFILE_UNAVAILABLE")
+ }
+}
+async fn combined_market(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<WalletQuery>)->(StatusCode,Json<serde_json::Value>){
+ if !valid_wallet_query(&q)||q.mint.is_none()||q.wallet.is_some(){return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_COMBINED_MARKET_QUERY"})))}
+ let mint=q.mint.unwrap();let quote=q.quote.unwrap_or_else(||"SOL".into());let hot=s.ingestion().hot_memory();
+ if !hot.enabled(){return unavailable("TOKEN_HOT_MEMORY_DISABLED")}
+ let Ok(permit)=s.inner.activity_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"INTELLIGENCE_QUERY_BUSY"})))};
+ let wallet=s.wallet();
+ match tokio::task::spawn_blocking(move||{
+  let _permit=permit;let before=tokens::now();let token=hot.view(1,Some(&mint),true);let token_health=hot.status();
+  let w=wallet.view(Some(&mint),&quote);let after=tokens::now();
+  let ready=token_health.healthy&&token_health.seeded&&w.as_ref().is_some_and(|x|x["current"]==true&&x["caughtUp"]==true);
+  (ready,serde_json::json!({"mint":mint,"walletQuote":quote,"tokenIntelligence":token,"walletIntelligence":w,"componentsCurrent":ready,"sampleStartedAtMs":before,"sampleEndedAtMs":after,"atomicCrossComponentSnapshot":false,"coverageComplete":false,"executionReady":false}))
+ }).await{Ok((ok,v))=>(if ok{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(v)),Err(_)=>unavailable("COMBINED_VIEW_FAILED")}
 }
 async fn token_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){
     match s.tokens(){Some(m)=>{let v=m.status();(if v.healthy{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(serde_json::json!(v)))},
@@ -239,6 +277,9 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/token-intelligence", get(token_status))
         .route("/api/mi/hot-memory",get(hot_status))
         .route("/api/mi/hot-tokens",get(hot_tokens))
+        .route("/api/mi/wallet-intelligence",get(wallet_status))
+        .route("/api/mi/wallets",get(wallet_profile))
+        .route("/api/mi/market-intelligence",get(combined_market))
         .route("/api/mi/lifecycle/status",get(lifecycle_status))
         .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
         .route("/api/mi/lifecycle/history",get(lifecycle_history))
@@ -294,7 +335,9 @@ mod tests {
             ("/api/mi/liquidity?mint=bad", StatusCode::BAD_REQUEST),
             ("/api/mi/liquidity?mint=So11111111111111111111111111111111111111112", StatusCode::SERVICE_UNAVAILABLE),
             ("/api/mi/live", StatusCode::NOT_FOUND),
-            ("/api/mi/wallets", StatusCode::NOT_FOUND)] {
+            ("/api/mi/wallets", StatusCode::BAD_REQUEST),
+            ("/api/mi/wallet-intelligence",StatusCode::SERVICE_UNAVAILABLE),
+            ("/api/mi/market-intelligence?mint=bad",StatusCode::BAD_REQUEST)] {
             let response = app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(response.status(), expected);
         }

@@ -20,6 +20,7 @@ pub struct Config {
     pub storage_queue_batches: usize,
     pub live: Option<crate::ingestion::Settings>,
     pub hot_limits: crate::hot_memory::Limits,
+    pub wallet_state_directory: Option<PathBuf>,
 }
 
 fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
@@ -30,11 +31,11 @@ fn number(map: &HashMap<String, String>, key: &'static str, default: usize,
             .ok_or(ConfigError::Invalid(key)),
     }
 }
-const KEYS: [&str; 20] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
+const KEYS: [&str; 21] = ["PORT", "RUST_BIND", "RUST_ASYNC_WORKERS", "RUST_COMPUTE_WORKERS",
     "RUST_STORAGE_DIR", "RUST_STORAGE_QUEUE_BATCHES", "RUST_LIVE_ENABLED", "RUST_HELIUS_MODE",
     "HELIUS_API_KEY", "RUST_RPC_PER_MINUTE", "RUST_RPC_SAMPLE_EVERY",
     "RUST_WALLET_TARGET_COHORT", "RUST_WALLET_TARGET_PER_MINUTE", "RUST_WALLET_TARGET_MAX_REQUESTS",
-    "RUST_HOT_SIGNATURES","RUST_HOT_CANDIDATES","RUST_HOT_CANONICAL","RUST_HOT_IDENTITIES","RUST_HOT_POOLS","RUST_HOT_ORACLES"];
+    "RUST_HOT_SIGNATURES","RUST_HOT_CANDIDATES","RUST_HOT_CANONICAL","RUST_HOT_IDENTITIES","RUST_HOT_POOLS","RUST_HOT_ORACLES","RUST_WALLET_STATE_DIR"];
 // Parse only settings used by this phase; unrelated legacy lines and secrets
 // cannot cause a syntax error. No interpolation, execution, or logging.
 fn parse_local_env(content: &str) -> Result<HashMap<String, String>, ConfigError> {
@@ -143,7 +144,8 @@ impl Config {
             pools:number(map,"RUST_HOT_POOLS",d.pools,100,200_000)?,
             oracles:number(map,"RUST_HOT_ORACLES",d.oracles,100,65_536)?,
         };
-        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches, live, hot_limits })
+        let wallet_state_directory=match map.get("RUST_WALLET_STATE_DIR"){None=>None,Some(v) if !v.is_empty()&&Path::new(v).is_absolute()=>Some(PathBuf::from(v)),_=>return Err(ConfigError::Invalid("RUST_WALLET_STATE_DIR"))};
+        Ok(Self { bind: SocketAddr::new(ip, port), async_workers, compute_workers, storage_directory, storage_queue_batches, live, hot_limits,wallet_state_directory })
     }
 }
 #[cfg(test)]

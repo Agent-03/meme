@@ -15,15 +15,22 @@ fn main() -> Result<(), Box<dyn Error>> {
     })?;
     let state = EngineState::new(&config, Some(store.handle()))?;
     let storage = store.handle();
+    let _wallet_locks=config.wallet_state_directory.as_ref().map(|root|meme_engine::wallet_runtime::prepare(&config.storage_directory,root)).transpose().map_err(|e|std::io::Error::other(e.to_string()))?;
     let result = runtime.block_on(async move {
         let listener = TcpListener::bind(config.bind).await?;
         let (stop_tx,stop_rx) = watch::channel(false);
         let token_monitor=state.tokens().expect("storage initialized");
+        let wallet_monitor=state.wallet();let (wallet_stop,wallet_rx)=watch::channel(false);let (maintenance_stop,maintenance_rx)=watch::channel(false);
+        let wallet_tasks=config.wallet_state_directory.clone().map(|root|{
+            let dir=config.storage_directory.clone();let m=wallet_monitor.clone();let root2=root.clone();let dir2=dir.clone();let m2=m.clone();
+            let observer=tokio::task::spawn_blocking(move||{let result=meme_engine::wallet_runtime::run(&dir,&root,0,m.clone(),Some(wallet_rx));if let Err(e)=&result{m.fail(false);tracing::error!(error=%e,"wallet observer failed");}result});
+            let maintenance=tokio::task::spawn_blocking(move||{let result=meme_engine::wallet_runtime::maintain(&dir2,&root2,0,m2.clone(),Some(maintenance_rx));if let Err(e)=&result{m2.fail(true);tracing::error!(error=%e,"wallet maintenance failed");}result});(observer,maintenance)
+        });
         let collector = config.live.clone().map(|settings|tokio::spawn(
             meme_engine::ingestion::run(settings,storage.clone(),state.compute(),state.ingestion(),stop_rx,token_monitor.clone())));
         let index=tokio::task::spawn_blocking({
-            let dir=config.storage_directory.clone();let monitor=token_monitor.clone();let hot=state.ingestion().hot_memory();let stop=stop_tx.subscribe();
-            move||{if let Err(e)=meme_engine::tokens::run(&dir,monitor.clone(),hot.clone(),stop){
+            let dir=config.storage_directory.clone();let monitor=token_monitor.clone();let hot=state.ingestion().hot_memory();let stop=stop_tx.subscribe();let wallet=wallet_monitor.clone();
+            move||{if let Err(e)=meme_engine::tokens::run_with_wallet(&dir,monitor.clone(),hot.clone(),stop,wallet){
                 monitor.failed();hot.fail("TOKEN_INDEX_FAILED");tracing::error!(error=%e,"token index stopped");
             }}
         });
@@ -40,12 +47,18 @@ fn main() -> Result<(), Box<dyn Error>> {
         let _=stop_tx.send(true);
         if let Some(task)=recovery {let _=task.await;}
         let _=index.await;
-        if let Some(task)=collector {
-            if !matches!(task.await,Ok(Ok(()))){
-                tracing::error!("RUST.4 collector failed; verify durable evidence and coverage before restart");
-                return Err(std::io::Error::other("collector failed"));
-            }
+        let collector_failed=if let Some(task)=collector{!matches!(task.await,Ok(Ok(())))}else{false};
+        // Projection is now stopped. Drain the durable wallet cursor first,
+        // then let maintenance settle pending work; each has a 30s drain budget.
+        let mut wallet_failed=false;
+        if let Some((observer,maintenance))=wallet_tasks{
+            let _=wallet_stop.send(true);wallet_monitor.notify_stop();
+            wallet_failed|=!matches!(observer.await,Ok(Ok(())));
+            let _=maintenance_stop.send(true);
+            wallet_failed|=!matches!(maintenance.await,Ok(Ok(())));
         }
+        if collector_failed{return Err(std::io::Error::other("collector failed"));}
+        if wallet_failed{return Err(std::io::Error::other("wallet worker failed; durable state retained"));}
         tracing::info!("RUST.5S.3R archive-first stopped");
         http
     });
