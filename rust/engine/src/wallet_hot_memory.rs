@@ -70,7 +70,7 @@ impl Group{
    Status::Dirty=>json!({"mint":k.mint,"quote":k.quote,"status":"LATE_REPAIR_PENDING"})
   }
  }
- pub fn estimated_bytes(&self)->usize{std::mem::size_of::<Self>()+self.lots.capacity()*std::mem::size_of::<Lot>()+self.outcomes.capacity()*std::mem::size_of::<Outcome>()+self.outcomes.iter().map(|o|o.event.capacity()).sum::<usize>()}
+ pub fn estimated_bytes(&self)->usize{std::mem::size_of::<Self>()+self.lots.capacity()*std::mem::size_of::<Lot>()+self.outcomes.capacity()*std::mem::size_of::<Outcome>()+self.outcomes.len()*64}
 }
 #[derive(Default)]
 struct Q{flow:Flow,matched:Vec<(i64,i128)>,cost:u128,proceeds:u128,mints:BTreeMap<String,i128>,dirty:usize}

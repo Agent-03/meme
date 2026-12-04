@@ -38,7 +38,7 @@ fn warm(root:&Path,write:bool)->Result<Connection>{
  let p=root.join("wallet-state.sqlite");require(fs::symlink_metadata(&p)?.file_type().is_file(),"unsafe warm state")?;
  let db=Connection::open_with_flags(p,if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY})?;
  db.busy_timeout(Duration::from_secs(10))?;db.execute_batch("PRAGMA cache_size=-65536;")?;
- if write{db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=2048;")?;}else{db.execute_batch("PRAGMA query_only=ON;")?;}
+ if write{db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=2048; PRAGMA max_page_count=4194304;")?;}else{db.execute_batch("PRAGMA query_only=ON;")?;}
  let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
  let version:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
  require(id==1297241415&&version==1,"foreign warm schema")?;Ok(db)
@@ -54,7 +54,7 @@ fn head(db:&Connection)->Result<(i64,String,String,i64)>{
  let rowid=db.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get(0))?;Ok((c,h,s,rowid))
 }
 fn check_source(dir:&Path,m:&Meta,reader:&Reader)->Result<()>{
- require(Path::new(&m.source)==dir.join("meme-rust-v1.sqlite")&&reader.hash_at(m.cursor)?.as_deref()==Some(&m.hash),"source checkpoint ancestry mismatch")
+ require(Path::new(&m.source)==dir.join("meme-rust-v1.sqlite")&&reader.hash_at(m.cursor)?.as_deref()==Some(m.hash.as_str()),"source checkpoint ancestry mismatch")
 }
 fn trade(r:&rusqlite::Row<'_>,max_receipt:i64)->Result<Trade>{
  let rowid=r.get(0)?;let event:String=r.get(1)?;let wallet:String=r.get(2)?;let mint:String=r.get(3)?;let sym:String=r.get(4)?;let side:String=r.get(5)?;
@@ -95,7 +95,7 @@ fn seed(dir:&Path,index:&Path,root:&Path)->Result<()>{
  let reader=Reader::open(dir)?;require(reader.hash_at(cursor)?.as_deref()==Some(h),"seed archive hash mismatch")?;
  let src=source(dir)?;src.execute_batch("BEGIN")?;let(sc,_,ss,sr)=head(&src)?;require(sc>=cursor&&sr>=rowid&&ss==s["source"].as_str().unwrap(),"seed source regressed")?;
  fs::create_dir(root)?;let mut db=Connection::open(root.join("wallet-state.sqlite"))?;
- db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-65536;")?;db.execute_batch(SCHEMA)?;
+ db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-65536; PRAGMA max_page_count=4194304;")?;db.execute_batch(SCHEMA)?;
  let started=Instant::now();let tx=db.transaction()?;
  let sql=format!("{SQL} WHERE t.rowid<=?1 ORDER BY t.wallet,t.mint,t.quote_symbol,t.slot,t.key");
  let(mut n,mut wallets,mut groups)=(0i64,0i64,0i64);let mut current:Option<Key>=None;let mut g=Group::default();let mut wallet_groups=vec![];let mut wallet_bytes=0usize;
@@ -171,8 +171,9 @@ fn observe(rows:&[Trade],q:&HashMap<String,(i64,i64,i64,Value)>)->Result<Value>{
  require(historical+fresh==rows.len() as u64,"observation membership mismatch")?;
  Ok(json!({"scope":"CANONICAL_INSERTION_BATCH_FRESH_RECEIPTS_NOT_FIXED_SLOT_WINDOW","freshEvents":fresh,"historicalOrStaleEvents":historical,"knownFreshEvents":known,"staleQualityFreshEvents":stale,"convergenceObservations":convergence,"tokens":result,"observedAtMs":at,"executionReady":false}))
 }
+fn parity_gate(root:&Path,m:&Meta)->Result<()>{let v:Value=serde_json::from_slice(&fs::read(root.join("seed-parity.json"))?)?;require(v["version"]==VERSION&&v["passed"]==true&&v["seedReportSha256"].as_str()==Some(m.seed_hash.as_str())&&v["rowid"].as_i64()==Some(m.seed),"full seed reference parity required before live run")}
 fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
- let mut db=warm(root,true)?;let reader=Reader::open(dir)?;let mut src=source(dir)?;let start=Instant::now();let mut cache=Cache::new();let mut processed=0i64;let mut batches=0u64;let mut max_ms=0u128;let mut last_log=Instant::now();let initial=meta(&db)?;check_source(dir,&initial,&reader)?;
+ let mut db=warm(root,true)?;let reader=Reader::open(dir)?;let mut src=source(dir)?;let start=Instant::now();let mut cache=Cache::new();let mut processed=0i64;let mut batches=0u64;let mut max_ms=0u128;let mut last_log=Instant::now();let initial=meta(&db)?;check_source(dir,&initial,&reader)?;parity_gate(root,&initial)?;
  log(json!({"version":VERSION,"status":"STARTED_OR_RESUMED","rowid":initial.rowid,"seedRowid":initial.seed,"events":initial.events,"rssBytes":rss()}));
  while seconds==0||start.elapsed().as_secs()<seconds{
   let m=meta(&db)?;let tx=src.transaction()?;let(c,h,s,high)=head(&tx)?;require(s==m.source&&c>=m.cursor&&high>=m.rowid,"source regression")?;
@@ -181,6 +182,7 @@ fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
   let sql=format!("{SQL} WHERE t.rowid>?1 AND t.rowid<=?2 ORDER BY t.rowid LIMIT ?3");
   let mut rows=vec![];{let mut stmt=tx.prepare(&sql)?;let mut rs=stmt.query(params![m.rowid,high,PAGE])?;while let Some(r)=rs.next()?{rows.push(trade(r,c)?);}}tx.commit()?;
   if rows.is_empty(){thread::sleep(Duration::from_millis(250));continue}
+  require(fs::metadata(root.join("wallet-state.sqlite-wal")).map(|x|x.len()).unwrap_or(0)<=1024*1024*1024,"warm WAL budget exceeded; stop and checkpoint")?;
   let begin=Instant::now();let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let current=meta(&tx)?;require(current.rowid==m.rowid,"second state writer or cursor changed")?;
   let rev=current.rev+1;let mut groups=BTreeMap::<Key,(Group,bool)>::new();let mut q=HashMap::new();let mut bytes=0usize;
   for r in &rows{
@@ -198,7 +200,7 @@ fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
   for(k,(g,was))in &groups{put_group(&tx,k,g,rev)?;*dirty_delta.entry(k.wallet.clone()).or_default()+=i64::from(g.status==Status::Dirty)-i64::from(*was);}
   for(w,d)in dirty_delta{
    let excluded=(w==MAYHEM).then_some("DOCUMENTED_MAYHEM_VAULT");
-   tx.execute("INSERT INTO wallets VALUES(?1,?2,-1,1,?3,?4,?5) ON CONFLICT(wallet) DO UPDATE SET rev=excluded.rev,pending=1,dirty=wallets.dirty+excluded.dirty",params![w,rev,d,excluded,b"{}".as_slice()])?;
+   tx.execute("INSERT INTO wallets VALUES(?1,?2,-1,1,?3,?4,?5) ON CONFLICT(wallet) DO UPDATE SET rev=excluded.rev,pending=1,dirty=wallets.dirty+excluded.dirty",params![w,rev,d,excluded,&b"{}"[..]])?;
    require(tx.query_row("SELECT dirty FROM wallets WHERE wallet=?1",[&w],|r|r.get::<_,i64>(0))?>=0,"negative dirty count")?;
   }
   let end=rows.last().unwrap().rowid;let n=rows.len() as i64;
@@ -234,7 +236,7 @@ fn quality_one(db:&mut Connection)->Result<bool>{
  let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let n=tx.execute("UPDATE wallets SET quality=?3,qrev=?2,pending=0 WHERE wallet=?1 AND rev=?2",params![w,rev,b])?;tx.commit()?;Ok(n==1)
 }
 fn maintain(dir:&Path,root:&Path,seconds:u64)->Result<()>{
- let mut db=warm(root,true)?;let src=source(dir)?;let reader=Reader::open(dir)?;check_source(dir,&meta(&db)?,&reader)?;
+ let mut db=warm(root,true)?;let src=source(dir)?;let reader=Reader::open(dir)?;let m=meta(&db)?;check_source(dir,&m,&reader)?;parity_gate(root,&m)?;
  let start=Instant::now();let mut last=Instant::now();let(mut repaired,mut quality_updates)=(0u64,0u64);
  while seconds==0||start.elapsed().as_secs()<seconds{
   let r=repair_one(&src,&mut db)?;repaired+=u64::from(r);
@@ -245,7 +247,7 @@ fn maintain(dir:&Path,root:&Path,seconds:u64)->Result<()>{
  log(json!({"status":"MAINTENANCE_COMPLETE","repaired":repaired,"qualityUpdates":quality_updates,"elapsedMs":start.elapsed().as_millis(),"rssBytes":rss()}));Ok(())
 }
 fn status(dir:&Path,root:&Path)->Result<()>{
- let db=warm(root,false)?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
+ let db=warm(root,false)?;db.execute_batch("BEGIN")?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
  let src=source(dir)?;let(_,_,_,high)=head(&src)?;
  let(wallets,pending,dirty):(i64,i64,i64)=db.query_row("SELECT count(*),coalesce(sum(pending),0),coalesce(sum(dirty),0) FROM wallets",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
  let (groups,actual_dirty):(i64,i64)=db.query_row("SELECT count(*),coalesce(sum(dirty),0) FROM groups",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
