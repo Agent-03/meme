@@ -30,7 +30,7 @@ export function monitorDelayMs(processed,pollSeconds){
  return processed?25:pollSeconds*1000;
 }
 export function compactQuality(p){
- return {wallet:p.wallet,excludedRole:p.excludedRole,quotes:Object.fromEntries(Object.entries(p.quotes??{}).map(([q,x])=>[q,{tier:x.tier,meanBuyEventRaw:x.meanBuyEventRaw,matchedSales:x.matchedSales,matchedFraction:x.matchedFraction,conditionalGrossReturn:x.conditionalGrossReturn}])),nativeEvidence:p.nativeEvidence?{strict:p.nativeEvidence.strict,afterWindowFailedFeesLamports:p.nativeEvidence.afterWindowFailedFeesLamports}:null};
+ return {wallet:p.wallet,excludedRole:p.excludedRole,participantRole:p.participantContext?.role??'UNRESOLVED_PARTICIPANT_ROLE',systematicSizingObserved:p.participantContext?.systematicSizingObserved??p.behavior?.systematicSizingObserved??false,quotes:Object.fromEntries(Object.entries(p.quotes??{}).map(([q,x])=>[q,{tier:x.tier,meanBuyEventRaw:x.meanBuyEventRaw,matchedSales:x.matchedSales,matchedFraction:x.matchedFraction,conditionalGrossReturn:x.conditionalGrossReturn}])),nativeEvidence:p.nativeEvidence?{strict:p.nativeEvidence.strict,afterWindowFailedFeesLamports:p.nativeEvidence.afterWindowFailedFeesLamports}:null};
 }
 export function summarizeWindow(observed,profiles){
  const totals={},tokens=[];
@@ -41,7 +41,7 @@ export function summarizeWindow(observed,profiles){
    buy+=BigInt(m.buyRaw);sell+=BigInt(m.sellRaw);n+=m.buyEvents+m.sellEvents;
    if(m.quality==='OBSERVED_POSITIVE_CANDIDATE'){
     const p=profiles.get(m.wallet),q=p?.quotes[t.quote];
-    members.push({...m,nativeContext:nativeContext(p,t.quote),historicalMatchedSales:q?.matchedSales??null,historicalMatchedFraction:q?.matchedFraction??null,conditionalHistoricalGrossReturn:q?.conditionalGrossReturn??null});
+    members.push({...m,nativeContext:nativeContext(p,t.quote),participantRole:p?.participantRole??'UNRESOLVED_PARTICIPANT_ROLE',systematicSizingObserved:p?.systematicSizingObserved??false,historicalMatchedSales:q?.matchedSales??null,historicalMatchedFraction:q?.matchedFraction??null,conditionalHistoricalGrossReturn:q?.conditionalGrossReturn??null});
    }
   }
   assert(buy===BigInt(t.buyRaw)&&sell===BigInt(t.sellRaw)&&n===t.events,'token/member flow mismatch');

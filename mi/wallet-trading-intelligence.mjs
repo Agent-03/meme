@@ -12,6 +12,23 @@ const ratio=(a,b)=>b>0n?Number(a*1000000n/b)/1000000:null;
 const sum=(rs,f)=>rs.reduce((n,r)=>n+f(r),0n);
 const qtypes=['SOL','USDC'];
 const count=(rs,f)=>rs.filter(f).length;
+// Descriptive role evidence, not an identity or ownership classifier.
+export function participantContext(p,strict=null){
+ const labels=strict?.labels??[],act=strict?.activity,tx=act?.transactions??0;
+ const role=p.wallet===MAYHEM?'DOCUMENTED_MAYHEM_VAULT':labels.includes('OBSERVED_INTERMEDIARY_ACTIVITY')?'OBSERVED_INTERMEDIARY_ACTIVITY':labels.includes('REPEATED_SIGNED_PAYER_ACTIVITY')?'REPEATED_SIGNED_PAYER_ACTIVITY':labels.includes('OBSERVED_MATCHED_INVENTORY_SALES')?'OBSERVED_MATCHED_INVENTORY_SALES':'UNRESOLVED_PARTICIPANT_ROLE';
+ const fixed=p.behavior?.fixedSizing?.byQuote??[],frequency=p.behavior?.frequency;
+ return {role,nativeLabels:labels,nativeSampleTransactions:tx||null,nativeSignedFraction:tx&&safe(act.signed)?act.signed/tx:null,nativeFeePayerFraction:tx&&safe(act.feePayer)?act.feePayer/tx:null,systematicSizingObserved:p.research?.systematic===true,fastTradingObserved:p.research?.fast===true,modalSizing:fixed.map(x=>({quote:x.quote,buyObservations:x.buyObservations,modalRaw:x.modalRaw,modalShare:x.modalShare})),observedTransactionsPerMinute:frequency?.transactionsPerMinute??null,automationVerified:false,ownershipVerified:false};
+}
+// Refresh compares observed population/flow monotonicity only. It is not
+// a historical event-level prefix proof and must never be called one.
+export function assertRefreshProgress(previous,current){
+ assert(previous.wallet===current.wallet&&current.observations>=previous.observations,'wallet population regressed');
+ for(const [quote,a] of Object.entries(previous.quotes)){
+  const b=current.quotes[quote];assert(b,'previous quote disappeared');
+  for(const k of ['buyEvents','sellEvents'])assert(safe(a[k])&&safe(b[k])&&b[k]>=a[k],'observed event counts regressed');
+  for(const k of ['buyTurnoverRaw','sellTurnoverRaw'])assert(nat(a[k])&&nat(b[k])&&BigInt(b[k])>=BigInt(a[k]),'observed quote flow regressed');
+ }
+}
 export function walletQuality(p,strict=null){
  assert(typeof p.wallet==='string'&&safe(p.observations)&&p.observations>0&&p.rawFlows&&p.rawLedger?.byQuote&&Array.isArray(p.outcomes),'invalid wallet profile');
  const roles=strict?.labels??[],excluded=p.wallet===MAYHEM?'DOCUMENTED_MAYHEM_VAULT':roles.includes('OBSERVED_INTERMEDIARY_ACTIVITY')?'OBSERVED_INTERMEDIARY_EXCLUDED':null;
@@ -34,7 +51,7 @@ export function walletQuality(p,strict=null){
   const modal=p.behavior?.fixedSizing?.byQuote?.find(x=>x.quote===quote);
   quotes[quote]={buyEvents:f.buyCount,sellEvents:f.sellCount,buyTurnoverRaw:f.buyQuote,sellTurnoverRaw:f.sellQuote,meanBuyEventRaw:f.buyCount?(BigInt(f.buyQuote)/BigInt(f.buyCount)).toString():null,modalBuyEventRaw:modal?.modalRaw??null,modalShare:modal?.modalShare??null,matchedSales:rows.length,unmatchedOrAmbiguousSales:f.sellCount-rows.length,matchedFraction:match,matchedMints:mints.size,matchedCostRaw:cost.toString(),matchedProceedsRaw:proceeds.toString(),conditionalGrossPnlRaw:rows.length?pnl.toString():null,conditionalGrossReturn:ratio(pnl,cost),positiveSaleFraction:frac(count(rows,o=>BigInt(o.pnlRaw)>0n),rows.length),positiveMints:positive.length,largestPositiveMintShare:share,earlyMatched:early.length,lateMatched:late.length,earlyPnlRaw:earlyPnl.toString(),latePnlRaw:latePnl.toString(),gates,tier:excluded?'EXCLUDED_ROLE':eligible?'OBSERVED_POSITIVE_CANDIDATE':rows.length?'OBSERVED_NOT_QUALIFIED':'NO_MATCHED_HISTORY'};
  }
- return {wallet:p.wallet,observations:p.observations,excludedRole:excluded,quotes,behavior:{medianHoldingSeconds:p.behavior?.holding?.median??null,medianEntryAgeSeconds:p.behavior?.entryTiming?.median??null,systematicSizingObserved:p.research?.systematic===true,distinctMints:p.behavior?.diversification?.distinctMints??null},nativeEvidence:strict?{scope:'SEPARATE_FIXED_HISTORICAL_WINDOW',labels:roles,strict:strict.strict,afterWindowFailedFeesLamports:strict.strictAfterWindowFailedFeesLamports,activity:strict.activity}:null,capitalBalanceVerified:false,netProfitVerified:false,skillVerified:false};
+ return {wallet:p.wallet,observations:p.observations,excludedRole:excluded,quotes,participantContext:participantContext(p,strict),behavior:{medianHoldingSeconds:p.behavior?.holding?.median??null,medianEntryAgeSeconds:p.behavior?.entryTiming?.median??null,systematicSizingObserved:p.research?.systematic===true,distinctMints:p.behavior?.diversification?.distinctMints??null},nativeEvidence:strict?{scope:'SEPARATE_FIXED_HISTORICAL_WINDOW',labels:roles,strict:strict.strict,afterWindowFailedFeesLamports:strict.strictAfterWindowFailedFeesLamports,activity:strict.activity}:null,capitalBalanceVerified:false,netProfitVerified:false,skillVerified:false};
 }
 export function observeWindow(rows,profiles,{lower,upper}){
  assert(safe(lower)&&safe(upper)&&lower<=upper,'invalid window');
