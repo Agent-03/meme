@@ -184,6 +184,28 @@ async fn participant_read(s:EngineState,q:ParticipantQuery,route:u8)->(StatusCod
  let result=tokio::task::spawn_blocking(move||{let _permit=permit;let mut v=match route{0=>participant_runtime::status(&dir,&root,false)?,1=>participant_runtime::wallet(&root,&q.wallet.unwrap(),limit)?,_=>participant_runtime::token(&root,&q.mint.unwrap(),limit)?};v["workerHealth"]=health;Ok::<_,Box<dyn std::error::Error+Send+Sync>>(v)}).await;
  match result{Ok(Ok(v))=>(StatusCode::OK,Json(v)),_=>unavailable("PARTICIPANT_READ_UNAVAILABLE")}
 }
+#[derive(serde::Deserialize)]
+struct AssessmentQuery{wallet:Option<String>,peer:Option<String>,mint:Option<String>,quote:Option<String>}
+async fn participant_assess(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<AssessmentQuery>)->(StatusCode,Json<serde_json::Value>){
+ let valid=|x:&Option<String>|x.as_ref().map_or(true,|w|token_identity::key(w).is_some());
+ if !valid(&q.wallet)||!valid(&q.peer)||!valid(&q.mint)||q.quote.as_deref().is_some_and(|x|!matches!(x,"SOL"|"USDC"))||!(q.wallet.is_some()&&q.mint.is_none()&&q.quote.is_none()&&q.peer!=q.wallet||q.wallet.is_none()&&q.peer.is_none()&&q.mint.is_some()){
+  return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_PARTICIPANT_ASSESSMENT_QUERY"})))
+ }
+ let Some(root)=s.inner.participant_directory.clone()else{return unavailable("PARTICIPANT_INTELLIGENCE_DISABLED")};
+ let Ok(permit)=s.inner.participant_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"PARTICIPANT_QUERY_BUSY"})))};
+ let health=s.participant().status();let wallet=s.wallet();
+ let result=tokio::task::spawn_blocking(move||{
+  let _permit=permit;
+  let mut v=if let Some(w)=q.wallet{if let Some(peer)=q.peer{participant_assessment::relationship(&root,&w,&peer)?}else{participant_assessment::wallet(&root,&w)?}}else{
+   let mint=q.mint.unwrap();let quote=q.quote.unwrap_or_else(||"SOL".into());let now=tokens::now();
+   let current=health["canonicalAlive"]==true&&health["nativeAlive"]==true&&health["failed"]==false&&["canonicalHeartbeatMs","nativeHeartbeatMs"].iter().all(|k|health[*k].as_i64().is_some_and(|at|at<=now&&now-at<=10000));
+   if !current{serde_json::json!({"available":false,"reason":"PARTICIPANT_WORKERS_NOT_CURRENT","executionReady":false})}
+   else if let Some(w)=wallet.view(Some(&mint),&quote){participant_assessment::convergence(&root,&mint,&w)?}
+   else{serde_json::json!({"available":false,"reason":"WALLET_VIEW_BUSY","executionReady":false})}
+  };v["workerHealth"]=health;Ok::<_,Box<dyn std::error::Error+Send+Sync>>(v)
+ }).await;
+ match result{Ok(Ok(v))=>(if v["available"]==false{StatusCode::SERVICE_UNAVAILABLE}else{StatusCode::OK},Json(v)),_=>unavailable("PARTICIPANT_ASSESSMENT_UNAVAILABLE")}
+}
 async fn participant_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){participant_read(s,ParticipantQuery{wallet:None,mint:None,limit:None},0).await}
 async fn participant_wallet(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<ParticipantQuery>)->(StatusCode,Json<serde_json::Value>){participant_read(s,q,1).await}
 async fn participant_token(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<ParticipantQuery>)->(StatusCode,Json<serde_json::Value>){participant_read(s,q,2).await}
@@ -306,6 +328,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/participants/status",get(participant_status))
         .route("/api/mi/participants",get(participant_wallet))
         .route("/api/mi/participants/token",get(participant_token))
+        .route("/api/mi/participants/assessment",get(participant_assess))
         .route("/api/mi/lifecycle/status",get(lifecycle_status))
         .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
         .route("/api/mi/lifecycle/history",get(lifecycle_history))

@@ -71,10 +71,11 @@ impl Group{
   self.accum.iter().filter(|w|self.members[*w].sigs.keys().all(|s|counts[s.as_str()]==1)).count()
  }
  fn view(&self)->Value{
+  let mut sig_counts=BTreeMap::<&str,usize>::new();for w in &self.accum{for sig in self.members[w].sigs.keys(){*sig_counts.entry(sig.as_str()).or_default()+=1;}}
   let mut net=0u128;let members:Vec<_>=self.accum.iter().map(|w|{
    let m=&self.members[w];let n=m.flow.buy_quote-m.flow.sell_quote;net+=n;
    let max=m.buy_sizes.last_key_value();
-   json!({"wallet":w,"netQuoteBuyRaw":n.to_string(),"netBaseRaw":(m.flow.buy_base-m.flow.sell_base).to_string(),"staleQuality":m.stale>0,"maxBuyEventRaw":max.map(|(k,_)|k.0.to_string()),"priorMeanAtMaxBuyRaw":max.and_then(|(_,v)|v.as_ref())})
+   json!({"wallet":w,"distinctTransactionEligible":m.sigs.keys().all(|s|sig_counts[s.as_str()]==1),"netQuoteBuyRaw":n.to_string(),"netBaseRaw":(m.flow.buy_base-m.flow.sell_base).to_string(),"staleQuality":m.stale>0,"maxBuyEventRaw":max.map(|(k,_)|k.0.to_string()),"priorMeanAtMaxBuyRaw":max.and_then(|(_,v)|v.as_ref())})
   }).collect();
   let distinct=self.distinct();
   json!({"flow":self.flow.wire(),"addresses":self.members.len(),"unknownEvents":self.unknown,"staleQualityEvents":self.stale,"candidateAccumulatingAddresses":self.accum.len(),"candidateDistributingAddresses":self.dist.len(),"distinctTransactionCandidateAddresses":distinct,"candidateNetAccumulationRaw":net.to_string(),"candidateMembers":members,"convergenceCandidate":distinct>=2,"independentOwnershipVerified":false})

@@ -1,7 +1,7 @@
 //! Category 6 research features. Observed relationships are not ownership labels.
 //! Current snapshot assessments are not causal historical replay.
 use crate::{participant::{Result,require},participant_runtime::actor_state,token_identity::key};
-use rusqlite::{Connection,params,OptionalExtension};
+use rusqlite::{Connection,params};
 use serde_json::{Value,json};
 use std::{path::Path,collections::{BTreeMap,BTreeSet}};
 pub const VERSION:&str="RUST-PARTICIPANT-ASSESSMENT-1";
@@ -67,7 +67,7 @@ pub fn relationship(root:&Path,a:&str,b:&str)->Result<Value>{require(a!=b&&key(a
 fn groups(members:&[String],links:&BTreeSet<(String,String)>)->Vec<Vec<String>>{
  let mut result:Vec<Vec<String>>=vec![];
  for w in members{
-  if let Some(g)=result.iter_mut().find(|g|g.iter().all(|p|links.contains(&(p.min(w).clone(),p.max(w).clone())))){g.push(w.clone())}else{result.push(vec![w.clone()])}
+  if let Some(g)=result.iter_mut().find(|g|g.iter().all(|p|links.contains(&(std::cmp::min(p,w).to_owned(),std::cmp::max(p,w).to_owned())))){g.push(w.clone())}else{result.push(vec![w.clone()])}
  }result
 }
 pub fn convergence(root:&Path,mint:&str,wallet_view:&Value)->Result<Value>{
@@ -78,7 +78,7 @@ pub fn convergence(root:&Path,mint:&str,wallet_view:&Value)->Result<Value>{
  if wallet_view["current"]!=true||wallet_view["token"]["mint"].as_str()!=Some(mint){return Ok(json!({"version":VERSION,"available":false,"reason":"WALLET_VIEW_NOT_CURRENT","scope":context,"executionReady":false}))}
  let windows=wallet_view["token"]["windows"].as_array().ok_or("wallet windows unavailable")?;
  require(windows.len()<=6,"window budget")?;
- let mut all=BTreeSet::new();for win in windows{if let Some(m)=win["state"]["candidateMembers"].as_array(){for member in m{if let Some(w)=member["wallet"].as_str(){require(key(w).is_some(),"invalid candidate wallet")?;all.insert(w.to_owned());}}}}
+ let mut all=BTreeSet::new();for win in windows{if let Some(m)=win["state"]["candidateMembers"].as_array(){for member in m{if member["distinctTransactionEligible"]==true{if let Some(w)=member["wallet"].as_str(){require(key(w).is_some(),"invalid candidate wallet")?;all.insert(w.to_owned());}}}}}
  if all.len()>MAX_MEMBERS{return Ok(json!({"version":VERSION,"available":false,"reason":"CANDIDATE_BUDGET_EXCEEDED","candidateAddresses":all.len(),"scope":context,"executionReady":false}))}
  // Only publish a scenario when participant cursor covers the wallet snapshot.
  // It may contain newer evidence: explicitly current retrospective, not causal.
@@ -87,9 +87,10 @@ pub fn convergence(root:&Path,mint:&str,wallet_view:&Value)->Result<Value>{
  for(i,a)in all.iter().enumerate(){for b in &all[i+1..]{let p=pair(&db,a,b,Some(mint))?;if p["scenarioLink"]==true{links.insert((a.clone(),b.clone()));}assessments.insert((a.clone(),b.clone()),p);}}
  let mut out=vec![];
  for win in windows{
-  let mut members:BTreeSet<String>=BTreeSet::new();if let Some(m)=win["state"]["candidateMembers"].as_array(){for member in m{if let Some(w)=member["wallet"].as_str(){members.insert(w.to_owned());}}}
-  let members:Vec<_>=members.into_iter().collect();let grouped=groups(&members,&links);
-  out.push(json!({"windowMs":win["windowMs"],"rawCandidateAddresses":members.len(),"walletDistinctTransactionCandidateAddresses":win["state"]["distinctTransactionCandidateAddresses"],"hypotheticalRelationshipGroups":grouped.len(),"scenarioGroups":grouped,"scenarioDiscount":members.len()-grouped.len(),"independentEntityCount":null,"ownershipVerified":false}));
+  let mut members:BTreeSet<String>=BTreeSet::new();if let Some(m)=win["state"]["candidateMembers"].as_array(){for member in m{if member["distinctTransactionEligible"]==true{if let Some(w)=member["wallet"].as_str(){members.insert(w.to_owned());}}}}
+  let members:Vec<_>=members.into_iter().collect();
+  let expected=win["state"]["distinctTransactionCandidateAddresses"].as_u64().unwrap_or(0);require(expected==members.len() as u64,"wallet eligible membership mismatch")?;let grouped=groups(&members,&links);
+  out.push(json!({"windowMs":win["windowMs"],"rawCandidateAddresses":win["state"]["candidateAccumulatingAddresses"].as_u64().unwrap_or(0),"eligibleCandidateAddresses":members.len(),"walletDistinctTransactionCandidateAddresses":win["state"]["distinctTransactionCandidateAddresses"],"hypotheticalRelationshipGroups":grouped.len(),"scenarioGroups":grouped,"scenarioDiscount":members.len()-grouped.len(),"independentEntityCount":null,"ownershipVerified":false}));
  }
  Ok(json!({"version":VERSION,"available":true,"scope":context,"walletRowid":rowid,"mint":mint,"scenario":"CURRENT_RELATIONSHIP_SENSITIVITY_NOT_INDEPENDENT_OWNER_COUNT","windows":out,"pairAssessments":assessments.into_values().collect::<Vec<_>>(),"executionReady":false}))
 }
