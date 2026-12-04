@@ -3,6 +3,7 @@ pub mod config;
 pub mod ingestion;
 pub mod tokens;
 pub mod hot_memory;
+pub mod wallet_hot_memory;
 pub mod lifecycle;
 pub mod activity;
 pub mod liquidity;
