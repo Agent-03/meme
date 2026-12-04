@@ -107,4 +107,38 @@ pub fn inventory(root:&Path)->Result<Value>{
  use super::*;
  #[test]fn no_transitive_merge(){let m=vec!["a".into(),"b".into(),"c".into()];let l=BTreeSet::from([("a".into(),"b".into()),("b".into(),"c".into())]);assert_eq!(groups(&m,&l),vec![vec!["a","b"],vec!["c"]]);}
  #[test]fn complete_link_scenario(){let m=vec!["a".into(),"b".into(),"c".into()];let l=BTreeSet::from([("a".into(),"b".into()),("b".into(),"c".into()),("a".into(),"c".into())]);assert_eq!(groups(&m,&l),vec![vec!["a","b","c"]]);assert_eq!(groups(&m,&BTreeSet::new()).len(),3);}
+
+ fn fixture()->Connection{
+  let db=Connection::open_in_memory().unwrap();
+  db.execute_batch("CREATE TABLE trade_actor(signature TEXT,wallet TEXT,slot INTEGER,first_rowid INTEGER,last_rowid INTEGER,buys INTEGER,sells INTEGER);
+  CREATE TABLE native_tx(signature TEXT,slot INTEGER,receipt INTEGER,receipt_hash TEXT,payer TEXT,succeeded INTEGER,conflict INTEGER);
+  CREATE TABLE native_signer(signature TEXT,wallet TEXT);
+  CREATE TABLE native_link(signature TEXT,kind TEXT,a TEXT,b TEXT,witness TEXT,amount TEXT);
+  CREATE TABLE creator_registry(mint TEXT,creator TEXT);
+  CREATE TABLE coentry(a TEXT,b TEXT,mint TEXT,slot INTEGER);
+  INSERT INTO trade_actor VALUES('p','a',100,1,1,1,0),('s','a',101,2,2,1,0),('n','a',102,3,3,1,0),('c','a',103,4,4,1,0),('x','a',104,5,5,1,0),('f','a',105,6,6,1,0),('m','a',106,7,7,1,0),('b','b',100,8,8,1,0);
+  INSERT INTO native_tx VALUES('p',100,1,'h','a',1,0),('s',101,2,'h','b',1,0),('n',102,3,'h','b',1,0),('c',103,4,'h','a',1,1),('x',999,5,'h','a',1,0),('f',105,6,'h','a',0,0);
+  INSERT INTO native_signer VALUES('p','a'),('s','a'),('s','b'),('n','b'),('c','a'),('x','a'),('f','a');").unwrap();
+  db
+ }
+ #[test]fn all_native_attribution_categories_conserved(){
+  let db=fixture();let a=attribution(&db,"a").unwrap();assert_eq!(a["canonicalGroups"],7);assert_eq!(a["matchedSuccessfulNativeGroups"],3);
+  for k in ["walletFeePayer","walletOtherSigner","walletNotSigner","conflicting","slotMismatch","nativeFailed","missingNative"]{assert_eq!(a[k],1,"{k}");}
+ }
+ #[test]fn coentry_alone_never_discounts_addresses(){
+  let db=fixture();db.execute_batch("DELETE FROM native_signer; INSERT INTO coentry VALUES('a','b','m1',1),('a','b','m2',2),('a','b','m2',3);").unwrap();
+  let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["coentryWitnesses"],3);assert_eq!(p["scenarioLink"],false);assert_eq!(p["ownershipVerified"],false);
+ }
+ #[test]fn shared_sources_require_strictly_earlier_slot_and_hubs_are_suppressed(){
+  let db=fixture();db.execute_batch("INSERT INTO native_tx VALUES('t',99,8,'h','z',1,0),('later',100,9,'h','y',1,0); INSERT INTO native_link VALUES('t','OBSERVED_SOL_TRANSFER','z','a','1','10'),('t','OBSERVED_SOL_TRANSFER','z','b','2','10'),('later','OBSERVED_SOL_TRANSFER','y','a','1','10'),('later','OBSERVED_SOL_TRANSFER','y','b','2','10');").unwrap();
+  let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["sharedPreObservedBuySources"].as_array().unwrap().len(),1);assert_eq!(p["sharedPreObservedBuySources"][0]["source"],"z");assert_eq!(p["scenarioLink"],false);
+  for i in 0..65{db.execute("INSERT INTO native_link VALUES('t','OBSERVED_SOL_TRANSFER','z',?1,?2,'1')",params![format!("recipient{i}"),format!("w{i}")]).unwrap();}
+  let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["highFanoutSourcesSuppressed"],1);assert_eq!(p["sharedPreObservedBuySources"].as_array().unwrap().len(),0);
+ }
+ #[test]fn strong_link_requires_multiple_witness_types(){
+  let db=fixture();let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["successfulCoSignedTransactions"],1);assert_eq!(p["scenarioLink"],false);
+  db.execute("INSERT INTO native_link VALUES('s','OBSERVED_SOL_TRANSFER','b','a','outer:0','10')",[]).unwrap();
+  let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["scenarioLink"],true);assert_eq!(p["ownershipVerified"],false);
+  db.execute("UPDATE native_tx SET conflict=1 WHERE signature='s'",[]).unwrap();let p=pair(&db,"a","b",None).unwrap();assert_eq!(p["scenarioLink"],false);
+ }
 }
