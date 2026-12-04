@@ -219,7 +219,7 @@ pub fn validate(dir:&Path,root:&Path)->Result<()>{
 pub fn run(dir:&Path,root:&Path,native:bool,seconds:u64,monitor:Monitor,stop:Option<watch::Receiver<bool>>)->Result<()>{
  let dir=dir.canonicalize()?;let root=root.canonicalize()?;let _lock=lock(&root,if native{"native"}else{"canonical"})?;
  let _alive=Alive::new(if native{&monitor.0.native}else{&monitor.0.canonical});let mut db=state(&root,true)?;let mut src=source(&dir)?;let reader=Reader::open(&dir)?;ancestry(&dir,&meta(&db)?,&reader)?;
- require(attribution_cursor(&db)?==meta(&db)?.rowid,"run offline attribution upgrade first")?;
+ require(db.query_row("SELECT a.cursor=m.rowid_cursor FROM attribution_meta a JOIN meta m ON m.id=a.id WHERE a.id=1",[],|r|r.get::<_,bool>(0))?,"run offline attribution upgrade first")?;
  let start=Instant::now();let mut last=Instant::now();let mut steps=0u64;
  while (seconds==0||start.elapsed().as_secs()<seconds)&&!stop.as_ref().is_some_and(|s|*s.borrow()){
   require(fs::metadata(root.join("participant.sqlite-wal")).map(|x|x.len()).unwrap_or(0)<=512*1024*1024,"participant WAL budget reached")?;
@@ -309,6 +309,9 @@ pub fn cli()->Result<()>{
  let a:Vec<String>=std::env::args().skip(1).collect();require(a.len()>=3,"usage: meme-participant init DIRECTORY ROOT [ROWS=500000] [RECEIPTS=500000] | canonical|native DIRECTORY ROOT [SECONDS=180] | status|audit DIRECTORY ROOT | wallet DIRECTORY ROOT ADDRESS [LIMIT=20]")?;
  let dir=PathBuf::from(&a[1]).canonicalize()?;let root=PathBuf::from(&a[2]);
  match a[0].as_str(){
+ "inventory" if a.len()==3=>{validate(&dir,&root)?;log(crate::participant_assessment::inventory(&root)?);Ok(())},
+ "assessment" if a.len()==4=>{validate(&dir,&root)?;log(crate::participant_assessment::wallet(&root,&a[3])?);Ok(())},
+ "relationship" if a.len()==5=>{validate(&dir,&root)?;log(crate::participant_assessment::relationship(&root,&a[3],&a[4])?);Ok(())},
  "upgrade" if a.len()==3=>upgrade(&dir,&root),
  "init" if a.len()<=5=>init(&dir,&root,a.get(3).map(|x|x.parse()).transpose()?.unwrap_or(500000),a.get(4).map(|x|x.parse()).transpose()?.unwrap_or(500000)),
  "canonical"|"native" if a.len()<=4=>run(&dir,&root,a[0]=="native",a.get(3).map(|x|x.parse()).transpose()?.unwrap_or(180),Monitor::default(),None),

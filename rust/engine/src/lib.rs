@@ -8,6 +8,7 @@ pub mod wallet_rolling;
 pub mod wallet_runtime;
 pub mod participant;
 pub mod participant_runtime;
+pub mod participant_assessment;
 pub mod lifecycle;
 pub mod activity;
 pub mod liquidity;
