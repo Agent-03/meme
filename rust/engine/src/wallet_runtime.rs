@@ -500,5 +500,22 @@ pub fn profile(root:&Path,wallet:&str)->Result<Option<Value>>{
 mod integration_tests{
  use super::*;
  #[test]fn notification_is_coalesced_without_losing_highwater(){let m=Monitor::new(true,true);let g=m.generation();m.committed(12,100);m.committed(15,101);m.committed(14,102);assert_eq!(m.0.projection_rowid.load(Ordering::Acquire),15);m.wait(g);assert_eq!(m.0.wakeups.load(Ordering::Relaxed),1);assert_eq!(m.view(None,"SOL").unwrap()["healthy"],false);}
+ #[test]fn archive_prefix_preserves_counts_and_detects_tampering(){
+  let root=std::env::temp_dir().join(format!("meme-wallet-archive-test-{}-{}",std::process::id(),now()));
+  fs::create_dir(&root).unwrap();
+  let mut db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();db.execute_batch(ROLLING_SCHEMA).unwrap();
+  db.execute("INSERT INTO meta VALUES(1,?1,'source','seed',10,?2,1,'hash',0,?2,1)",params![VERSION,10+ARCHIVE_TRIGGER]).unwrap();
+  {let tx=db.transaction().unwrap();for i in 0..ARCHIVE_TRIGGER{tx.execute("INSERT INTO batches VALUES(?1,?2,1,'hash',1,1,?3)",params![11+i,10+i,&b"{}"[..]]).unwrap();}tx.commit().unwrap();}
+  assert!(archive_batches(&root,&mut db).unwrap());
+  let (last,count,events,bytes)=archived_prefix(&root,&db,10).unwrap();assert_eq!((last,count,events),(10+ARCHIVE_PAGE,ARCHIVE_PAGE,ARCHIVE_PAGE));assert!(bytes>0);
+  assert_eq!(db.query_row("SELECT count(*) FROM batches",[],|r|r.get::<_,i64>(0)).unwrap(),ARCHIVE_TRIGGER-ARCHIVE_PAGE);
+  let file:String=db.query_row("SELECT file FROM batch_archives",[],|r|r.get(0)).unwrap();let path=root.join("batch-archive").join(file);
+  fs::write(path,b"corrupted").unwrap();assert!(archived_prefix(&root,&db,10).is_err());fs::remove_dir_all(root).unwrap();
+ }
+ #[cfg(target_os="linux")]
+ #[test]fn engine_lock_excludes_manual_worker(){
+  let root=std::env::temp_dir().join(format!("meme-wallet-lock-test-{}-{}",std::process::id(),now()));
+  let f=lock_worker(&root).unwrap();assert!(lock_worker(&root).is_err());drop(f);let f=lock_worker(&root).unwrap();drop(f);fs::remove_file(root).unwrap();
+ }
  #[test]fn disabled_monitor_stays_fail_closed(){let m=Monitor::default();m.committed(100,100);assert_eq!(m.view(None,"SOL").unwrap()["projectionNotifications"],0);assert_eq!(m.view(None,"SOL").unwrap()["current"],false);}
 }

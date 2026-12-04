@@ -152,6 +152,12 @@ impl Config {
 mod tests {
     use super::*;
     #[test]
+    fn wallet_state_requires_explicit_absolute_path(){
+        let mut map=HashMap::new();assert!(Config::from_map(&map,8).unwrap().wallet_state_directory.is_none());
+        map.insert("RUST_WALLET_STATE_DIR".into(),"relative".into());assert!(Config::from_map(&map,8).is_err());
+        map.insert("RUST_WALLET_STATE_DIR".into(),"/srv/meme-radar/research/wallet-state".into());assert!(Config::from_map(&map,8).unwrap().wallet_state_directory.is_some());
+    }
+    #[test]
     fn aws_eight_core_defaults() {
         let c = Config::from_map(&HashMap::new(), 8).unwrap();
         assert_eq!(c.bind.to_string(), "127.0.0.1:8788");
