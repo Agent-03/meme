@@ -2,6 +2,7 @@
 //! Standalone shadow binary; never participates in the collector's commit path.
 use meme_engine::wallet_hot_memory::{Group,Key,Trade,Status,Flow,Result,VERSION,MAYHEM,quality,require};
 use meme_storage::archive::live::{Reader,EvidenceRead};
+use meme_engine::wallet_rolling::{Fact as RollingFact,Rolling,STREAM_VERSION,MAX_FACTS,WINDOWS};
 use rusqlite::{Connection,OpenFlags,OptionalExtension,TransactionBehavior,params};
 use serde_json::{Value,json};
 use sha2::{Sha256,Digest};
@@ -172,8 +173,53 @@ fn observe(rows:&[Trade],q:&HashMap<String,(i64,i64,i64,Value)>)->Result<Value>{
  Ok(json!({"scope":"CANONICAL_INSERTION_BATCH_FRESH_RECEIPTS_NOT_FIXED_SLOT_WINDOW","freshEvents":fresh,"historicalOrStaleEvents":historical,"knownFreshEvents":known,"staleQualityFreshEvents":stale,"convergenceObservations":convergence,"tokens":result,"observedAtMs":at,"executionReady":false}))
 }
 fn parity_gate(root:&Path,m:&Meta)->Result<()>{let v:Value=serde_json::from_slice(&fs::read(root.join("seed-parity.json"))?)?;require(v["version"]==VERSION&&v["passed"]==true&&v["seedReportSha256"].as_str()==Some(m.seed_hash.as_str())&&v["rowid"].as_i64()==Some(m.seed),"full seed reference parity required before live run")}
+// Migration is additive and is executed only under the observer's OS lock.
+const ROLLING_SCHEMA:&str="
+CREATE TABLE IF NOT EXISTS rolling_meta(id INTEGER PRIMARY KEY CHECK(id=1),version TEXT NOT NULL,started_at INTEGER NOT NULL,start_rowid INTEGER NOT NULL,last_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS rolling_facts(rowid INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,body BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS rolling_expiry ON rolling_facts(stamp);
+CREATE TABLE IF NOT EXISTS rolling_idle(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,rowid_cursor INTEGER NOT NULL,kind TEXT NOT NULL,body BLOB NOT NULL);";
+fn rolling_meta(db:&Connection)->Result<(i64,i64,i64)>{
+ let(v,started,rowid,last):(String,i64,i64,i64)=db.query_row("SELECT version,started_at,start_rowid,last_at FROM rolling_meta WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+ require(v==STREAM_VERSION&&started>0&&last>=started&&rowid>=0,"invalid rolling metadata")?;Ok((started,rowid,last))
+}
+fn load_rolling(db:&Connection,m:&Meta,at:i64)->Result<Rolling>{
+ let(_,start,last)=rolling_meta(db)?;require(start<=m.rowid&&last<=at,"rolling clock/cursor regressed")?;
+ let count:i64=db.query_row("SELECT count(*) FROM rolling_facts",[],|r|r.get(0))?;require(count>=0&&count as usize<=MAX_FACTS,"persisted rolling capacity exceeded")?;
+ let mut stream=Rolling::new(at);let mut stmt=db.prepare("SELECT rowid,stamp,body FROM rolling_facts WHERE stamp>?1 ORDER BY rowid")?;let mut rs=stmt.query([at-WINDOWS[5]])?;
+ while let Some(r)=rs.next()?{
+  let rowid:i64=r.get(0)?;let stamp:i64=r.get(1)?;let b:Vec<u8>=r.get(2)?;require(b.len()<=8192,"oversized rolling fact")?;let fact:RollingFact=serde_json::from_slice(&b)?;
+  require(rowid==fact.rowid&&stamp==fact.stamp()&&rowid>start&&rowid<=m.rowid&&fact.observed<=last,"rolling fact provenance mismatch")?;
+  stream.restore(fact,at)?;
+ }
+ Ok(stream)
+}
+fn prune_rolling(db:&Connection,at:i64)->Result<()>{
+ db.execute("DELETE FROM rolling_facts WHERE stamp<=?1",[at-WINDOWS[5]])?;
+ db.execute("UPDATE rolling_meta SET last_at=?1 WHERE id=1 AND last_at<=?1",[at])?;Ok(())
+}
+fn record_rolling_idle(db:&Connection,at:i64,rowid:i64,kind:&str,body:&Value)->Result<()>{
+ let n:i64=db.query_row("SELECT count(*) FROM rolling_idle",[],|r|r.get(0))?;require(n<100_000,"rolling idle journal cap reached")?;
+ let body=serde_json::to_vec(body)?;require(body.len()<=16*1024*1024,"rolling idle record exceeds budget")?;
+ db.execute("INSERT INTO rolling_idle(at,rowid_cursor,kind,body) VALUES(?1,?2,?3,?4)",params![at,rowid,kind,body])?;Ok(())
+}
+fn init_rolling(db:&mut Connection,m:&Meta)->Result<Rolling>{
+ let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+ tx.execute_batch(ROLLING_SCHEMA)?;let at=now();
+ let created=tx.execute("INSERT OR IGNORE INTO rolling_meta VALUES(1,?1,?2,?3,?2)",params![STREAM_VERSION,at,m.rowid])?==1;
+ let(_,_,prior)=rolling_meta(&tx)?;let stream=load_rolling(&tx,m,at)?;prune_rolling(&tx,at)?;
+ let record=json!({"version":STREAM_VERSION,"kind":if created{"STREAM_INITIALIZED"}else{"STREAM_RESUMED"},"rowid":m.rowid,"observedAtMs":at,"previousPersistedAtMs":prior,"restoredFacts":stream.retained(),"downtimeTransitionsReconstructed":false,"state":stream.summary(),"executionReady":false});
+ record_rolling_idle(&tx,at,m.rowid,"START",&record)?;tx.commit()?;log(record);Ok(stream)
+}
+fn publish_transitions(changes:&[Value],through:i64){
+ let at=now();
+ for change in changes{
+  let observed=change["observedAtMs"].as_i64().unwrap_or(at);
+  log(json!({"version":STREAM_VERSION,"status":"STREAM_TRANSITION","committedThroughRowid":through,"publishedAtMs":at,"admissionToPublishMs":at.saturating_sub(observed),"transition":change,"executionReady":false}));
+ }
+}
 fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
- let mut db=warm(root,true)?;let reader=Reader::open(dir)?;let mut src=source(dir)?;let start=Instant::now();let mut cache=Cache::new();let mut processed=0i64;let mut batches=0u64;let mut max_ms=0u128;let mut last_log=Instant::now();let initial=meta(&db)?;check_source(dir,&initial,&reader)?;parity_gate(root,&initial)?;
+ let mut db=warm(root,true)?;let reader=Reader::open(dir)?;let mut src=source(dir)?;let start=Instant::now();let mut cache=Cache::new();let mut processed=0i64;let mut batches=0u64;let mut max_ms=0u128;let mut last_log=Instant::now();let initial=meta(&db)?;check_source(dir,&initial,&reader)?;parity_gate(root,&initial)?;let mut rolling=init_rolling(&mut db,&initial)?;
  log(json!({"version":VERSION,"status":"STARTED_OR_RESUMED","rowid":initial.rowid,"seedRowid":initial.seed,"events":initial.events,"rssBytes":rss()}));
  while seconds==0||start.elapsed().as_secs()<seconds{
   let m=meta(&db)?;let tx=src.transaction()?;let(c,h,s,high)=head(&tx)?;require(s==m.source&&c>=m.cursor&&high>=m.rowid,"source regression")?;
@@ -181,7 +227,16 @@ fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
   require(reader.hash_at(c)?.as_deref()==Some(h.as_str()),"live archive checkpoint mismatch")?;
   let sql=format!("{SQL} WHERE t.rowid>?1 AND t.rowid<=?2 ORDER BY t.rowid LIMIT ?3");
   let mut rows=vec![];{let mut stmt=tx.prepare(&sql)?;let mut rs=stmt.query(params![m.rowid,high,PAGE])?;while let Some(r)=rs.next()?{rows.push(trade(r,c)?);}}tx.commit()?;
-  if rows.is_empty(){thread::sleep(Duration::from_millis(250));continue}
+  if rows.is_empty(){
+   let at=now();let mut changes=vec![];let expired=rolling.advance(at,&mut changes)?;
+   if expired>0||!changes.is_empty(){
+    let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;require(meta(&tx)?.rowid==m.rowid,"second state writer or cursor changed")?;prune_rolling(&tx,at)?;
+    if !changes.is_empty(){record_rolling_idle(&tx,at,m.rowid,"EXPIRY",&json!({"version":STREAM_VERSION,"transitions":changes,"state":rolling.summary()}))?;}
+    tx.commit()?;publish_transitions(&changes,m.rowid);
+   }
+   if last_log.elapsed().as_secs()>=5{log(json!({"status":"STREAM_IDLE","rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"rolling":rolling.summary(),"rssBytes":rss()}));last_log=Instant::now();}
+   thread::sleep(Duration::from_millis(250));continue
+  }
   require(fs::metadata(root.join("wallet-state.sqlite-wal")).map(|x|x.len()).unwrap_or(0)<=1024*1024*1024,"warm WAL budget exceeded; stop and checkpoint")?;
   let begin=Instant::now();let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let current=meta(&tx)?;require(current.rowid==m.rowid,"second state writer or cursor changed")?;
   let rev=current.rev+1;let mut groups=BTreeMap::<Key,(Group,bool)>::new();let mut q=HashMap::new();let mut bytes=0usize;
@@ -196,7 +251,23 @@ fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
    }
    let(g,_)=groups.get_mut(&r.key).unwrap();let old=g.estimated_bytes();g.apply(r)?;let new=g.estimated_bytes();bytes=bytes.saturating_sub(old).saturating_add(new);require(new<=MAX_GROUP_BYTES&&bytes<=MAX_BATCH_BYTES,"hot group/batch budget exceeded")?;
   }
-  let summary=observe(&rows,&q)?;let mut dirty_delta=BTreeMap::<String,i64>::new();
+  // Existing per-page result is retained solely as a reference diagnostic.
+  // The live stream admits each event into persistent rolling windows.
+  let mut summary=observe(&rows,&q)?;let at=now();let mut changes=vec![];
+  rolling.advance(at,&mut changes)?;prune_rolling(&tx,at)?;
+  let(mut fresh,mut known,mut stale)=(0usize,0usize,0usize);
+  {let mut insert=tx.prepare_cached("INSERT INTO rolling_facts(rowid,stamp,body) VALUES(?1,?2,?3)")?;
+   for row in &rows{
+    if let Some(fact)=RollingFact::from_trade(row,at,q.get(&row.key.wallet)){
+     fresh+=1;known+=usize::from(fact.known);stale+=usize::from(fact.stale);
+     let b=serde_json::to_vec(&fact)?;require(b.len()<=8192,"rolling fact exceeds budget")?;
+     insert.execute(params![fact.rowid,fact.stamp(),b])?;rolling.admit(fact,at,&mut changes)?;
+    }
+   }
+  }
+  let entries=changes.iter().filter(|x|x["kind"]=="CONVERGENCE_ENTER").count();let exits=changes.len()-entries;
+  summary["rolling"]=json!({"version":STREAM_VERSION,"admittedEvents":fresh,"historicalOrStaleEvents":rows.len()-fresh,"knownEvents":known,"staleQualityEvents":stale,"convergenceEntries":entries,"convergenceExits":exits,"transitions":changes,"state":rolling.summary(),"qualityContext":"PINNED_PRE_BATCH_PUBLISHED_QUALITY","publication":"DURABLE_PAGE_COMMIT"});
+  let mut dirty_delta=BTreeMap::<String,i64>::new();
   for(k,(g,was))in &groups{put_group(&tx,k,g,rev)?;*dirty_delta.entry(k.wallet.clone()).or_default()+=i64::from(g.status==Status::Dirty)-i64::from(*was);}
   for(w,d)in dirty_delta{
    let excluded=(w==MAYHEM).then_some("DOCUMENTED_MAYHEM_VAULT");
@@ -208,12 +279,12 @@ fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
   let retained:i64=tx.query_row("SELECT count(*) FROM batches",[],|r|r.get(0))?;require(retained<100_000,"shadow batch journal cap reached; archive explicitly")?;
   let body=serde_json::to_vec(&summary)?;require(body.len()<=16*1024*1024,"observation artifact cap exceeded")?;
   tx.execute("INSERT INTO batches VALUES(?1,?2,?3,?4,?5,?6,?7)",params![end,m.rowid,c,h,n,rev,body])?;
-  tx.execute("UPDATE meta SET rowid_cursor=?1,receipt_cursor=?2,receipt_hash=?3,revision=?4,events=events+?5 WHERE id=1",params![end,c,h,rev,n])?;tx.commit()?;
+  tx.execute("UPDATE meta SET rowid_cursor=?1,receipt_cursor=?2,receipt_hash=?3,revision=?4,events=events+?5 WHERE id=1",params![end,c,h,rev,n])?;tx.commit()?;publish_transitions(&changes,end);
   for(k,(g,_))in groups{cache.put(k,g,rev)}
   processed+=n;batches+=1;max_ms=max_ms.max(begin.elapsed().as_millis());
-  if last_log.elapsed().as_secs()>=5{log(json!({"status":"PROGRESS","rowid":end,"sourceHighRowid":high,"rowidDistance":high-end,"invocationEvents":processed,"batches":batches,"cacheEntries":cache.data.len(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"lastFreshEvents":summary["freshEvents"],"lastConvergenceObservations":summary["convergenceObservations"]}));last_log=Instant::now();}
+  if last_log.elapsed().as_secs()>=5{log(json!({"status":"PROGRESS","rowid":end,"sourceHighRowid":high,"rowidDistance":high-end,"invocationEvents":processed,"batches":batches,"cacheEntries":cache.data.len(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"lastFreshEvents":summary["freshEvents"],"lastBatchConvergenceDiagnostic":summary["convergenceObservations"],"lastRollingEntries":entries,"lastRollingExits":exits,"rolling":rolling.summary()}));last_log=Instant::now();}
  }
- let m=meta(&db)?;log(json!({"version":VERSION,"status":"RUN_COMPLETE","rowid":m.rowid,"events":m.events,"invocationEvents":processed,"batches":batches,"elapsedMs":start.elapsed().as_millis(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"rpcRequests":0,"executionReady":false}));Ok(())
+ let m=meta(&db)?;log(json!({"version":VERSION,"status":"RUN_COMPLETE","rowid":m.rowid,"events":m.events,"invocationEvents":processed,"batches":batches,"elapsedMs":start.elapsed().as_millis(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"rolling":rolling.summary(),"rpcRequests":0,"executionReady":false}));Ok(())
 }
 fn repair_one(src:&Connection,db:&mut Connection)->Result<bool>{
  let item:Option<(Key,i64,Vec<u8>)>=db.query_row("SELECT wallet,mint,quote,rev,body FROM groups WHERE dirty=1 ORDER BY rev,wallet,mint,quote LIMIT 1",[],|r|Ok((Key{wallet:r.get(0)?,mint:r.get(1)?,quote:r.get(2)?},r.get(3)?,r.get(4)?))).optional()?;
@@ -258,6 +329,13 @@ fn status(dir:&Path,root:&Path)->Result<()>{
  require(chain==m.rowid,"batch terminal cursor mismatch")?;
  log(json!({"version":VERSION,"status":"STATE_STATUS","seedRowid":m.seed,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"canonicalPopulationExact":true,"wallets":wallets,"groups":groups,"dirtyGroups":dirty,"pendingQualityWallets":pending,"batches":n,"incrementalEvents":b,"batchCursorContinuous":true,"seedReportSha256":m.seed_hash,"warmBytes":fs::metadata(root.join("wallet-state.sqlite"))?.len(),"coverageComplete":false,"netProfitVerified":false,"statisticalEdgeVerified":false,"executionReady":false}));Ok(())
 }
+fn stream_status(dir:&Path,root:&Path,mint:Option<&str>,quote:&str)->Result<()>{
+ require(matches!(quote,"SOL"|"USDC"),"invalid quote")?;
+ let db=warm(root,false)?;db.execute_batch("BEGIN")?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
+ let(started,start_rowid,last)=rolling_meta(&db)?;let at=now();let stream=load_rolling(&db,&m,at)?;
+ let src=source(dir)?;let(_,_,_,high)=head(&src)?;require(high>=m.rowid,"source rowid regressed")?;
+ log(json!({"version":STREAM_VERSION,"status":"STREAM_STATUS","rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"firstStreamRowid":start_rowid,"startedAtMs":started,"lastPersistedAtMs":last,"warmupElapsedMs":at.saturating_sub(started),"rolling":stream.summary(),"token":mint.map(|x|stream.view(x,quote)),"scope":"AS_OF_QUERY_RECONSTRUCTION_OF_RETAINED_ADMITTED_FACTS","liveProcessVerified":false,"coverageComplete":false,"executionReady":false}));Ok(())
+}
 fn export(dir:&Path,root:&Path,sample:usize)->Result<()>{
  let db=warm(root,false)?;db.execute_batch("BEGIN")?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
  let mut out=BufWriter::with_capacity(256*1024,io::stdout().lock());
@@ -275,12 +353,13 @@ fn export(dir:&Path,root:&Path,sample:usize)->Result<()>{
 }
 fn main()->Result<()>{
  let a:Vec<String>=std::env::args().skip(1).collect();
- require(a.len()>=3,"usage: meme-wallet-hot seed DIRECTORY INDEX ROOT | run|maintain DIRECTORY ROOT [SECONDS=180;0=continuous] | status DIRECTORY ROOT | export DIRECTORY ROOT [SAMPLE=0]")?;
+ require(a.len()>=3,"usage: meme-wallet-hot seed DIRECTORY INDEX ROOT | run|maintain DIRECTORY ROOT [SECONDS=180;0=continuous] | status DIRECTORY ROOT | stream-status DIRECTORY ROOT [MINT [QUOTE=SOL]] | export DIRECTORY ROOT [SAMPLE=0]")?;
  let dir=PathBuf::from(&a[1]).canonicalize()?;
  match a[0].as_str(){
   "seed" if a.len()==4=>seed(&dir,&PathBuf::from(&a[2]).canonicalize()?,&PathBuf::from(&a[3])),
   "run"|"maintain" if a.len()<=4=>{let root=PathBuf::from(&a[2]).canonicalize()?;let seconds=a.get(3).map(|x|x.parse::<u64>()).transpose()?.unwrap_or(180);require(seconds<=86400,"duration out of bounds")?;if a[0]=="run"{run(&dir,&root,seconds)}else{maintain(&dir,&root,seconds)}},
   "status" if a.len()==3=>status(&dir,&PathBuf::from(&a[2]).canonicalize()?),
+  "stream-status" if a.len()<=5=>stream_status(&dir,&PathBuf::from(&a[2]).canonicalize()?,a.get(3).map(String::as_str),a.get(4).map(String::as_str).unwrap_or("SOL")),
   "export" if a.len()<=4=>{let n=a.get(3).map(|x|x.parse::<usize>()).transpose()?.unwrap_or(0);require(n<=128,"sample cap exceeded")?;export(&dir,&PathBuf::from(&a[2]).canonicalize()?,n)},
   _=>Err("invalid command".into())
  }
