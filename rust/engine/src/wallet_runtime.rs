@@ -223,7 +223,8 @@ const ROLLING_SCHEMA:&str="
 CREATE TABLE IF NOT EXISTS rolling_meta(id INTEGER PRIMARY KEY CHECK(id=1),version TEXT NOT NULL,started_at INTEGER NOT NULL,start_rowid INTEGER NOT NULL,last_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS rolling_facts(rowid INTEGER PRIMARY KEY,stamp INTEGER NOT NULL,body BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS rolling_expiry ON rolling_facts(stamp);
-CREATE TABLE IF NOT EXISTS rolling_idle(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,rowid_cursor INTEGER NOT NULL,kind TEXT NOT NULL,body BLOB NOT NULL);";
+CREATE TABLE IF NOT EXISTS rolling_idle(id INTEGER PRIMARY KEY,at INTEGER NOT NULL,rowid_cursor INTEGER NOT NULL,kind TEXT NOT NULL,body BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS batch_archives(first_rowid INTEGER PRIMARY KEY,last_rowid INTEGER NOT NULL,batches INTEGER NOT NULL,events INTEGER NOT NULL,sha256 TEXT NOT NULL,bytes INTEGER NOT NULL,file TEXT NOT NULL UNIQUE);";
 fn rolling_meta(db:&Connection)->Result<(i64,i64,i64)>{
  let(v,started,rowid,last):(String,i64,i64,i64)=db.query_row("SELECT version,started_at,start_rowid,last_at FROM rolling_meta WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
  require(v==STREAM_VERSION&&started>0&&last>=started&&rowid>=0,"invalid rolling metadata")?;Ok((started,rowid,last))
@@ -238,6 +239,60 @@ fn load_rolling(db:&Connection,m:&Meta,at:i64)->Result<Rolling>{
   stream.restore(fact,at)?;
  }
  Ok(stream)
+}
+// Archive old immutable observation batches, never ledger/lot state.
+const ARCHIVE_TRIGGER:i64=8192;
+const ARCHIVE_PAGE:i64=256;
+const ARCHIVE_BYTES:i64=8*1024*1024*1024;
+fn archive_batches(root:&Path,db:&mut Connection)->Result<bool>{
+ let exists:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='batch_archives'",[],|r|r.get(0))?;
+ if exists==0{return Ok(false)}
+ let n:i64=db.query_row("SELECT count(*) FROM batches",[],|r|r.get(0))?;if n<ARCHIVE_TRIGGER{return Ok(false)}
+ // Read immutable prefix without holding a writer lock during filesystem I/O.
+ let mut records=vec![];let mut size=0usize;
+ {let mut stmt=db.prepare("SELECT from_rowid,through_rowid,receipt_cursor,receipt_hash,events,revision,summary FROM batches ORDER BY through_rowid LIMIT ?1")?;let mut rs=stmt.query([ARCHIVE_PAGE])?;
+ while let Some(r)=rs.next()?{
+  let body:Vec<u8>=r.get(6)?;size+=body.len();if size>32*1024*1024&&!records.is_empty(){break}
+  records.push(json!({"fromRowid":r.get::<_,i64>(0)?,"throughRowid":r.get::<_,i64>(1)?,"receiptCursor":r.get::<_,i64>(2)?,"receiptHash":r.get::<_,String>(3)?,"events":r.get::<_,i64>(4)?,"revision":r.get::<_,i64>(5)?,"summary":serde_json::from_slice::<Value>(&body)?}));
+ }}
+ if records.is_empty(){return Ok(false)}
+ let first=records[0]["fromRowid"].as_i64().unwrap();let mut last=first;let mut events=0i64;
+ for r in &records{require(r["fromRowid"].as_i64()==Some(last),"archive cursor discontinuity")?;last=r["throughRowid"].as_i64().unwrap();events+=r["events"].as_i64().unwrap();}
+ let bytes=serde_json::to_vec(&records)?;let digest=hash(&bytes);let nbytes=bytes.len() as i64;
+ let archived:i64=db.query_row("SELECT coalesce(sum(bytes),0) FROM batch_archives",[],|r|r.get(0))?;
+ require(archived+nbytes<=ARCHIVE_BYTES,"archive disk budget reached; retain existing state and rotate explicitly")?;
+ let dir=root.join("batch-archive");fs::create_dir_all(&dir)?;require(fs::symlink_metadata(&dir)?.file_type().is_dir(),"unsafe archive directory")?;
+ let name=format!("batches-{first}-{last}-{digest}.json");let dest=dir.join(&name);
+ if dest.exists(){require(fs::symlink_metadata(&dest)?.file_type().is_file()&&hash(&fs::read(&dest)?)==digest,"existing archive collision")?;}else{
+  let tmp=dir.join(format!(".tmp-{}-{}",std::process::id(),now()));let mut f=fs::OpenOptions::new().create_new(true).write(true).open(&tmp)?;
+  f.write_all(&bytes)?;f.sync_all()?;fs::hard_link(&tmp,&dest)?;fs::remove_file(&tmp)?;
+ }
+ File::open(&dir)?.sync_all()?;File::open(root)?.sync_all()?;
+ let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+ let previous:Option<i64>=tx.query_row("SELECT max(last_rowid) FROM batch_archives",[],|r|r.get(0))?;
+ require(first==previous.unwrap_or(meta(&tx)?.seed),"archive prefix not contiguous")?;
+ let(count,sum):(i64,i64)=tx.query_row("SELECT count(*),coalesce(sum(events),0) FROM batches WHERE through_rowid>?1 AND through_rowid<=?2",params![first,last],|r|Ok((r.get(0)?,r.get(1)?)))?;
+ require(count==records.len() as i64&&sum==events,"archive source changed")?;
+ tx.execute("INSERT INTO batch_archives VALUES(?1,?2,?3,?4,?5,?6,?7)",params![first,last,count,events,digest,nbytes,name])?;
+ require(tx.execute("DELETE FROM batches WHERE through_rowid>?1 AND through_rowid<=?2",params![first,last])?==count as usize,"archive deletion count mismatch")?;tx.commit()?;
+ log(json!({"status":"BATCH_ARCHIVED","firstRowid":first,"lastRowid":last,"batches":count,"events":events,"bytes":nbytes,"sha256":digest}));Ok(true)
+}
+fn archived_prefix(root:&Path,db:&Connection,seed:i64)->Result<(i64,i64,i64,i64)>{
+ let exists:i64=db.query_row("SELECT count(*) FROM sqlite_master WHERE type='table' AND name='batch_archives'",[],|r|r.get(0))?;
+ if exists==0{return Ok((seed,0,0,0))}
+ let(mut chain,mut batches,mut events,mut bytes)=(seed,0i64,0i64,0i64);
+ let mut stmt=db.prepare("SELECT first_rowid,last_rowid,batches,events,sha256,bytes,file FROM batch_archives ORDER BY first_rowid")?;let mut rs=stmt.query([])?;
+ while let Some(r)=rs.next()?{
+  let first:i64=r.get(0)?;let last:i64=r.get(1)?;let count:i64=r.get(2)?;let n:i64=r.get(3)?;let digest:String=r.get(4)?;let size:i64=r.get(5)?;let name:String=r.get(6)?;
+  require(first==chain&&last>first&&count>0&&n>0&&size>0&&size<=64*1024*1024&&name==format!("batches-{first}-{last}-{digest}.json"),"archive manifest invalid")?;
+  let p=root.join("batch-archive").join(name);require(fs::symlink_metadata(&p)?.file_type().is_file()&&fs::metadata(&p)?.len()==size as u64,"archive file missing or changed size")?;
+  let data=fs::read(p)?;require(hash(&data)==digest,"archive hash mismatch")?;
+  let rows:Vec<Value>=serde_json::from_slice(&data)?;let(mut cursor,mut sum)=(first,0i64);
+  for x in &rows{require(x["fromRowid"].as_i64()==Some(cursor),"archived batch gap")?;let next=x["throughRowid"].as_i64().ok_or("missing archive cursor")?;require(next>cursor,"archive cursor regressed")?;cursor=next;sum+=x["events"].as_i64().ok_or("missing archived count")?;}
+  require(cursor==last&&sum==n&&rows.len()==count as usize,"archive population mismatch")?;
+  chain=last;batches+=count;events+=n;bytes+=size;
+ }
+ Ok((chain,batches,events,bytes))
 }
 fn prune_rolling(db:&Connection,at:i64)->Result<()>{
  db.execute("DELETE FROM rolling_facts WHERE stamp<=?1",[at-WINDOWS[5]])?;
@@ -304,18 +359,19 @@ pub fn run(dir:&Path,root:&Path,seconds:u64,monitor:Monitor,stop:Option<watch::R
   // The live stream admits each event into persistent rolling windows.
   let mut summary=observe(&rows,&q)?;let mut p=monitor.0.published.lock().unwrap_or_else(|p|p.into_inner());p.updated=0;let rolling=p.rolling.as_mut().ok_or("missing rolling state")?;let at=now();let mut changes=vec![];
   rolling.advance(at,&mut changes)?;prune_rolling(&tx,at)?;
-  let(mut fresh,mut known,mut stale)=(0usize,0usize,0usize);
+  let(mut fresh,mut known,mut stale)=(0usize,0usize,0usize);let mut receipt_ages=vec![];let mut chain_ages=vec![];
   {let mut insert=tx.prepare_cached("INSERT INTO rolling_facts(rowid,stamp,body) VALUES(?1,?2,?3)")?;
    for row in &rows{
     if let Some(fact)=RollingFact::from_trade(row,at,q.get(&row.key.wallet)){
-     fresh+=1;known+=usize::from(fact.known);stale+=usize::from(fact.stale);
+     fresh+=1;receipt_ages.push(at-fact.received);chain_ages.push(at-fact.chain);known+=usize::from(fact.known);stale+=usize::from(fact.stale);
      let b=serde_json::to_vec(&fact)?;require(b.len()<=8192,"rolling fact exceeds budget")?;
      insert.execute(params![fact.rowid,fact.stamp(),b])?;rolling.admit(fact,at,&mut changes)?;
     }
    }
   }
   let entries=changes.iter().filter(|x|x["kind"]=="CONVERGENCE_ENTER").count();let exits=changes.len()-entries;
-  summary["rolling"]=json!({"version":STREAM_VERSION,"admittedEvents":fresh,"historicalOrStaleEvents":rows.len()-fresh,"knownEvents":known,"staleQualityEvents":stale,"convergenceEntries":entries,"convergenceExits":exits,"transitions":changes,"state":rolling.summary(),"qualityContext":"PINNED_PRE_BATCH_PUBLISHED_QUALITY","publication":"DURABLE_PAGE_COMMIT"});
+  let ages=|xs:&mut Vec<i64>|->Value{xs.sort_unstable();if xs.is_empty(){Value::Null}else{json!({"samples":xs.len(),"p50":xs[xs.len()/2],"p95":xs[(xs.len()-1)*95/100],"max":xs[xs.len()-1]})}};let receipt_age=ages(&mut receipt_ages);let chain_age=ages(&mut chain_ages);
+  summary["rolling"]=json!({"version":STREAM_VERSION,"admittedEvents":fresh,"historicalOrStaleEvents":rows.len()-fresh,"knownEvents":known,"staleQualityEvents":stale,"convergenceEntries":entries,"convergenceExits":exits,"transitions":changes,"state":rolling.summary(),"receiptToAdmissionMs":receipt_age,"chainToAdmissionMs":chain_age,"qualityContext":"PINNED_PRE_BATCH_PUBLISHED_QUALITY","publication":"DURABLE_PAGE_COMMIT"});
   let mut dirty_delta=BTreeMap::<String,i64>::new();
   for(k,(g,was))in &groups{put_group(&tx,k,g,rev)?;*dirty_delta.entry(k.wallet.clone()).or_default()+=i64::from(g.status==Status::Dirty)-i64::from(*was);}
   for(w,d)in dirty_delta{
@@ -332,7 +388,7 @@ pub fn run(dir:&Path,root:&Path,seconds:u64,monitor:Monitor,stop:Option<watch::R
   let rolling_summary=rolling.summary();p.rowid=end;p.high=high;p.events=m.events+n;p.updated=at;p.cache_bytes=cache.bytes;drop(p);publish_transitions(&changes,end);
   for(k,(g,_))in groups{cache.put(k,g,rev)}
   processed+=n;batches+=1;max_ms=max_ms.max(begin.elapsed().as_millis());
-  if last_log.elapsed().as_secs()>=5{log(json!({"status":"PROGRESS","rowid":end,"sourceHighRowid":high,"rowidDistance":high-end,"invocationEvents":processed,"batches":batches,"cacheEntries":cache.data.len(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"lastFreshEvents":summary["freshEvents"],"lastBatchConvergenceDiagnostic":summary["convergenceObservations"],"lastRollingEntries":entries,"lastRollingExits":exits,"rolling":rolling_summary}));last_log=Instant::now();}
+  if last_log.elapsed().as_secs()>=5{log(json!({"status":"PROGRESS","rowid":end,"sourceHighRowid":high,"rowidDistance":high-end,"invocationEvents":processed,"batches":batches,"cacheEntries":cache.data.len(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"lastFreshEvents":summary["freshEvents"],"lastBatchConvergenceDiagnostic":summary["convergenceObservations"],"lastRollingEntries":entries,"lastRollingExits":exits,"receiptToAdmissionMs":receipt_age,"chainToAdmissionMs":chain_age,"rolling":rolling_summary}));last_log=Instant::now();}
  }
  let m=meta(&db)?;let rolling_summary=monitor.0.published.lock().unwrap_or_else(|p|p.into_inner()).rolling.as_ref().map(Rolling::summary);log(json!({"version":VERSION,"status":"RUN_COMPLETE","rowid":m.rowid,"events":m.events,"invocationEvents":processed,"batches":batches,"elapsedMs":start.elapsed().as_millis(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"rolling":rolling_summary,"rpcRequests":0,"executionReady":false}));Ok(())
 }
@@ -359,12 +415,12 @@ fn quality_one(db:&mut Connection)->Result<bool>{
 pub fn maintain(dir:&Path,root:&Path,seconds:u64,monitor:Monitor,stop:Option<watch::Receiver<bool>>)->Result<()>{
  let _alive=Alive::new(&monitor.0.maintenance_alive);let mut draining:Option<Instant>=None;
  let mut db=warm(root,true)?;let src=source(dir)?;let reader=Reader::open(dir)?;let m=meta(&db)?;check_source(dir,&m,&reader)?;parity_gate(root,&m)?;
- let start=Instant::now();let mut last=Instant::now();let(mut repaired,mut quality_updates)=(0u64,0u64);
+ let start=Instant::now();let mut last=Instant::now();let mut archive_check=Instant::now();let(mut repaired,mut quality_updates)=(0u64,0u64);
  while seconds==0||start.elapsed().as_secs()<seconds{
   if stopped(stop.as_ref())&&draining.is_none(){draining=Some(Instant::now());}
   if draining.is_some_and(|t|t.elapsed()>=Duration::from_secs(30)){break}
   let r=repair_one(&src,&mut db)?;repaired+=u64::from(r);
-  let mut q=0;for _ in 0..32{if quality_one(&mut db)?{q+=1}else{break}}quality_updates+=q;monitor.0.maintenance_at.store(now(),Ordering::Release);monitor.0.quality_updates.store(quality_updates,Ordering::Relaxed);monitor.0.repairs.store(repaired,Ordering::Relaxed);
+  let mut q=0;for _ in 0..32{if quality_one(&mut db)?{q+=1}else{break}}quality_updates+=q;if archive_check.elapsed()>=Duration::from_secs(10){archive_batches(root,&mut db)?;archive_check=Instant::now();}monitor.0.maintenance_at.store(now(),Ordering::Release);monitor.0.quality_updates.store(quality_updates,Ordering::Relaxed);monitor.0.repairs.store(repaired,Ordering::Relaxed);
   if last.elapsed().as_secs()>=5{log(json!({"status":"MAINTENANCE_PROGRESS","repaired":repaired,"qualityUpdates":quality_updates,"rssBytes":rss()}));last=Instant::now();}
   if !r&&q==0{if draining.is_some(){break}thread::sleep(Duration::from_millis(250))}
  }
@@ -378,9 +434,9 @@ fn status(dir:&Path,root:&Path)->Result<()>{
  let(n,b):(i64,i64)=db.query_row("SELECT count(*),coalesce(sum(events),0) FROM batches",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
  let canonical:i64=src.query_row("SELECT count(*) FROM trade WHERE rowid<=?1",[m.rowid],|r|r.get(0))?;
  require(canonical==m.events&&dirty==actual_dirty,"warm population or dirty count mismatch")?;
- let mut chain=m.seed;{let mut q=db.prepare("SELECT from_rowid,through_rowid FROM batches ORDER BY through_rowid")?;let mut rs=q.query([])?;while let Some(r)=rs.next()?{require(r.get::<_,i64>(0)?==chain,"batch cursor discontinuity")?;chain=r.get(1)?;}}
- require(chain==m.rowid,"batch terminal cursor mismatch")?;
- log(json!({"version":VERSION,"status":"STATE_STATUS","seedRowid":m.seed,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"canonicalPopulationExact":true,"wallets":wallets,"groups":groups,"dirtyGroups":dirty,"pendingQualityWallets":pending,"batches":n,"incrementalEvents":b,"batchCursorContinuous":true,"seedReportSha256":m.seed_hash,"warmBytes":fs::metadata(root.join("wallet-state.sqlite"))?.len(),"coverageComplete":false,"netProfitVerified":false,"statisticalEdgeVerified":false,"executionReady":false}));Ok(())
+ let(mut chain,archived_batches,archived_events,archived_bytes)=archived_prefix(root,&db,m.seed)?;{let mut q=db.prepare("SELECT from_rowid,through_rowid FROM batches ORDER BY through_rowid")?;let mut rs=q.query([])?;while let Some(r)=rs.next()?{require(r.get::<_,i64>(0)?==chain,"batch cursor discontinuity")?;chain=r.get(1)?;}}
+ require(chain==m.rowid&&b+archived_events==m.events-src.query_row("SELECT count(*) FROM trade WHERE rowid<=?1",[m.seed],|r|r.get::<_,i64>(0))?,"batch terminal cursor or event count mismatch")?;
+ log(json!({"version":VERSION,"status":"STATE_STATUS","seedRowid":m.seed,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"canonicalPopulationExact":true,"wallets":wallets,"groups":groups,"dirtyGroups":dirty,"pendingQualityWallets":pending,"batches":n+archived_batches,"activeBatches":n,"archivedBatches":archived_batches,"archiveBytes":archived_bytes,"incrementalEvents":b+archived_events,"batchCursorContinuous":true,"seedReportSha256":m.seed_hash,"warmBytes":fs::metadata(root.join("wallet-state.sqlite"))?.len(),"coverageComplete":false,"netProfitVerified":false,"statisticalEdgeVerified":false,"executionReady":false}));Ok(())
 }
 fn stream_status(dir:&Path,root:&Path,mint:Option<&str>,quote:&str)->Result<()>{
  require(matches!(quote,"SOL"|"USDC"),"invalid quote")?;
