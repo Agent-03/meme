@@ -1,0 +1,15 @@
+# Category 5 operational integration — incremental wallet observer
+
+Revised Category 5 research scope: validated 5.1–5.12, complete 5.13 after operational test. Seed from the validated 376,635-address quality refresh, keeping the independent original cohort and all accounting artifacts untouched.
+
+The sidecar reads the existing Rust canonical projection, discovers new rows by monotonically inserted trade rowid, uses the existing mint index to rebuild only dirty wallet/mint/quote histories, checks previous group FIFO outcomes, conserves new flows, recomputes historical conditional profitability and capital deployment, and adds new addresses. Late/same-slot events rebuild their group rather than append an incorrect FIFO sequence. Unchanged groups are not replayed. Seed compressed profile artifacts and immutable derived patch journal are not another raw database. No RPC or source writes.
+
+Quality activation is separate: publish the refresh, take a new local projection anchor, use changed quality only in subsequent slot windows. Existing quality applies to earlier windows. Resume from hash-linked journal records, not a new start position. OS flock prevents concurrent writers, immutable hard-link publication prevents overwrite. Journal bounded at 2 GiB / 100,000 records; stop explicitly at cap, archive/rotation policy is manual. The initial load reads compressed seed profiles once per invocation. Runtime bounds: 2M mint rows and 500k relevant history rows per refresh, 64 MiB record, configured row batch. Refuse rather than skip rows. For initial test use 2,000 row batches and 24 windows, then resume the same directory for 12 windows while collector remains ON. The audit replays the journal, checks row counts, flow conservation, activation and window continuity. It is not cryptographic authentication of historical source mutations or full network coverage.
+
+Usage:
+bash scripts/category5-wallet-service.sh run DIRECTORY INDEX ROOT 24 8 2000 5 120
+bash scripts/category5-wallet-service.sh run DIRECTORY INDEX ROOT 12 8 2000 5 120
+bash scripts/category5-wallet-service.sh audit DIRECTORY INDEX ROOT
+Continuous operator mode: same run command with windows=0 and max polls=0; stop SIGINT/TERM. No auto-install of a daemon or changes to collector. The operator may supervise the wrapper with systemd after validation.
+
+Important limitations: incremental quality updates exact observed FIFO returns, counts, quote flow and mean buy size. Rich behavioral fingerprint (modal size, entry timing, frequency, holding summaries) remains the dated seed profile until another full capture; new addresses have no such historical fingerprint yet. Actual wallet balances, ownership, automation truth, complete native accounting, independent performance, and tradable edge are not verified. Projection lag is local, not Solana network latency. Gaps while collector is off are not silently filled, and empty windows are not proof of no network trades. Bounded refresh may lag the source under heavy volume, so measure backlog and service resource cost. AWS tests and real resume/audit pending; never mark execution-ready.
