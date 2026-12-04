@@ -5,3 +5,7 @@ Builds on validated trading intelligence V1 without changing the quality index o
 Run: node scripts/category5-prospective-monitor.mjs DIRECTORY INDEX NEW_ROOT 32 12 10 60
 
 AWS tests and real session validation pending.
+
+## Catch-up scheduler
+
+First live 12-window session validated 8,625 observations and 19 convergence observations. Its projection-relative lag grew from 17 to 258 slots because one 32-slot window was processed per 10-second cycle. The revised scheduler drains ready windows without a full idle sleep (25 ms cooperative yield after each successful read, full poll interval only when no window is ready). Each immutable window records projection-relative lag and eligible-window backlog; the session records idle polls, caught-up windows, and maximum and last observed lag. Same fixed slot membership and evidence gates; no network-head or end-to-end execution latency claim. Validate using the existing index and a new bounded live session. AWS validation of the scheduler pending.

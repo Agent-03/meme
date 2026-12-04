@@ -17,6 +17,18 @@ export function nextWindow(previousUpper,latestSlot,width,lag){
  assert(safe(upper),'slot overflow');
  return latestSlot>=upper+lag?{lower,upper}:null;
 }
+// Lag is relative to the retained canonical projection, never a claim of
+// network finality or current chain head.
+export function windowTiming(upper,latestSlot,width,lag){
+ assert([upper,latestSlot,width,lag].every(safe)&&width>0&&lag>0&&latestSlot>=upper+lag,'window not eligible');
+ const projectionLagSlots=latestSlot-upper;
+ const pendingEligibleWindows=Math.floor((projectionLagSlots-lag)/width);
+ return {projectionLagSlots,pendingEligibleWindows,caughtUpAtRead:pendingEligibleWindows===0};
+}
+export function monitorDelayMs(processed,pollSeconds){
+ assert(typeof processed==='boolean'&&safe(pollSeconds)&&pollSeconds>=5,'invalid polling cadence');
+ return processed?25:pollSeconds*1000;
+}
 export function compactQuality(p){
  return {wallet:p.wallet,excludedRole:p.excludedRole,quotes:Object.fromEntries(Object.entries(p.quotes??{}).map(([q,x])=>[q,{tier:x.tier,meanBuyEventRaw:x.meanBuyEventRaw,matchedSales:x.matchedSales,matchedFraction:x.matchedFraction,conditionalGrossReturn:x.conditionalGrossReturn}])),nativeEvidence:p.nativeEvidence?{strict:p.nativeEvidence.strict,afterWindowFailedFeesLamports:p.nativeEvidence.afterWindowFailedFeesLamports}:null};
 }

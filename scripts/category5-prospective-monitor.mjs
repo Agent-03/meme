@@ -9,7 +9,7 @@ import {pipeline} from 'node:stream/promises';
 import {setTimeout as sleep} from 'node:timers/promises';
 import {DatabaseSync} from 'node:sqlite';
 import {VERSION,POLICY,observeWindow} from '../mi/wallet-trading-intelligence.mjs';
-import {MONITOR_VERSION,compactQuality,nextWindow,summarizeWindow} from '../mi/wallet-prospective-monitor.mjs';
+import {MONITOR_VERSION,compactQuality,nextWindow,summarizeWindow,windowTiming,monitorDelayMs} from '../mi/wallet-prospective-monitor.mjs';
 const need=(x,m)=>{if(!x)throw Error(m)};
 const read=p=>JSON.parse(fs.readFileSync(p,'utf8'));
 const sha=b=>createHash('sha256').update(b).digest('hex');
@@ -56,12 +56,12 @@ async function main(){
  need(!fs.existsSync(root)&&[source,index].every(x=>parent!==x&&!parent.startsWith(x+path.sep)),'new external monitoring directory required');
  const {r,reportHash,profiles}=await loadIndex(index);
  fs.mkdirSync(root,{mode:0o700});const db=new DatabaseSync(path.join(source,'meme-token-v1.sqlite'),{readOnly:true});
- let anchor,previous,completed=0,polls=0,late=0,events=0,candidates=0,empty=0,priorHash=null;
+ let anchor,previous,completed=0,polls=0,late=0,events=0,candidates=0,empty=0,priorHash=null,maxProjectionLagSlots=0,lastTiming=null,idlePolls=0,caughtUpWindows=0;
  try{
   db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000');
   anchor=query(db,source,r.snapshot,null,null,width,lag);
   need(anchor.latestSlot>r.snapshot.maxSlot&&anchor.observedAtMs>=r.createdAtMs,'quality index unavailable before anchor');
-  const plan={version:MONITOR_VERSION,scope:'PROSPECTIVE_LOCAL_PROJECTION_OBSERVATIONS',qualityIndex:index,qualityReportSha256:reportHash,qualitySha256:r.qualitySha256,qualityCreatedAtMs:r.createdAtMs,anchor,width,lag,windows,pollSeconds,maxPolls,knownProfiles:profiles.size,coverageComplete:false,executionReady:false};
+  const plan={version:MONITOR_VERSION,scope:'PROSPECTIVE_LOCAL_PROJECTION_OBSERVATIONS',qualityIndex:index,qualityReportSha256:reportHash,qualitySha256:r.qualitySha256,qualityCreatedAtMs:r.createdAtMs,anchor,width,lag,windows,pollSeconds,maxPolls,scheduling:'DRAIN_ELIGIBLE_WINDOWS_BEFORE_IDLE_SLEEP',knownProfiles:profiles.size,coverageComplete:false,executionReady:false};
   priorHash=write(path.join(root,'plan.json'),plan);
   console.log(JSON.stringify({plan:root,anchor,knownProfiles:profiles.size,width,lag,maxPolls},null,2));
   previous={...anchor,upper:anchor.latestSlot};
@@ -70,14 +70,17 @@ async function main(){
    const q=query(db,source,r.snapshot,previous,anchor,width,lag);
    if(q){
     const {rows,...metadata}=q,observed=observeWindow(rows,profiles,{lower:q.lower,upper:q.upper}),summary=summarizeWindow(observed,profiles),active=new Set(rows.map(x=>x.wallet)),known=[...active].filter(w=>profiles.has(w)).length;
-    const record={version:MONITOR_VERSION,sequence:completed+1,previousArtifactSha256:priorHash,qualityReportSha256:reportHash,...metadata,activeAddresses:active.size,knownAddresses:known,unknownAddresses:active.size-known,rawFlows:observed.rawFlows,...summary,coverageComplete:false,statisticalEdgeVerified:false,executionReady:false};
+    const timing=windowTiming(q.upper,q.latestSlot,width,lag);lastTiming=timing;maxProjectionLagSlots=Math.max(maxProjectionLagSlots,timing.projectionLagSlots);caughtUpWindows+=Number(timing.caughtUpAtRead);
+    const record={version:MONITOR_VERSION,sequence:completed+1,previousArtifactSha256:priorHash,qualityReportSha256:reportHash,...metadata,...timing,activeAddresses:active.size,knownAddresses:known,unknownAddresses:active.size-known,rawFlows:observed.rawFlows,...summary,coverageComplete:false,statisticalEdgeVerified:false,executionReady:false};
     priorHash=write(path.join(root,'window-'+String(++completed).padStart(4,'0')+'.json'),record);
     events+=summary.events;candidates+=summary.convergenceCandidates;empty+=Number(!rows.length);late+=q.lateInsidePreviouslySealedWindows;previous={...metadata};
-    console.log(JSON.stringify({window:completed,lower:q.lower,upper:q.upper,latestSlot:q.latestSlot,events:summary.events,knownAddresses:known,unknownAddresses:active.size-known,convergenceCandidates:summary.convergenceCandidates,nativeNegativeConvergenceCandidates:summary.nativeNegativeConvergenceCandidates,mixedFlowConvergenceCandidates:summary.mixedFlowConvergenceCandidates,lateInsidePreviouslySealedWindows:q.lateInsidePreviouslySealedWindows,artifactSha256:priorHash}));
-   }else if(polls%6===0)console.log(JSON.stringify({polls,completed,status:'WAITING_FOR_NEW_SLOT_WINDOW'}));
-   if(completed<windows&&polls<maxPolls)await sleep(pollSeconds*1000);
+    console.log(JSON.stringify({window:completed,lower:q.lower,upper:q.upper,latestSlot:q.latestSlot,...timing,events:summary.events,knownAddresses:known,unknownAddresses:active.size-known,convergenceCandidates:summary.convergenceCandidates,nativeNegativeConvergenceCandidates:summary.nativeNegativeConvergenceCandidates,mixedFlowConvergenceCandidates:summary.mixedFlowConvergenceCandidates,lateInsidePreviouslySealedWindows:q.lateInsidePreviouslySealedWindows,artifactSha256:priorHash}));
+   }else{idlePolls++;if(idlePolls%6===0)console.log(JSON.stringify({polls,completed,idlePolls,status:'WAITING_FOR_NEW_SLOT_WINDOW'}))}
+   // Drain all eligible windows at a bounded yield cadence. A successful
+   // window never incurs the full idle polling interval.
+   if(completed<windows&&polls<maxPolls)await sleep(monitorDelayMs(q!==null,pollSeconds));
   }
-  const report={version:MONITOR_VERSION,scope:'BOUNDED_PROSPECTIVE_LOCAL_PROJECTION_SESSION',anchor,completedWindows:completed,requestedWindows:windows,polls,events,convergenceObservations:candidates,emptyWindows:empty,lateRowsDetectedInsideSealedWindows:late,lastArtifactSha256:priorHash,qualityReportSha256:reportHash,status:completed===windows?'SESSION_WINDOW_TARGET_REACHED':'POLL_BUDGET_EXHAUSTED',coverageComplete:false,independentOwnershipVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,executionReady:false,rpcRequests:0,limitations:['Fixed nonoverlapping slot windows anchored after quality index load; 16-slot lag is a research default, not finality.','Late canonical arrivals are counted, not silently revised; no market coverage claim. A late row after the last checkpoint is not yet measured.','All token groups and candidate members retained; counts across windows are observations, not distinct token totals. Gross quality and conditional native context remain separate.','Bounded session uses one frozen index; no automatic refresh, perpetual production integration, or price-return study.']};
+  const report={version:MONITOR_VERSION,scope:'BOUNDED_PROSPECTIVE_LOCAL_PROJECTION_SESSION',anchor,completedWindows:completed,requestedWindows:windows,polls,idlePolls,caughtUpWindows,maxProjectionLagSlots,lastTiming,events,convergenceObservations:candidates,emptyWindows:empty,lateRowsDetectedInsideSealedWindows:late,lastArtifactSha256:priorHash,qualityReportSha256:reportHash,status:completed===windows?'SESSION_WINDOW_TARGET_REACHED':'POLL_BUDGET_EXHAUSTED',coverageComplete:false,independentOwnershipVerified:false,netProfitVerified:false,statisticalEdgeVerified:false,executionReady:false,rpcRequests:0,limitations:['Fixed nonoverlapping slot windows anchored after quality index load; 16-slot lag is a research default, not finality. Catch-up lag is measured against the canonical projection, not the network head. The observer drains eligible windows before sleeping.','Late canonical arrivals are counted, not silently revised; no market coverage claim. A late row after the last checkpoint is not yet measured.','All token groups and candidate members retained; counts across windows are observations, not distinct token totals. Gross quality and conditional native context remain separate.','Bounded session uses one frozen index; no automatic refresh, perpetual production integration, or price-return study.']};
   write(path.join(root,'report.json'),report);console.log(JSON.stringify(report,null,2));
  }finally{db.close()}
 }
