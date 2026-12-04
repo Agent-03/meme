@@ -37,6 +37,9 @@ struct Inner {
     tokens: Option<tokens::Monitor>,
     wallet: wallet_runtime::Monitor,
     wallet_directory: Option<std::path::PathBuf>,
+    participant: participant_runtime::Monitor,
+    participant_directory: Option<std::path::PathBuf>,
+    participant_gate: Arc<tokio::sync::Semaphore>,
     storage: Option<meme_storage::Handle>,
     storage_directory: std::path::PathBuf,
     activity_gate: Arc<tokio::sync::Semaphore>,
@@ -47,12 +50,13 @@ impl EngineState {
             .num_threads(config.compute_workers)
             .thread_name(|i| format!("meme-compute-{i}"))
             .build()?;
-        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), wallet:wallet_runtime::Monitor::new(storage.is_some()&&config.wallet_state_directory.is_some(),true),wallet_directory:config.wallet_state_directory.clone(), storage,storage_directory:config.storage_directory.clone(),activity_gate:Arc::new(tokio::sync::Semaphore::new(1)) }) })
+        Ok(Self { inner: Arc::new(Inner { started: Instant::now(), async_workers: config.async_workers, compute: Arc::new(compute), ingestion: ingestion::Monitor::with_hot_limits(config.live.as_ref(),config.hot_limits), tokens: storage.as_ref().map(|_|tokens::Monitor::default()), wallet:wallet_runtime::Monitor::new(storage.is_some()&&config.wallet_state_directory.is_some(),true),wallet_directory:config.wallet_state_directory.clone(),participant:participant_runtime::Monitor::default(),participant_directory:config.participant_state_directory.clone(),participant_gate:Arc::new(tokio::sync::Semaphore::new(1)), storage,storage_directory:config.storage_directory.clone(),activity_gate:Arc::new(tokio::sync::Semaphore::new(1)) }) })
     }
     pub fn compute(&self) -> Arc<rayon::ThreadPool> { Arc::clone(&self.inner.compute) }
     pub fn ingestion(&self) -> ingestion::Monitor { self.inner.ingestion.clone() }
     pub fn tokens(&self) -> Option<tokens::Monitor> { self.inner.tokens.clone() }
     pub fn wallet(&self)->wallet_runtime::Monitor{self.inner.wallet.clone()}
+    pub fn participant(&self)->participant_runtime::Monitor{self.inner.participant.clone()}
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -71,6 +75,7 @@ struct Status {
     coverage_complete: bool,
     token_index_healthy: bool,
     wallet_intelligence_enabled: bool,
+    participant_intelligence_enabled: bool,
     storage_enabled: bool,
     trading_enabled: bool,
     bandwidth_policy: &'static str,
@@ -92,6 +97,7 @@ async fn status(State(s): State<EngineState>) -> Json<Status> {
         coverage_complete: false,
         token_index_healthy: s.tokens().is_some_and(|m|m.status().healthy),
         wallet_intelligence_enabled:s.wallet().enabled(),
+        participant_intelligence_enabled:s.inner.participant_directory.is_some()&&s.inner.storage.is_some(),
         storage_enabled: s.inner.storage.as_ref().is_some_and(|h| h.status().metrics.healthy),
         trading_enabled: false,
         bandwidth_policy: "UNLIMITED_LOCAL",
@@ -166,6 +172,20 @@ async fn combined_market(State(s):State<EngineState>,axum::extract::Query(q):axu
   (ready,serde_json::json!({"mint":mint,"walletQuote":quote,"tokenIntelligence":token,"walletIntelligence":w,"componentsCurrent":ready,"sampleStartedAtMs":before,"sampleEndedAtMs":after,"atomicCrossComponentSnapshot":false,"coverageComplete":false,"executionReady":false}))
  }).await{Ok((ok,v))=>(if ok{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(v)),Err(_)=>unavailable("COMBINED_VIEW_FAILED")}
 }
+#[derive(serde::Deserialize)]
+struct ParticipantQuery{wallet:Option<String>,mint:Option<String>,limit:Option<usize>}
+async fn participant_read(s:EngineState,q:ParticipantQuery,route:u8)->(StatusCode,Json<serde_json::Value>){
+ let limit=q.limit.unwrap_or(20);
+ if !(1..=100).contains(&limit)||q.wallet.as_ref().is_some_and(|x|token_identity::key(x).is_none())||q.mint.as_ref().is_some_and(|x|token_identity::key(x).is_none())||match route{0=>q.wallet.is_some()||q.mint.is_some(),1=>q.wallet.is_none()||q.mint.is_some(),_=>q.mint.is_none()||q.wallet.is_some()}{return (StatusCode::BAD_REQUEST,Json(serde_json::json!({"error":"INVALID_PARTICIPANT_QUERY"})))}
+ let Some(root)=s.inner.participant_directory.clone()else{return unavailable("PARTICIPANT_INTELLIGENCE_DISABLED")};
+ let Ok(permit)=s.inner.participant_gate.clone().try_acquire_owned()else{return (StatusCode::TOO_MANY_REQUESTS,Json(serde_json::json!({"error":"PARTICIPANT_QUERY_BUSY"})))};
+ let dir=s.inner.storage_directory.clone();let health=s.participant().status();
+ let result=tokio::task::spawn_blocking(move||{let _permit=permit;let mut v=match route{0=>participant_runtime::status(&dir,&root,false)?,1=>participant_runtime::wallet(&root,&q.wallet.unwrap(),limit)?,_=>participant_runtime::token(&root,&q.mint.unwrap(),limit)?};v["workerHealth"]=health;Ok::<_,Box<dyn std::error::Error+Send+Sync>>(v)}).await;
+ match result{Ok(Ok(v))=>(StatusCode::OK,Json(v)),_=>unavailable("PARTICIPANT_READ_UNAVAILABLE")}
+}
+async fn participant_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){participant_read(s,ParticipantQuery{wallet:None,mint:None,limit:None},0).await}
+async fn participant_wallet(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<ParticipantQuery>)->(StatusCode,Json<serde_json::Value>){participant_read(s,q,1).await}
+async fn participant_token(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<ParticipantQuery>)->(StatusCode,Json<serde_json::Value>){participant_read(s,q,2).await}
 async fn token_status(State(s):State<EngineState>)->(StatusCode,Json<serde_json::Value>){
     match s.tokens(){Some(m)=>{let v=m.status();(if v.healthy{StatusCode::OK}else{StatusCode::SERVICE_UNAVAILABLE},Json(serde_json::json!(v)))},
         None=>(StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_OPEN"})))}
@@ -282,6 +302,9 @@ pub fn router(state: EngineState) -> Router {
         .route("/api/mi/wallet-intelligence",get(wallet_status))
         .route("/api/mi/wallets",get(wallet_profile))
         .route("/api/mi/market-intelligence",get(combined_market))
+        .route("/api/mi/participants/status",get(participant_status))
+        .route("/api/mi/participants",get(participant_wallet))
+        .route("/api/mi/participants/token",get(participant_token))
         .route("/api/mi/lifecycle/status",get(lifecycle_status))
         .route("/api/mi/lifecycle/registry",get(lifecycle_registry))
         .route("/api/mi/lifecycle/history",get(lifecycle_history))
