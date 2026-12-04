@@ -1,0 +1,285 @@
+//! Read-only canonical source -> Rust wallet state -> bounded hot cache + warm derived state.
+//! Standalone shadow binary; never participates in the collector's commit path.
+use meme_engine::wallet_hot_memory::{Group,Key,Trade,Status,Flow,Result,VERSION,MAYHEM,quality,require};
+use meme_storage::archive::live::{Reader,EvidenceRead};
+use rusqlite::{Connection,OpenFlags,OptionalExtension,TransactionBehavior,params};
+use serde_json::{Value,json};
+use sha2::{Sha256,Digest};
+use std::{collections::{BTreeMap,BTreeSet,HashMap},fs::{self,File},io::{self,BufWriter,Write},path::{Path,PathBuf},time::{Duration,Instant,SystemTime,UNIX_EPOCH},thread};
+const MAX_GROUP_BYTES:usize=32*1024*1024;
+const MAX_WALLET_BYTES:usize=128*1024*1024;
+const MAX_BATCH_BYTES:usize=256*1024*1024;
+const MAX_SEED_ROWS:i64=20_000_000;
+const CACHE_BYTES:usize=512*1024*1024;
+const CACHE_ENTRIES:usize=100_000;
+const PAGE:i64=2048;
+const SQL:&str="SELECT t.rowid,t.key,t.wallet,t.mint,t.quote_symbol,t.side,t.slot,t.chain_at,t.received,t.receipt_id,t.base_raw,t.quote_raw,e.signature,e.state,e.receipt_id,e.slot,e.chain_at,e.received,e.ordinal,t.ordinal,e.program,e.name FROM trade t LEFT JOIN event e ON e.key=t.key";
+const SCHEMA:&str="
+CREATE TABLE meta(id INTEGER PRIMARY KEY CHECK(id=1),version TEXT NOT NULL,source TEXT NOT NULL,seed_hash TEXT NOT NULL,seed_rowid INTEGER NOT NULL,rowid_cursor INTEGER NOT NULL,receipt_cursor INTEGER NOT NULL,receipt_hash TEXT NOT NULL,revision INTEGER NOT NULL,events INTEGER NOT NULL,seed_complete INTEGER NOT NULL);
+CREATE TABLE groups(wallet TEXT NOT NULL,mint TEXT NOT NULL,quote TEXT NOT NULL,rev INTEGER NOT NULL,dirty INTEGER NOT NULL,body BLOB NOT NULL,PRIMARY KEY(wallet,mint,quote)) WITHOUT ROWID;
+CREATE INDEX repair_queue ON groups(dirty,rev,wallet,mint,quote);
+CREATE TABLE wallets(wallet TEXT PRIMARY KEY,rev INTEGER NOT NULL,qrev INTEGER NOT NULL,pending INTEGER NOT NULL,dirty INTEGER NOT NULL,excluded TEXT,quality BLOB NOT NULL) WITHOUT ROWID;
+CREATE INDEX quality_queue ON wallets(pending,rev,wallet);
+CREATE TABLE batches(through_rowid INTEGER PRIMARY KEY,from_rowid INTEGER NOT NULL,receipt_cursor INTEGER NOT NULL,receipt_hash TEXT NOT NULL,events INTEGER NOT NULL,revision INTEGER NOT NULL,summary BLOB NOT NULL);
+PRAGMA application_id=1297241415; PRAGMA user_version=1;";
+fn now()->i64{SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64}
+fn rss()->Option<u64>{fs::read_to_string("/proc/self/status").ok()?.lines().find(|l|l.starts_with("VmRSS:"))?.split_whitespace().nth(1)?.parse::<u64>().ok().map(|n|n*1024)}
+fn hash(b:&[u8])->String{hex::encode(Sha256::digest(b))}
+fn raw(s:String)->Result<u64>{let n=s.parse::<u64>()?;require(n>0&&n.to_string()==s,"invalid canonical amount")?;Ok(n)}
+fn log(v:Value){println!("{}",v)}
+fn source(dir:&Path)->Result<Connection>{
+ let p=dir.join("meme-token-v1.sqlite");require(fs::symlink_metadata(&p)?.file_type().is_file(),"unsafe source projection")?;
+ let db=Connection::open_with_flags(p,OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+ db.busy_timeout(Duration::from_secs(5))?;db.execute_batch("PRAGMA query_only=ON; PRAGMA temp_store=FILE; PRAGMA cache_size=-65536;")?;
+ let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;let v:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
+ require(id==1297241397&&(v==5||v==6),"foreign source schema")?;Ok(db)
+}
+fn warm(root:&Path,write:bool)->Result<Connection>{
+ let p=root.join("wallet-state.sqlite");require(fs::symlink_metadata(&p)?.file_type().is_file(),"unsafe warm state")?;
+ let db=Connection::open_with_flags(p,if write{OpenFlags::SQLITE_OPEN_READ_WRITE}else{OpenFlags::SQLITE_OPEN_READ_ONLY})?;
+ db.busy_timeout(Duration::from_secs(10))?;db.execute_batch("PRAGMA cache_size=-65536;")?;
+ if write{db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=2048;")?;}else{db.execute_batch("PRAGMA query_only=ON;")?;}
+ let id:i64=db.pragma_query_value(None,"application_id",|r|r.get(0))?;
+ let version:i64=db.pragma_query_value(None,"user_version",|r|r.get(0))?;
+ require(id==1297241415&&version==1,"foreign warm schema")?;Ok(db)
+}
+#[derive(Clone,Debug)]
+struct Meta{source:String,seed_hash:String,seed:i64,rowid:i64,cursor:i64,hash:String,rev:i64,events:i64}
+fn meta(db:&Connection)->Result<Meta>{
+ let (v,m,done)=db.query_row("SELECT version,source,seed_hash,seed_rowid,rowid_cursor,receipt_cursor,receipt_hash,revision,events,seed_complete FROM meta WHERE id=1",[],|r|Ok((r.get::<_,String>(0)?,Meta{source:r.get(1)?,seed_hash:r.get(2)?,seed:r.get(3)?,rowid:r.get(4)?,cursor:r.get(5)?,hash:r.get(6)?,rev:r.get(7)?,events:r.get(8)?},r.get::<_,i64>(9)?)))?;
+ require(v==VERSION&&done==1,"incomplete or incompatible warm state")?;Ok(m)
+}
+fn head(db:&Connection)->Result<(i64,String,String,i64)>{
+ let(c,h,s)=db.query_row("SELECT cursor,hash,source FROM checkpoint WHERE id=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+ let rowid=db.query_row("SELECT coalesce(max(rowid),0) FROM trade",[],|r|r.get(0))?;Ok((c,h,s,rowid))
+}
+fn check_source(dir:&Path,m:&Meta,reader:&Reader)->Result<()>{
+ require(Path::new(&m.source)==dir.join("meme-rust-v1.sqlite")&&reader.hash_at(m.cursor)?.as_deref()==Some(&m.hash),"source checkpoint ancestry mismatch")
+}
+fn trade(r:&rusqlite::Row<'_>,max_receipt:i64)->Result<Trade>{
+ let rowid=r.get(0)?;let event:String=r.get(1)?;let wallet:String=r.get(2)?;let mint:String=r.get(3)?;let sym:String=r.get(4)?;let side:String=r.get(5)?;
+ let slot:i64=r.get(6)?;let chain:i64=r.get(7)?;let received:i64=r.get(8)?;let receipt:i64=r.get(9)?;
+ let sig:String=r.get(12)?;let state:String=r.get(13)?;let program:String=r.get(20)?;let name:String=r.get(21)?;
+ require(rowid>0&&slot>=0&&chain>0&&received>0&&receipt>0&&receipt<=max_receipt&&state=="TRADE"&&r.get::<_,i64>(14)?==receipt&&r.get::<_,i64>(15)?==slot&&r.get::<_,i64>(16)?==chain&&r.get::<_,i64>(17)?==received&&r.get::<_,i64>(18)?==r.get::<_,i64>(19)?,"canonical event linkage mismatch")?;
+ require(matches!(sym.as_str(),"SOL"|"USDC")&&matches!(side.as_str(),"buy"|"sell")&&event.len()==64&&wallet.len()>=32&&wallet.len()<=44&&mint.len()>=32&&mint.len()<=44&&sig.len()>=64&&sig.len()<=88,"invalid trade identity")?;
+ require((program=="pumpfun"&&name=="TradeEvent")||(program=="pumpswap"&&name==if side=="buy"{"BuyEvent"}else{"SellEvent"}),"unsupported venue")?;
+ Ok(Trade{key:Key{wallet,mint,quote:sym},event,signature:sig,rowid,slot,chain,received,receipt,buy:side=="buy",base:raw(r.get(10)?)?,quote:raw(r.get(11)?)?})
+}
+fn encode(g:&Group)->Result<Vec<u8>>{require(g.estimated_bytes()<=MAX_GROUP_BYTES,"group memory limit reached")?;let b=serde_json::to_vec(g)?;require(b.len()<=MAX_GROUP_BYTES,"group state byte limit reached")?;Ok(b)}
+fn decode(b:&[u8])->Result<Group>{require(b.len()<=MAX_GROUP_BYTES,"oversized persisted group")?;Ok(serde_json::from_slice(b)?)}
+fn put_group(db:&Connection,k:&Key,g:&Group,rev:i64)->Result<()>{
+ let b=encode(g)?;db.execute("INSERT INTO groups VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(wallet,mint,quote) DO UPDATE SET rev=excluded.rev,dirty=excluded.dirty,body=excluded.body",params![k.wallet,k.mint,k.quote,rev,i64::from(g.status==Status::Dirty),b])?;Ok(())
+}
+fn load_wallet(db:&Connection,w:&str)->Result<Vec<(Key,Group)>>{
+ let mut q=db.prepare("SELECT mint,quote,body FROM groups WHERE wallet=?1 ORDER BY mint,quote")?;let mut rs=q.query([w])?;let mut out=vec![];let mut bytes=0usize;
+ while let Some(r)=rs.next()?{let b:Vec<u8>=r.get(2)?;let g=decode(&b)?;bytes=bytes.saturating_add(g.estimated_bytes()+128);require(bytes<=MAX_WALLET_BYTES&&out.len()<200_000,"wallet quality memory budget exceeded")?;out.push((Key{wallet:w.to_owned(),mint:r.get(0)?,quote:r.get(1)?},g))}
+ Ok(out)
+}
+fn seed_wallet(db:&Connection,w:&str,groups:&[(Key,Group)],roles:&HashMap<String,String>)->Result<()>{
+ let excluded=if w==MAYHEM{Some("DOCUMENTED_MAYHEM_VAULT")}else{roles.get(w).map(String::as_str)};
+ let q=quality(w,excluded,groups);db.execute("INSERT INTO wallets VALUES(?1,0,0,0,0,?2,?3)",params![w,excluded,serde_json::to_vec(&q)?])?;Ok(())
+}
+fn seed(dir:&Path,index:&Path,root:&Path)->Result<()>{
+ require(!root.exists(),"seed requires a new root")?;
+ let parent=root.parent().ok_or("missing root parent")?.canonicalize()?;require(!parent.starts_with(dir)&&!parent.starts_with(index),"warm store outside source and reference required")?;
+ let bytes=fs::read(index.join("report.json"))?;let q:Value=serde_json::from_slice(&bytes)?;let s=&q["snapshot"];
+ require(q["version"]=="CATEGORY5-TRADING-INTELLIGENCE-1"&&s["selection"]=="ALL_CANONICAL_WALLETS"&&s["source"].as_str().is_some_and(|x|Path::new(x)==dir.join("meme-rust-v1.sqlite")),"invalid seed report")?;
+ require(q["policy"]==json!({"minMatched":30,"minMints":10,"minMatchFraction":0.8,"minBlockMatched":10,"maxPositiveMintShare":0.5,"minConvergenceWallets":2}),"quality policy mismatch")?;
+ let rowid=s["canonicalRowid"].as_i64().ok_or("missing seed rowid")?;let count=s["canonicalRows"].as_i64().ok_or("missing seed count")?;
+ let cursor=s["cursor"].as_i64().ok_or("missing seed cursor")?;let h=s["checkpointHash"].as_str().ok_or("missing seed hash")?;
+ require(count>0&&count<=MAX_SEED_ROWS&&rowid>=count,"seed budget invalid")?;
+ let completion=fs::read(q["nativeCompletion"].as_str().ok_or("missing native supplement")?)?;
+ require(q["nativeCompletionSha256"].as_str()==Some(hash(&completion).as_str()),"native completion hash mismatch")?;
+ let c:Value=serde_json::from_slice(&completion)?;let mut roles=HashMap::new();
+ for w in c["wallets"].as_array().ok_or("invalid native supplement")?{if w["labels"].as_array().is_some_and(|a|a.iter().any(|x|x=="OBSERVED_INTERMEDIARY_ACTIVITY")){roles.insert(w["wallet"].as_str().ok_or("missing wallet")?.to_owned(),"OBSERVED_INTERMEDIARY_EXCLUDED".to_owned());}}
+ let reader=Reader::open(dir)?;require(reader.hash_at(cursor)?.as_deref()==Some(h),"seed archive hash mismatch")?;
+ let src=source(dir)?;src.execute_batch("BEGIN")?;let(sc,_,ss,sr)=head(&src)?;require(sc>=cursor&&sr>=rowid&&ss==s["source"].as_str().unwrap(),"seed source regressed")?;
+ fs::create_dir(root)?;let mut db=Connection::open(root.join("wallet-state.sqlite"))?;
+ db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA cache_size=-65536;")?;db.execute_batch(SCHEMA)?;
+ let started=Instant::now();let tx=db.transaction()?;
+ let sql=format!("{SQL} WHERE t.rowid<=?1 ORDER BY t.wallet,t.mint,t.quote_symbol,t.slot,t.key");
+ let(mut n,mut wallets,mut groups)=(0i64,0i64,0i64);let mut current:Option<Key>=None;let mut g=Group::default();let mut wallet_groups=vec![];let mut wallet_bytes=0usize;
+ let finish_group=|tx:&Connection,k:Key,g:Group,v:&mut Vec<(Key,Group)>,mem:&mut usize|->Result<()>{
+  *mem=mem.saturating_add(g.estimated_bytes()+128);require(*mem<=MAX_WALLET_BYTES&&v.len()<200_000,"seed wallet memory limit")?;put_group(tx,&k,&g,0)?;v.push((k,g));Ok(())
+ };
+ {let mut stmt=src.prepare(&sql)?;let mut rows=stmt.query([rowid])?;
+ while let Some(r)=rows.next()?{
+  let t=trade(r,cursor)?;
+  if current.as_ref().is_some_and(|k|k!=&t.key){
+   let old=current.take().unwrap();let old_wallet=old.wallet.clone();
+   finish_group(&tx,old,std::mem::take(&mut g),&mut wallet_groups,&mut wallet_bytes)?;groups+=1;
+   if old_wallet!=t.key.wallet{seed_wallet(&tx,&old_wallet,&wallet_groups,&roles)?;wallets+=1;wallet_groups.clear();wallet_bytes=0;}
+  }
+  if current.is_none(){current=Some(t.key.clone())}
+  g.apply(&t)?;n+=1;
+  if n%100_000==0{eprintln!("seed rows {n}/{count}; wallets {wallets}; rss {:?}",rss());require(g.estimated_bytes()<=MAX_GROUP_BYTES,"seed group memory limit")?;}
+ }}
+ if let Some(k)=current{let w=k.wallet.clone();finish_group(&tx,k,g,&mut wallet_groups,&mut wallet_bytes)?;groups+=1;seed_wallet(&tx,&w,&wallet_groups,&roles)?;wallets+=1;}
+ require(n==count&&q["counts"]["wallets"].as_i64()==Some(wallets),"seed population mismatch")?;
+ tx.execute("INSERT INTO meta VALUES(1,?1,?2,?3,?4,?4,?5,?6,0,?7,1)",params![VERSION,ss,hash(&bytes),rowid,cursor,h,n])?;tx.commit()?;src.execute_batch("COMMIT")?;
+ db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
+ File::open(root)?.sync_all()?;File::open(&parent)?.sync_all()?;
+ log(json!({"version":VERSION,"status":"SEEDED_PENDING_REFERENCE_PARITY","wallets":wallets,"groups":groups,"events":n,"rowid":rowid,"elapsedMs":started.elapsed().as_millis(),"rssBytes":rss(),"rawDatabaseCopied":false,"rpcRequests":0,"executionReady":false}));Ok(())
+}
+struct Cache{data:HashMap<Key,(i64,Group,u64,usize)>,order:BTreeSet<(u64,Key)>,bytes:usize,tick:u64,hits:u64,misses:u64,evictions:u64}
+impl Cache{
+ fn new()->Self{Self{data:HashMap::new(),order:BTreeSet::new(),bytes:0,tick:0,hits:0,misses:0,evictions:0}}
+ fn take(&mut self,k:&Key,rev:i64)->Option<Group>{
+  let(v,g,t,b)=self.data.remove(k)?;self.order.remove(&(t,k.clone()));self.bytes-=b;
+  if v==rev{self.hits+=1;Some(g)}else{None}
+ }
+ fn put(&mut self,k:Key,g:Group,rev:i64){
+  let b=g.estimated_bytes()+k.wallet.capacity()+k.mint.capacity()+k.quote.capacity()+256;
+  if b>CACHE_BYTES{return}
+  while self.bytes+b>CACHE_BYTES||self.data.len()>=CACHE_ENTRIES{
+   let Some((t,key))=self.order.pop_first()else{break};let(_,_,_,n)=self.data.remove(&key).expect("cache order");let _=t;self.bytes-=n;self.evictions+=1;
+  }
+  self.tick+=1;self.bytes+=b;self.order.insert((self.tick,k.clone()));self.data.insert(k,(rev,g,self.tick,b));
+ }
+}
+fn read_group(db:&Connection,k:&Key,cache:&mut Cache)->Result<Group>{
+ let rev:Option<i64>=db.query_row("SELECT rev FROM groups WHERE wallet=?1 AND mint=?2 AND quote=?3",params![k.wallet,k.mint,k.quote],|r|r.get(0)).optional()?;
+ if let Some(rev)=rev{
+  if let Some(g)=cache.take(k,rev){return Ok(g)}
+  cache.misses+=1;let b:Vec<u8>=db.query_row("SELECT body FROM groups WHERE wallet=?1 AND mint=?2 AND quote=?3",params![k.wallet,k.mint,k.quote],|r|r.get(0))?;decode(&b)
+ }else{cache.misses+=1;Ok(Group::default())}
+}
+#[derive(Default)]
+struct Member{flow:Flow,sigs:BTreeSet<String>,candidate:bool,stale:bool,max_buy:u64,prior_mean:Option<u128>}
+fn observe(rows:&[Trade],q:&HashMap<String,(i64,i64,i64,Value)>)->Result<Value>{
+ let mut tokens=BTreeMap::<(String,String),BTreeMap<String,Member>>::new();let(mut historical,mut fresh,mut stale,mut known)=(0u64,0u64,0u64,0u64);let at=now();
+ // A backlog page is not a current signal. Exclude stale and future receipt/chain timestamps
+ // from the fresh observation lane; still account for every row in historical state.
+ for r in rows{
+  if r.received>at||r.chain>at||at-r.received>30_000||at-r.chain>30_000{historical+=1;continue}
+  fresh+=1;let m=tokens.entry((r.key.mint.clone(),r.key.quote.clone())).or_default().entry(r.key.wallet.clone()).or_default();
+  m.flow.add(r)?;m.sigs.insert(r.signature.clone());if r.buy{m.max_buy=m.max_buy.max(r.quote)}
+  if let Some((rev,qrev,dirty,p))=q.get(&r.key.wallet){known+=1;m.stale=rev!=qrev;if m.stale{stale+=1;}m.candidate=*dirty==0&&r.key.wallet!=MAYHEM&&p["quotes"][&r.key.quote]["tier"]=="OBSERVED_POSITIVE_CANDIDATE";m.prior_mean=p["quotes"][&r.key.quote]["meanBuyEventRaw"].as_str().and_then(|x|x.parse().ok());}
+ }
+ let mut result=vec![];let mut convergence=0;
+ for((mint,quote),members)in tokens{
+  let mut total=Flow::default();let mut candidate_buy=0u128;let mut candidate_sell=0u128;let mut sigs=BTreeMap::<String,usize>::new();let mut accum=vec![];let mut distributors=0usize;
+  for(w,m)in &members{
+   total.merge(&m.flow);
+   if m.candidate&&m.flow.buy_quote>m.flow.sell_quote&&m.flow.buy_base>m.flow.sell_base{candidate_buy+=m.flow.buy_quote;candidate_sell+=m.flow.sell_quote;for sig in &m.sigs{*sigs.entry(sig.clone()).or_default()+=1;}accum.push((w,m));}
+   if m.candidate&&m.flow.sell_quote>m.flow.buy_quote&&m.flow.sell_base>m.flow.buy_base{distributors+=1;}
+  }
+  let distinct=accum.iter().filter(|(_,m)|m.sigs.iter().all(|s|sigs[s]==1)).count();let converged=distinct>=2;if converged{convergence+=1;}
+  let candidates:Vec<_>=accum.iter().map(|(w,m)|json!({"wallet":w,"netQuoteBuyRaw":(m.flow.buy_quote-m.flow.sell_quote).to_string(),"netBaseRaw":(m.flow.buy_base-m.flow.sell_base).to_string(),"staleQuality":m.stale,"maxBuyEventRaw":m.max_buy.to_string(),"priorMeanBuyEventRaw":m.prior_mean.map(|x|x.to_string())})).collect();
+  result.push(json!({"mint":mint,"quote":quote,"flow":total.wire(),"addresses":members.len(),"candidateAccumulatingAddresses":accum.len(),"candidateDistributingAddresses":distributors,"distinctTransactionCandidateAddresses":distinct,"convergenceCandidate":converged,"candidateNetAccumulationRaw":(candidate_buy-candidate_sell).to_string(),"candidateMembers":candidates,"independentOwnershipVerified":false}));
+ }
+ require(historical+fresh==rows.len() as u64,"observation membership mismatch")?;
+ Ok(json!({"scope":"CANONICAL_INSERTION_BATCH_FRESH_RECEIPTS_NOT_FIXED_SLOT_WINDOW","freshEvents":fresh,"historicalOrStaleEvents":historical,"knownFreshEvents":known,"staleQualityFreshEvents":stale,"convergenceObservations":convergence,"tokens":result,"observedAtMs":at,"executionReady":false}))
+}
+fn run(dir:&Path,root:&Path,seconds:u64)->Result<()>{
+ let mut db=warm(root,true)?;let reader=Reader::open(dir)?;let mut src=source(dir)?;let start=Instant::now();let mut cache=Cache::new();let mut processed=0i64;let mut batches=0u64;let mut max_ms=0u128;let mut last_log=Instant::now();let initial=meta(&db)?;check_source(dir,&initial,&reader)?;
+ log(json!({"version":VERSION,"status":"STARTED_OR_RESUMED","rowid":initial.rowid,"seedRowid":initial.seed,"events":initial.events,"rssBytes":rss()}));
+ while seconds==0||start.elapsed().as_secs()<seconds{
+  let m=meta(&db)?;let tx=src.transaction()?;let(c,h,s,high)=head(&tx)?;require(s==m.source&&c>=m.cursor&&high>=m.rowid,"source regression")?;
+  if c==m.cursor{require(h==m.hash,"same-cursor hash mismatch")?;}
+  require(reader.hash_at(c)?.as_deref()==Some(h.as_str()),"live archive checkpoint mismatch")?;
+  let sql=format!("{SQL} WHERE t.rowid>?1 AND t.rowid<=?2 ORDER BY t.rowid LIMIT ?3");
+  let mut rows=vec![];{let mut stmt=tx.prepare(&sql)?;let mut rs=stmt.query(params![m.rowid,high,PAGE])?;while let Some(r)=rs.next()?{rows.push(trade(r,c)?);}}tx.commit()?;
+  if rows.is_empty(){thread::sleep(Duration::from_millis(250));continue}
+  let begin=Instant::now();let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let current=meta(&tx)?;require(current.rowid==m.rowid,"second state writer or cursor changed")?;
+  let rev=current.rev+1;let mut groups=BTreeMap::<Key,(Group,bool)>::new();let mut q=HashMap::new();let mut bytes=0usize;
+  for r in &rows{
+   if !q.contains_key(&r.key.wallet){
+    let p:Option<(i64,i64,i64,Vec<u8>)>=tx.query_row("SELECT rev,qrev,dirty,quality FROM wallets WHERE wallet=?1",[&r.key.wallet],|x|Ok((x.get(0)?,x.get(1)?,x.get(2)?,x.get(3)?))).optional()?;
+    if let Some((v,qv,d,b))=p{q.insert(r.key.wallet.clone(),(v,qv,d,serde_json::from_slice(&b)?));}
+   }
+   if !groups.contains_key(&r.key){
+    let g=read_group(&tx,&r.key,&mut cache)?;bytes=bytes.saturating_add(g.estimated_bytes()+128);require(bytes<=MAX_BATCH_BYTES,"batch hot state budget exceeded")?;
+    let dirty=g.status==Status::Dirty;groups.insert(r.key.clone(),(g,dirty));
+   }
+   let(g,_)=groups.get_mut(&r.key).unwrap();let old=g.estimated_bytes();g.apply(r)?;let new=g.estimated_bytes();bytes=bytes.saturating_sub(old).saturating_add(new);require(new<=MAX_GROUP_BYTES&&bytes<=MAX_BATCH_BYTES,"hot group/batch budget exceeded")?;
+  }
+  let summary=observe(&rows,&q)?;let mut dirty_delta=BTreeMap::<String,i64>::new();
+  for(k,(g,was))in &groups{put_group(&tx,k,g,rev)?;*dirty_delta.entry(k.wallet.clone()).or_default()+=i64::from(g.status==Status::Dirty)-i64::from(*was);}
+  for(w,d)in dirty_delta{
+   let excluded=(w==MAYHEM).then_some("DOCUMENTED_MAYHEM_VAULT");
+   tx.execute("INSERT INTO wallets VALUES(?1,?2,-1,1,?3,?4,?5) ON CONFLICT(wallet) DO UPDATE SET rev=excluded.rev,pending=1,dirty=wallets.dirty+excluded.dirty",params![w,rev,d,excluded,b"{}".as_slice()])?;
+   require(tx.query_row("SELECT dirty FROM wallets WHERE wallet=?1",[&w],|r|r.get::<_,i64>(0))?>=0,"negative dirty count")?;
+  }
+  let end=rows.last().unwrap().rowid;let n=rows.len() as i64;
+  // Keep a bounded observation journal. Never silently rotate or overwrite it.
+  let retained:i64=tx.query_row("SELECT count(*) FROM batches",[],|r|r.get(0))?;require(retained<100_000,"shadow batch journal cap reached; archive explicitly")?;
+  let body=serde_json::to_vec(&summary)?;require(body.len()<=16*1024*1024,"observation artifact cap exceeded")?;
+  tx.execute("INSERT INTO batches VALUES(?1,?2,?3,?4,?5,?6,?7)",params![end,m.rowid,c,h,n,rev,body])?;
+  tx.execute("UPDATE meta SET rowid_cursor=?1,receipt_cursor=?2,receipt_hash=?3,revision=?4,events=events+?5 WHERE id=1",params![end,c,h,rev,n])?;tx.commit()?;
+  for(k,(g,_))in groups{cache.put(k,g,rev)}
+  processed+=n;batches+=1;max_ms=max_ms.max(begin.elapsed().as_millis());
+  if last_log.elapsed().as_secs()>=5{log(json!({"status":"PROGRESS","rowid":end,"sourceHighRowid":high,"rowidDistance":high-end,"invocationEvents":processed,"batches":batches,"cacheEntries":cache.data.len(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"lastFreshEvents":summary["freshEvents"],"lastConvergenceObservations":summary["convergenceObservations"]}));last_log=Instant::now();}
+ }
+ let m=meta(&db)?;log(json!({"version":VERSION,"status":"RUN_COMPLETE","rowid":m.rowid,"events":m.events,"invocationEvents":processed,"batches":batches,"elapsedMs":start.elapsed().as_millis(),"cacheEstimatedBytes":cache.bytes,"cacheHits":cache.hits,"cacheMisses":cache.misses,"cacheEvictions":cache.evictions,"maxApplyCommitMs":max_ms,"rssBytes":rss(),"rpcRequests":0,"executionReady":false}));Ok(())
+}
+fn repair_one(src:&Connection,db:&mut Connection)->Result<bool>{
+ let item:Option<(Key,i64,Vec<u8>)>=db.query_row("SELECT wallet,mint,quote,rev,body FROM groups WHERE dirty=1 ORDER BY rev,wallet,mint,quote LIMIT 1",[],|r|Ok((Key{wallet:r.get(0)?,mint:r.get(1)?,quote:r.get(2)?},r.get(3)?,r.get(4)?))).optional()?;
+ let Some((k,rev,b))=item else{return Ok(false)};let old=decode(&b)?;let m=meta(db)?;
+ let sql=format!("{SQL} WHERE t.mint=?1 AND t.wallet=?2 AND t.quote_symbol=?3 AND t.rowid<=?4 ORDER BY t.slot,t.key");
+ let mut g=Group::default();{let mut stmt=src.prepare(&sql)?;let mut rs=stmt.query(params![k.mint,k.wallet,k.quote,old.last_rowid])?;while let Some(r)=rs.next()?{let t=trade(r,m.cursor)?;g.apply(&t)?;require(g.flow.events()<=1_000_000&&g.estimated_bytes()<=MAX_GROUP_BYTES,"repair group budget exceeded")?;}}
+ require(g.flow==old.flow&&g.last_rowid==old.last_rowid&&g.status!=Status::Dirty,"repair flow/prefix mismatch")?;
+ let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let current:Option<i64>=tx.query_row("SELECT rev FROM groups WHERE wallet=?1 AND mint=?2 AND quote=?3",params![k.wallet,k.mint,k.quote],|r|r.get(0)).optional()?;
+ if current!=Some(rev){tx.rollback()?;return Ok(false)}
+ let next=meta(&tx)?.rev+1;put_group(&tx,&k,&g,next)?;
+ tx.execute("UPDATE wallets SET rev=?2,pending=1,dirty=dirty-1 WHERE wallet=?1 AND dirty>0",params![k.wallet,next])?;
+ tx.execute("UPDATE meta SET revision=?1 WHERE id=1",[next])?;tx.commit()?;Ok(true)
+}
+fn quality_one(db:&mut Connection)->Result<bool>{
+ // Read snapshot and release read lock before doing quality computation.
+ let tx=db.transaction()?;
+ let item:Option<(String,i64,Option<String>)>=tx.query_row("SELECT wallet,rev,excluded FROM wallets WHERE pending=1 ORDER BY rev,wallet LIMIT 1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+ let Some((w,rev,excluded))=item else{tx.commit()?;return Ok(false)};
+ let groups=load_wallet(&tx,&w)?;tx.commit()?;let q=quality(&w,excluded.as_deref(),&groups);let b=serde_json::to_vec(&q)?;
+ let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;let n=tx.execute("UPDATE wallets SET quality=?3,qrev=?2,pending=0 WHERE wallet=?1 AND rev=?2",params![w,rev,b])?;tx.commit()?;Ok(n==1)
+}
+fn maintain(dir:&Path,root:&Path,seconds:u64)->Result<()>{
+ let mut db=warm(root,true)?;let src=source(dir)?;let reader=Reader::open(dir)?;check_source(dir,&meta(&db)?,&reader)?;
+ let start=Instant::now();let mut last=Instant::now();let(mut repaired,mut quality_updates)=(0u64,0u64);
+ while seconds==0||start.elapsed().as_secs()<seconds{
+  let r=repair_one(&src,&mut db)?;repaired+=u64::from(r);
+  let mut q=0;for _ in 0..32{if quality_one(&mut db)?{q+=1}else{break}}quality_updates+=q;
+  if last.elapsed().as_secs()>=5{log(json!({"status":"MAINTENANCE_PROGRESS","repaired":repaired,"qualityUpdates":quality_updates,"rssBytes":rss()}));last=Instant::now();}
+  if !r&&q==0{thread::sleep(Duration::from_millis(250))}
+ }
+ log(json!({"status":"MAINTENANCE_COMPLETE","repaired":repaired,"qualityUpdates":quality_updates,"elapsedMs":start.elapsed().as_millis(),"rssBytes":rss()}));Ok(())
+}
+fn status(dir:&Path,root:&Path)->Result<()>{
+ let db=warm(root,false)?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
+ let src=source(dir)?;let(_,_,_,high)=head(&src)?;
+ let(wallets,pending,dirty):(i64,i64,i64)=db.query_row("SELECT count(*),coalesce(sum(pending),0),coalesce(sum(dirty),0) FROM wallets",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
+ let (groups,actual_dirty):(i64,i64)=db.query_row("SELECT count(*),coalesce(sum(dirty),0) FROM groups",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+ let(n,b):(i64,i64)=db.query_row("SELECT count(*),coalesce(sum(events),0) FROM batches",[],|r|Ok((r.get(0)?,r.get(1)?)))?;
+ let canonical:i64=src.query_row("SELECT count(*) FROM trade WHERE rowid<=?1",[m.rowid],|r|r.get(0))?;
+ require(canonical==m.events&&dirty==actual_dirty,"warm population or dirty count mismatch")?;
+ let mut chain=m.seed;{let mut q=db.prepare("SELECT from_rowid,through_rowid FROM batches ORDER BY through_rowid")?;let mut rs=q.query([])?;while let Some(r)=rs.next()?{require(r.get::<_,i64>(0)?==chain,"batch cursor discontinuity")?;chain=r.get(1)?;}}
+ require(chain==m.rowid,"batch terminal cursor mismatch")?;
+ log(json!({"version":VERSION,"status":"STATE_STATUS","seedRowid":m.seed,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"canonicalPopulationExact":true,"wallets":wallets,"groups":groups,"dirtyGroups":dirty,"pendingQualityWallets":pending,"batches":n,"incrementalEvents":b,"batchCursorContinuous":true,"seedReportSha256":m.seed_hash,"warmBytes":fs::metadata(root.join("wallet-state.sqlite"))?.len(),"coverageComplete":false,"netProfitVerified":false,"statisticalEdgeVerified":false,"executionReady":false}));Ok(())
+}
+fn export(dir:&Path,root:&Path,sample:usize)->Result<()>{
+ let db=warm(root,false)?;db.execute_batch("BEGIN")?;let m=meta(&db)?;let reader=Reader::open(dir)?;check_source(dir,&m,&reader)?;
+ let mut out=BufWriter::with_capacity(256*1024,io::stdout().lock());
+ let emit=|o:&mut BufWriter<_>,v:&Value|->Result<()>{serde_json::to_writer(&mut *o,v)?;writeln!(o)?;Ok(())};
+ emit(&mut out,&json!({"type":"header","version":VERSION,"rowid":m.rowid,"seedRowid":m.seed,"cursor":m.cursor,"checkpointHash":m.hash,"seedReportSha256":m.seed_hash,"events":m.events,"sample":sample}))?;
+ let sql=if sample==0{"SELECT wallet,excluded,rev,qrev,quality FROM wallets ORDER BY wallet"}else{"SELECT wallet,excluded,rev,qrev,quality FROM wallets ORDER BY rev DESC,wallet LIMIT ?1"};
+ let mut stmt=db.prepare(sql)?;let mut rows=if sample==0{stmt.query([])?}else{stmt.query([sample as i64])?};let(mut n,mut events)=(0u64,0u64);
+ while let Some(r)=rows.next()?{
+  let w:String=r.get(0)?;let role:Option<String>=r.get(1)?;let rev:i64=r.get(2)?;let qrev:i64=r.get(3)?;let stored:Vec<u8>=r.get(4)?;let gs=load_wallet(&db,&w)?;
+  let mut flows=BTreeMap::<String,Flow>::new();let mut positions=vec![];let mut outcomes=vec![];for(k,g)in &gs{flows.entry(k.quote.clone()).or_default().merge(&g.flow);positions.push(g.position(k));outcomes.extend(g.outcomes.iter().map(|x|x.wire(k)));}
+  let count=flows.values().map(Flow::events).sum::<u64>();events+=count;n+=1;
+  emit(&mut out,&json!({"type":"wallet","wallet":w,"observations":count,"rawFlows":flows.iter().map(|(k,v)|(k.clone(),v.wire())).collect::<BTreeMap<_,_>>(),"positions":positions,"outcomes":outcomes,"quality":quality(&w,role.as_deref(),&gs),"storedQuality":serde_json::from_slice::<Value>(&stored)?,"qualityCurrent":rev==qrev}))?;
+ }
+ emit(&mut out,&json!({"type":"end","wallets":n,"events":events}))?;out.flush()?;Ok(())
+}
+fn main()->Result<()>{
+ let a:Vec<String>=std::env::args().skip(1).collect();
+ require(a.len()>=3,"usage: meme-wallet-hot seed DIRECTORY INDEX ROOT | run|maintain DIRECTORY ROOT [SECONDS=180;0=continuous] | status DIRECTORY ROOT | export DIRECTORY ROOT [SAMPLE=0]")?;
+ let dir=PathBuf::from(&a[1]).canonicalize()?;
+ match a[0].as_str(){
+  "seed" if a.len()==4=>seed(&dir,&PathBuf::from(&a[2]).canonicalize()?,&PathBuf::from(&a[3])),
+  "run"|"maintain" if a.len()<=4=>{let root=PathBuf::from(&a[2]).canonicalize()?;let seconds=a.get(3).map(|x|x.parse::<u64>()).transpose()?.unwrap_or(180);require(seconds<=86400,"duration out of bounds")?;if a[0]=="run"{run(&dir,&root,seconds)}else{maintain(&dir,&root,seconds)}},
+  "status" if a.len()==3=>status(&dir,&PathBuf::from(&a[2]).canonicalize()?),
+  "export" if a.len()<=4=>{let n=a.get(3).map(|x|x.parse::<usize>()).transpose()?.unwrap_or(0);require(n<=128,"sample cap exceeded")?;export(&dir,&PathBuf::from(&a[2]).canonicalize()?,n)},
+  _=>Err("invalid command".into())
+ }
+}
