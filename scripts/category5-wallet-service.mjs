@@ -41,12 +41,19 @@ async function seed(index){
 }
 function openDb(source){const db=new DatabaseSync(path.join(source,'meme-token-v1.sqlite'),{readOnly:true});db.exec('PRAGMA query_only=ON; PRAGMA busy_timeout=5000');const id=db.prepare('PRAGMA application_id').get().application_id,v=db.prepare('PRAGMA user_version').get().user_version;need(id===1297241397&&[5,6].includes(v),'foreign projection schema');return db}
 function tx(db,f){db.exec('BEGIN');try{const v=f();db.exec('COMMIT');return v}catch(e){db.exec('ROLLBACK');throw e}}
+// Per-connection slot high-water cache: scan only newly inserted rowids after the first anchor.
+const headCache=new WeakMap();
 function anchor(db,source,r){
  const checkpoint=db.prepare('SELECT cursor,hash,source FROM checkpoint WHERE id=1').get();
  need(checkpoint.source===r.snapshot.source&&checkpoint.source===path.join(source,'meme-rust-v1.sqlite')&&Number.isSafeInteger(checkpoint.cursor)&&checkpoint.cursor>=r.snapshot.cursor&&/^[a-f0-9]{64}$/.test(checkpoint.hash),'source mismatch');
  if(checkpoint.cursor===r.snapshot.cursor)need(checkpoint.hash===r.snapshot.checkpointHash,'seed checkpoint mismatch');
- const h=db.prepare('SELECT max(rowid) AS rowid,max(slot) AS slot FROM trade').get();need(Number.isSafeInteger(h.rowid)&&h.rowid>=r.snapshot.canonicalRowid&&Number.isSafeInteger(h.slot)&&h.slot>=r.snapshot.maxSlot,'projection regressed');
- return {checkpoint,latestSlot:h.slot,latestRowid:h.rowid,observedAtMs:Date.now()};
+ const rowid=db.prepare('SELECT max(rowid) AS rowid FROM trade').get().rowid,old=headCache.get(db);
+ need(Number.isSafeInteger(rowid)&&rowid>=r.snapshot.canonicalRowid&&(!old||rowid>=old.rowid&&checkpoint.cursor>=old.cursor),'projection regressed');
+ if(old&&checkpoint.cursor===old.cursor)need(checkpoint.hash===old.hash,'same-cursor hash mismatch');
+ const fresh=old?db.prepare('SELECT max(slot) AS slot FROM trade WHERE rowid>? AND rowid<=?').get(old.rowid,rowid).slot:db.prepare('SELECT max(slot) AS slot FROM trade').get().slot;
+ const slot=old?Math.max(old.slot,fresh??0):fresh;need(Number.isSafeInteger(slot)&&slot>=r.snapshot.maxSlot,'slot high water unavailable');
+ headCache.set(db,{rowid,slot,cursor:checkpoint.cursor,hash:checkpoint.hash});
+ return {checkpoint,latestSlot:slot,latestRowid:rowid,observedAtMs:Date.now()};
 }
 const cols="t.rowid,t.wallet,t.mint,t.side,t.slot,t.chain_at AS chainAt,t.received AS receivedAt,t.base_raw AS baseRaw,t.quote_raw AS quoteRaw,t.quote_symbol AS quoteSymbol,t.key AS eventKey,t.receipt_id AS receiptId,e.signature,e.state,e.receipt_id AS eventReceipt,e.slot AS eventSlot,e.chain_at AS eventChainAt,e.received AS eventReceivedAt";
 const linked=x=>x.state==='TRADE'&&x.eventReceipt===x.receiptId&&x.eventSlot===x.slot&&x.eventChainAt===x.chainAt&&x.eventReceivedAt===x.receivedAt&&typeof x.signature==='string';
@@ -79,14 +86,19 @@ function windowRead(db,source,s,plan){
   if(a.checkpoint.cursor===s.previous.checkpoint.cursor)need(a.checkpoint.hash===s.previous.checkpoint.hash,'same-cursor hash mismatch');
   const w=nextWindow(s.previous.upper,a.latestSlot,plan.width,plan.lag);if(!w)return null;
   const late=db.prepare('SELECT count(*) AS n FROM trade WHERE rowid>? AND rowid<=? AND slot>? AND slot<=?').get(s.previous.latestRowid,a.latestRowid,plan.anchor.latestSlot,s.previous.upper).n;
-  const q=db.prepare('SELECT '+cols+' FROM trade t LEFT JOIN event e ON e.key=t.key WHERE t.slot BETWEEN ? AND ? AND t.rowid<=?');
-  const rows=[];for(const x of q.iterate(w.lower,w.upper,a.latestRowid)){need(rows.length<200000&&linked(x)&&x.receiptId<=a.checkpoint.cursor&&x.rowid>plan.anchor.latestRowid,'invalid prospective observation');rows.push(x)}
+  const rows=readWindowRows(db,plan,w,a);
   return {...a,...w,lateInsidePreviouslySealedWindows:late,rows};
  })
+}
+function readWindowRows(db,plan,w,a){
+ const q=db.prepare('SELECT '+cols+' FROM trade t LEFT JOIN event e ON e.key=t.key WHERE t.rowid>? AND t.rowid<=? AND t.slot BETWEEN ? AND ? ORDER BY t.rowid');
+ const rows=[];for(const x of q.iterate(plan.anchor.latestRowid,a.latestRowid,w.lower,w.upper)){need(rows.length<200000&&linked(x)&&x.receiptId<=a.checkpoint.cursor&&x.rowid>plan.anchor.latestRowid,'invalid prospective observation');rows.push(x)}
+ return rows;
 }
 function initial(seed,plan,planHash){
  return {...seed,rowid:seed.r.snapshot.canonicalRowid,cursor:seed.r.snapshot.cursor,previous:{...plan.anchor,upper:plan.anchor.latestSlot},seq:0,hash:planHash,bytes:0,windows:0,refreshes:0,refreshedEvents:0,observedEvents:0,convergenceObservations:0,late:0,caughtUpWindows:0,pending:null,epoch:0,lastRefreshWindow:-plan.refreshEvery,lastTiming:null};
 }
+function profilesForWindow(s,w){const yes=s.pending?.anchor&&activationAllowed(s.pending,w);return yes?{get:k=>s.pending.qualities.has(k)?compactQuality(s.pending.qualities.get(k)):s.active.get(k),has:k=>s.pending.qualities.has(k)||s.active.has(k)}:s.active}
 function activate(s){for(const [w,q] of s.pending.qualities)s.active.set(w,compactQuality(q));s.epoch=s.pending.epoch;s.pending=null}
 function replay(s,rec,plan){
  validateJournalRecord(rec,s.seq+1,s.hash);
@@ -125,22 +137,36 @@ async function load(source,index,root,options,mode){
   plan={version:SERVICE_VERSION,scope:'PERSISTENT_PROSPECTIVE_LOCAL_OBSERVER',source,qualityIndex:index,qualityReportSha256:seedData.reportHash,anchor:a,width:32,lag:16,refreshEvery:options.refreshEvery,batchRows:options.batchRows,createdAtMs:Date.now(),coverageComplete:false,executionReady:false};
   fs.mkdirSync(root,{mode:0o700});planHash=durable(p,plan).hash;
  }
- const s=initial(seedData,plan,planHash),files=fs.readdirSync(root).filter(f=>/^record-\d{8}\.json$/.test(f)).sort();
- for(const f of files){need(f===fileName(s.seq+1),'journal sequence gap');const b=fs.readFileSync(path.join(root,f)),rec=JSON.parse(b);replay(s,rec,plan);s.hash=sha(b);s.bytes+=b.length;need(s.seq<=MAX_RECORDS&&s.bytes<=MAX_JOURNAL_BYTES,'journal exceeds configured limits')}
- return {s,plan};
+ const s=initial(seedData,plan,planHash),files=fs.readdirSync(root).filter(f=>/^record-\d{8}\.json$/.test(f)).sort(),auditDb=mode==='audit'?openDb(source):null;
+ let verifiedRefreshes=0,verifiedWindows=0;
+ try{for(const f of files){
+  need(f===fileName(s.seq+1),'journal sequence gap');const b=fs.readFileSync(path.join(root,f)),rec=JSON.parse(b);validateJournalRecord(rec,s.seq+1,s.hash);
+  if(auditDb&&rec.kind==='REFRESH'){
+   const regenerated=delta(auditDb,source,s,plan.batchRows,rec.throughRowid);
+   need(regenerated&&regenerated.fromRowid===rec.fromRowid&&regenerated.throughRowid===rec.throughRowid&&regenerated.events===rec.events&&JSON.stringify(regenerated.patches)===JSON.stringify(rec.patches),'canonical dirty-group replay mismatch');verifiedRefreshes++;
+  }
+  if(auditDb&&rec.kind==='WINDOW'){
+   const rows=tx(auditDb,()=>readWindowRows(auditDb,plan,rec,rec)),profiles=profilesForWindow(s,rec);
+   const o=observeWindow(rows,profiles,{lower:rec.lower,upper:rec.upper}),x=summarizeWindow(o,profiles);
+   // Object order is deterministic for this service's rowid-ordered reads.
+   need(JSON.stringify(o.rawFlows)===JSON.stringify(rec.rawFlows)&&JSON.stringify(x.tokens)===JSON.stringify(rec.tokens)&&x.events===rec.events&&x.convergenceCandidates===rec.convergenceCandidates,'canonical window replay mismatch');verifiedWindows++;
+  }
+  replay(s,rec,plan);s.hash=sha(b);s.bytes+=b.length;need(s.seq<=MAX_RECORDS&&s.bytes<=MAX_JOURNAL_BYTES,'journal exceeds configured limits');
+ }}finally{auditDb?.close()}
+ return {s,plan,verifiedRefreshes,verifiedWindows};
 }
 function report(s,plan,status,extra={}){
  return {version:SERVICE_VERSION,status,seedWallets:s.r.counts.wallets,workingWallets:s.states.size,activeWallets:s.active.size,qualityEpoch:s.epoch,refreshes:s.refreshes,refreshedEvents:s.refreshedEvents,derivedThroughRowid:s.rowid,seedRowid:s.r.snapshot.canonicalRowid,windows:s.windows,observedEvents:s.observedEvents,convergenceObservations:s.convergenceObservations,lateRowsDetected:s.late,caughtUpWindows:s.caughtUpWindows,lastTiming:s.lastTiming,pendingEpoch:s.pending?.epoch??null,lastWindowUpper:s.previous.upper,journalRecords:s.seq,journalBytes:s.bytes,lastArtifactSha256:s.hash,qualityReportSha256:plan.qualityReportSha256,coverageComplete:false,netProfitVerified:false,independentOwnershipVerified:false,statisticalEdgeVerified:false,executionReady:false,rpcRequests:0,...extra};
 }
 async function main(){
- const [cmd,dir,indexArg,rootArg,w='24',every='8',batch='2000',poll='5',cap='120']=process.argv.slice(2);
- need(['run','audit'].includes(cmd)&&dir&&indexArg&&rootArg,'usage: category5-wallet-service.mjs run|audit DIRECTORY INDEX ROOT [WINDOWS=24; 0=continuous] [REFRESH_EVERY=8] [BATCH_ROWS=2000] [POLL_SECONDS=5] [MAX_POLLS=120; 0=unlimited]');
+ const [cmd,dir,indexArg,rootArg,w='24',every='2',batch='2000',poll='5',cap='120']=process.argv.slice(2);
+ need(['run','audit'].includes(cmd)&&dir&&indexArg&&rootArg,'usage: category5-wallet-service.mjs run|audit DIRECTORY INDEX ROOT [WINDOWS=24; 0=continuous] [REFRESH_EVERY=2] [BATCH_ROWS=2000] [POLL_SECONDS=5] [MAX_POLLS=120; 0=unlimited]');
  const source=fs.realpathSync(dir),index=fs.realpathSync(indexArg),root=path.resolve(rootArg),windows=int(w,0,1200),refreshEvery=int(every,1,120),batchRows=int(batch,1,10000),pollSeconds=int(poll,5,120),maxPolls=int(cap,0,10000);
- const {s,plan}=await load(source,index,root,{refreshEvery,batchRows},cmd);
+ const {s,plan,verifiedRefreshes,verifiedWindows}=await load(source,index,root,{refreshEvery,batchRows},cmd);
  if(cmd==='audit'){
   const db=openDb(source);let verified;try{verified=tx(db,()=>{const a=anchor(db,source,s.r),n=db.prepare('SELECT count(*) AS n FROM trade WHERE rowid<=?').get(s.rowid).n;need(a.latestRowid>=s.rowid&&n===s.events+s.refreshedEvents,'canonical prefix population mismatch');return n})}finally{db.close()}
-  const checks={journalChainReplayed:true,canonicalPopulationExact:verified===s.events+s.refreshedEvents,derivedWalletCountsExact:[...s.states.values()].reduce((n,x)=>n+x.observations,0)===verified,windowSequenceContinuous:true,refreshDeltaConserved:true,activatedRefreshedQuality:s.epoch>0,observationWindowsCompleted:s.windows>0,latestWindowCaughtUp:s.lastTiming?.caughtUpAtRead===true};
-  console.log(JSON.stringify(report(s,plan,'AUDIT_COMPLETE',{checks,category5OperationalAcceptance:Object.values(checks).every(Boolean),eventPrefixVerified:false}),null,2));return;
+  const checks={journalChainReplayed:true,canonicalPopulationExact:verified===s.events+s.refreshedEvents,derivedWalletCountsExact:[...s.states.values()].reduce((n,x)=>n+x.observations,0)===verified,windowSequenceContinuous:true,refreshDeltaConserved:true,canonicalDirtyGroupsReplayed:verifiedRefreshes===s.refreshes&&verifiedRefreshes>0,canonicalWindowsReplayed:verifiedWindows===s.windows&&verifiedWindows>0,activatedRefreshedQuality:s.epoch>0,observationWindowsCompleted:s.windows>0,latestWindowCaughtUp:s.lastTiming?.caughtUpAtRead===true};
+  console.log(JSON.stringify(report(s,plan,'AUDIT_COMPLETE',{checks,category5OperationalAcceptance:Object.values(checks).every(Boolean),verifiedRefreshes,verifiedWindows,eventPrefixVerified:false}),null,2));return;
  }
  need(plan.refreshEvery===refreshEvery&&plan.batchRows===batchRows,'resume must use original refresh policy');
  const db=openDb(source);let stop=false;const stopFn=()=>{stop=true};process.on('SIGTERM',stopFn);process.on('SIGINT',stopFn);
@@ -158,14 +184,14 @@ async function main(){
     const {rows,...meta}=q,willActivate=s.pending?.anchor&&activationAllowed(s.pending,q);
     // Use an overlay for the computation; commit activation only by replaying
     // the durable observation record.
-    const profiles=willActivate?{get:w=>s.pending.qualities.has(w)?compactQuality(s.pending.qualities.get(w)):s.active.get(w),has:w=>s.pending.qualities.has(w)||s.active.has(w)}:s.active;
+    const profiles=profilesForWindow(s,q);
     const o=observeWindow(rows,profiles,{lower:q.lower,upper:q.upper}),summary=summarizeWindow(o,profiles),active=new Set(rows.map(x=>x.wallet)),known=[...active].filter(w=>profiles.has(w)).length,timing=windowTiming(q.upper,q.latestSlot,plan.width,plan.lag);
     append(root,s,plan,{kind:'WINDOW',...meta,...timing,qualityEpoch:willActivate?s.pending.epoch:s.epoch,activeAddresses:active.size,knownAddresses:known,unknownAddresses:active.size-known,rawFlows:o.rawFlows,...summary,coverageComplete:false,executionReady:false});
     console.log(JSON.stringify({window:s.windows,qualityEpoch:s.epoch,events:summary.events,convergenceCandidates:summary.convergenceCandidates,...timing,lateInsidePreviouslySealedWindows:q.lateInsidePreviouslySealedWindows}));
    }
    if(!stop&&!s.pending&&s.windows-s.lastRefreshWindow>=plan.refreshEvery&&(q===null||s.lastTiming?.caughtUpAtRead)){
-    const d=delta(db,source,s,plan.batchRows);
-    if(d){append(root,s,plan,{kind:'REFRESH',...d});console.log(JSON.stringify({refresh:s.refreshes,events:d.events,dirtyGroups:d.dirtyGroups,scannedMintRows:d.scannedMintRows,lateOrSameSlotRows:d.lateOrSameSlotRows,throughRowid:s.rowid}))}
+    const started=Date.now(),d=delta(db,source,s,plan.batchRows);
+    if(d){const refreshMs=Date.now()-started;append(root,s,plan,{kind:'REFRESH',...d,refreshMs});const h=tx(db,()=>anchor(db,source,s.r));console.log(JSON.stringify({refresh:s.refreshes,events:d.events,dirtyGroups:d.dirtyGroups,scannedMintRows:d.scannedMintRows,lateOrSameSlotRows:d.lateOrSameSlotRows,throughRowid:s.rowid,projectionRowidDistance:h.latestRowid-s.rowid,refreshMs}))}
    }
    if(!stop&&(windows===0||s.windows-start<windows)&&(maxPolls===0||polls<maxPolls))await sleep(monitorDelayMs(q!==null,pollSeconds));
   }

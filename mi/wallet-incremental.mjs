@@ -47,7 +47,8 @@ export function buildGroupPatch(rows,priorRowid,targetRowid,state){
  assert(delta.length>0,'group has no new evidence');
  const oldOut=sorted(rawFifo(old).outcomes),retained=sorted(state?.groups.get(JSON.stringify([first.mint,first.quoteSymbol]))??[]);
  assert(JSON.stringify(oldOut)===JSON.stringify(retained),'historical group outcome prefix mismatch');
- return {wallet:first.wallet,mint:first.mint,quote:first.quoteSymbol,deltaEvents:delta.length,deltaKeys:delta.map(r=>r.eventKey).sort(),deltaFlows:flowDelta(delta),outcomes:sorted(rawFifo(rows).outcomes),lateOrSameSlotRows:old.length?delta.filter(r=>r.slot<=old.reduce((a,x)=>Math.max(a,x.slot),0)).length:0};
+ const priorMaxSlot=old.reduce((a,x)=>Math.max(a,x.slot),0);
+ return {wallet:first.wallet,mint:first.mint,quote:first.quoteSymbol,deltaEvents:delta.length,deltaKeys:delta.map(r=>r.eventKey).sort(),deltaFlows:flowDelta(delta),outcomes:sorted(rawFifo(rows).outcomes),lateOrSameSlotRows:old.length?delta.filter(r=>r.slot<=priorMaxSlot).length:0};
 }
 export function applyPatches(states,patches,expectedEvents){
  const changed=new Map(),groups=new Set(),ids=new Set();let events=0;
