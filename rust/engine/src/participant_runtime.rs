@@ -8,6 +8,46 @@ use sha2::{Sha256,Digest};
 use std::{path::{Path,PathBuf},fs::{self,File},sync::{Arc,atomic::{AtomicBool,AtomicI64,Ordering}},thread,time::{Duration,Instant}};
 use tokio::sync::watch;
 const PAGE:i64=1024;
+const ATTRIBUTION_SCHEMA:&str=r#"
+CREATE TABLE IF NOT EXISTS attribution_meta(id INTEGER PRIMARY KEY CHECK(id=1),cursor INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS trade_actor(signature TEXT NOT NULL,wallet TEXT NOT NULL,slot INTEGER NOT NULL,first_rowid INTEGER NOT NULL,last_rowid INTEGER NOT NULL,buys INTEGER NOT NULL,sells INTEGER NOT NULL,PRIMARY KEY(signature,wallet,slot)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS actor_wallet_slot ON trade_actor(wallet,slot,signature);
+CREATE INDEX IF NOT EXISTS actor_rowid ON trade_actor(last_rowid);
+"#;
+fn attribution_cursor(db:&Connection)->Result<i64>{Ok(db.query_row("SELECT cursor FROM attribution_meta WHERE id=1",[],|r|r.get(0))?)}
+fn add_actor(db:&Connection,r:&Trade)->Result<()>{
+ db.execute("INSERT INTO trade_actor VALUES(?1,?2,?3,?4,?4,?5,?6) ON CONFLICT(signature,wallet,slot) DO UPDATE SET last_rowid=excluded.last_rowid,buys=buys+excluded.buys,sells=sells+excluded.sells",params![r.sig,r.wallet,r.slot,r.rowid,i64::from(r.buy),i64::from(!r.buy)])?;Ok(())
+}
+fn advance_actor(db:&Connection,from:i64,to:i64)->Result<()>{
+ require(db.execute("UPDATE attribution_meta SET cursor=?1 WHERE id=1 AND cursor=?2",params![to,from])?==1,"attribution cursor mismatch")?;Ok(())
+}
+// Offline additive migration: existing relationship witnesses remain untouched.
+// Each page and cursor commit together. Restart resumes the missing suffix.
+pub fn upgrade(dir:&Path,root:&Path)->Result<()>{
+ let dir=dir.canonicalize()?;let root=root.canonicalize()?;require(!root.starts_with(&dir),"participant state inside source")?;
+ let _a=lock(&root,"canonical")?;let _b=lock(&root,"native")?;
+ let mut db=state(&root,true)?;let mut src=source(&dir)?;let reader=Reader::open(&dir)?;
+ let mut m=meta(&db)?;ancestry(&dir,&m,&reader)?;let target=m.rowid;
+ require(m.events<=5_000_000,"attribution event budget reached")?;
+ {let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;tx.execute_batch(ATTRIBUTION_SCHEMA)?;tx.execute("INSERT OR IGNORE INTO attribution_meta VALUES(1,?1)",[m.start])?;tx.commit()?;}
+ let mut cursor=attribution_cursor(&db)?;require(cursor>=m.start&&cursor<=target,"invalid attribution migration cursor")?;
+ let mut pages=0;
+ while cursor<target{
+  m.rowid=cursor;let(c,h,_,rows)=read_page(&mut src,&m)?;require(reader.hash_at(c)?.as_deref()==Some(h.as_str()),"migration source anchor mismatch")?;
+  let rows:Vec<_>=rows.into_iter().take_while(|r|r.rowid<=target).collect();require(!rows.is_empty(),"attribution migration ended early")?;
+  let end=rows.last().unwrap().rowid;let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+  for r in &rows{add_actor(&tx,r)?;}advance_actor(&tx,cursor,end)?;tx.commit()?;cursor=end;pages+=1;
+  require(fs::metadata(root.join("participant.sqlite-wal")).map(|x|x.len()).unwrap_or(0)<=512*1024*1024,"attribution WAL budget reached")?;
+  if pages%100==0{log(json!({"status":"ATTRIBUTION_UPGRADE_PROGRESS","rowid":cursor,"target":target}));}
+ }
+ let total:i64=db.query_row("SELECT coalesce(sum(buys+sells),0) FROM trade_actor",[],|r|r.get(0))?;
+ require(total==m.events,"attribution event conservation failed")?;
+ log(json!({"status":"ATTRIBUTION_UPGRADE_COMPLETE","rowid":cursor,"events":total,"existingStatePreserved":true,"executionReady":false}));Ok(())
+}
+pub(crate) fn actor_state(root:&Path)->Result<Connection>{
+ let db=state(root,false)?;db.execute_batch("BEGIN")?;require(attribution_cursor(&db)?==meta(&db)?.rowid,"attribution migration incomplete")?;Ok(db)
+}
+
 const SCHEMA:&str=r#"
 CREATE TABLE meta(id INTEGER PRIMARY KEY CHECK(id=1),version TEXT NOT NULL,source TEXT NOT NULL,start_rowid INTEGER NOT NULL,rowid_cursor INTEGER NOT NULL,receipt_cursor INTEGER NOT NULL,receipt_hash TEXT NOT NULL,max_slot INTEGER NOT NULL,events INTEGER NOT NULL,late_buys INTEGER NOT NULL,crowded_groups INTEGER NOT NULL,sealed_groups INTEGER NOT NULL,pair_witnesses INTEGER NOT NULL,native_start INTEGER NOT NULL,native_cursor INTEGER NOT NULL,native_hash TEXT,native_rows INTEGER NOT NULL,native_refused INTEGER NOT NULL,native_duplicates INTEGER NOT NULL,native_conflicts INTEGER NOT NULL);
 CREATE TABLE wallets(wallet TEXT PRIMARY KEY,buys INTEGER NOT NULL,sells INTEGER NOT NULL,first_slot INTEGER NOT NULL,last_slot INTEGER NOT NULL,declared_creator_trades INTEGER NOT NULL) WITHOUT ROWID;
@@ -75,7 +115,7 @@ pub fn init(dir:&Path,root:&Path,rows:i64,receipts:i64)->Result<()>{
  let start=(high-rows).max(0);let native_start=(c-receipts).max(0);let nh=if native_start>0{Some(reader.hash_at(native_start)?.ok_or("missing native anchor")?)}else{None};src.execute_batch("COMMIT")?;
  fs::create_dir(root)?;let mut db=Connection::open(root.join("participant.sqlite"))?;
  db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA max_page_count=2097152;")?;let tx=db.transaction()?;tx.execute_batch(SCHEMA)?;
- tx.execute("INSERT INTO meta VALUES(1,?1,?2,?3,?3,?4,?5,-1,0,0,0,0,0,?6,?6,?7,0,0,0,0)",params![VERSION,s,start,c,h,native_start,nh])?;tx.commit()?;File::open(root)?.sync_all()?;File::open(parent)?.sync_all()?;
+ tx.execute("INSERT INTO meta VALUES(1,?1,?2,?3,?3,?4,?5,-1,0,0,0,0,0,?6,?6,?7,0,0,0,0)",params![VERSION,s,start,c,h,native_start,nh])?;tx.execute_batch(ATTRIBUTION_SCHEMA)?;tx.execute("INSERT INTO attribution_meta VALUES(1,?1)",[start])?;tx.commit()?;File::open(root)?.sync_all()?;File::open(parent)?.sync_all()?;
  log(json!({"status":"INITIALIZED","version":VERSION,"startExclusiveRowid":start,"initialSourceHighRowid":high,"nativeStartExclusive":native_start,"initialReceiptCursor":c,"coverageComplete":false,"executionReady":false}));Ok(())
 }
 #[derive(Debug)]
@@ -129,11 +169,13 @@ fn canonical_step(dir:&Path,src:&mut Connection,db:&mut Connection,reader:&Reade
  require(reader.hash_at(c)?.as_deref()==Some(h.as_str()),"new canonical checkpoint mismatch")?;
  let tx=db.transaction_with_behavior(TransactionBehavior::Immediate)?;require(meta(&tx)?.rowid==m.rowid,"concurrent canonical writer")?;
  let mut max_slot=m.max_slot;let mut late=0;
- for r in &rows{add_trade(&tx,r,c,&mut max_slot,&mut late)?;}
+ require(m.events+rows.len() as i64<=5_000_000,"attribution event capacity reached")?;
+ require(attribution_cursor(&tx)?==m.rowid,"run offline attribution upgrade first")?;
+ for r in &rows{add_trade(&tx,r,c,&mut max_slot,&mut late)?;add_actor(&tx,r)?;}
  let(sealed,crowded,pairs)=seal(&tx,max_slot)?;
  require(m.pairs+pairs<=5_000_000,"coentry witness capacity reached")?;
  let pending:i64=tx.query_row("SELECT count(*) FROM open_group",[],|r|r.get(0))?;require(pending<=100_000,"open group capacity reached")?;
- let end=rows.last().unwrap().rowid;
+ let end=rows.last().unwrap().rowid;advance_actor(&tx,m.rowid,end)?;
  tx.execute("UPDATE meta SET rowid_cursor=?1,receipt_cursor=?2,receipt_hash=?3,max_slot=?4,events=events+?5,late_buys=late_buys+?6,crowded_groups=crowded_groups+?7,sealed_groups=sealed_groups+?8,pair_witnesses=pair_witnesses+?9 WHERE id=1",params![end,c,h,max_slot,rows.len() as i64,late,crowded,sealed,pairs])?;
  tx.commit()?;let _=dir;Ok(true)
 }
@@ -172,11 +214,12 @@ fn lock(root:&Path,lane:&str)->Result<File>{
 fn lock(_root:&Path,_lane:&str)->Result<File>{Err("Linux lock required".into())}
 pub fn validate(dir:&Path,root:&Path)->Result<()>{
  let dir=dir.canonicalize()?;let root=root.canonicalize()?;require(!root.starts_with(&dir),"participant state inside source")?;
- let db=state(&root,false)?;ancestry(&dir,&meta(&db)?,&Reader::open(&dir)?)
+ let db=state(&root,false)?;let m=meta(&db)?;require(attribution_cursor(&db)?==m.rowid,"run offline attribution upgrade first")?;ancestry(&dir,&m,&Reader::open(&dir)?)
 }
 pub fn run(dir:&Path,root:&Path,native:bool,seconds:u64,monitor:Monitor,stop:Option<watch::Receiver<bool>>)->Result<()>{
  let dir=dir.canonicalize()?;let root=root.canonicalize()?;let _lock=lock(&root,if native{"native"}else{"canonical"})?;
  let _alive=Alive::new(if native{&monitor.0.native}else{&monitor.0.canonical});let mut db=state(&root,true)?;let mut src=source(&dir)?;let reader=Reader::open(&dir)?;ancestry(&dir,&meta(&db)?,&reader)?;
+ require(attribution_cursor(&db)?==meta(&db)?.rowid,"run offline attribution upgrade first")?;
  let start=Instant::now();let mut last=Instant::now();let mut steps=0u64;
  while (seconds==0||start.elapsed().as_secs()<seconds)&&!stop.as_ref().is_some_and(|s|*s.borrow()){
   require(fs::metadata(root.join("participant.sqlite-wal")).map(|x|x.len()).unwrap_or(0)<=512*1024*1024,"participant WAL budget reached")?;
@@ -192,6 +235,10 @@ pub fn status(dir:&Path,root:&Path,audit:bool)->Result<Value>{
  let src=source(&dir)?;let(c,_,_,high)=head(&src)?;require(high>=m.rowid&&c>=m.native_cursor,"source regressed")?;
  let mut checks=Value::Null;
  if audit{
+  let actor_total:i64=db.query_row("SELECT coalesce(sum(buys+sells),0) FROM trade_actor",[],|r|r.get(0))?;
+  require(attribution_cursor(&db)?==m.rowid&&actor_total==m.events,"attribution count mismatch")?;
+  let mut actor_sample=0i64;
+  {let mut q=db.prepare("SELECT signature,wallet,slot,last_rowid FROM trade_actor ORDER BY last_rowid DESC LIMIT 128")?;let mut rs=q.query([])?;let mut v=src.prepare("SELECT e.signature,t.wallet,t.slot FROM trade t JOIN event e ON t.key=e.key WHERE t.rowid=?1")?;while let Some(r)=rs.next()?{let expected=(r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?);let found=v.query_row([r.get::<_,i64>(3)?],|x|Ok((x.get::<_,String>(0)?,x.get::<_,String>(1)?,x.get::<_,i64>(2)?)))?;require(found==expected,"actor source witness mismatch")?;actor_sample+=1;}}
   let n:i64=src.query_row("SELECT count(*) FROM trade WHERE rowid>?1 AND rowid<=?2",params![m.start,m.rowid],|r|r.get(0))?;
   let w:i64=db.query_row("SELECT coalesce(sum(buys+sells),0) FROM wallets",[],|r|r.get(0))?;
   let pairs:i64=db.query_row("SELECT count(*) FROM coentry",[],|r|r.get(0))?;
@@ -225,9 +272,9 @@ pub fn status(dir:&Path,root:&Path,audit:bool)->Result<Value>{
     let (payer,succeeded):(String,i64)=db.query_row("SELECT payer,succeeded FROM native_tx WHERE signature=?1",[&sig],|x|Ok((x.get(0)?,x.get(1)?)))?;
     require(actual==expected&&signers==expected_signers&&payer==n.payer&&succeeded==i64::from(n.succeeded),"sample native derived evidence mismatch")?;native_sample+=1;
    }}
-  checks=json!({"sampleNativeTransactionsVerified":native_sample,"samplePairWitnessesVerified":witnesses,"canonicalPopulationExact":true,"walletCountConservation":true,"pairWitnessCountExact":true,"nativeInventoryExact":true,"sourceAnchorsVerified":true,"fullRelationshipReplayVerified":false});
+  checks=json!({"attributionPopulationExact":true,"sampleActorWitnessesVerified":actor_sample,"sampleNativeTransactionsVerified":native_sample,"samplePairWitnessesVerified":witnesses,"canonicalPopulationExact":true,"walletCountConservation":true,"pairWitnessCountExact":true,"nativeInventoryExact":true,"sourceAnchorsVerified":true,"fullRelationshipReplayVerified":false});
  }
- Ok(json!({"version":VERSION,"startExclusiveRowid":m.start,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"maxObservedSlot":m.max_slot,"sealedThroughSlot":m.max_slot-p::SEAL_LAG,"lateBuyEventsExcludedFromTiming":m.late,"crowdedGroupsExcluded":m.crowded,"sealedGroups":m.sealed,"coentryWitnesses":m.pairs,"nativeStartExclusive":m.native_start,"nativeCursor":m.native_cursor,"nativeRowidDistance":c-m.native_cursor,"nativeUniqueTransactions":m.native_rows,"nativeRefused":m.refused,"nativeDuplicateObservations":m.duplicates,"nativeConflictObservations":m.conflicts,"archiveCheckpointHash":m.hash,"nativeCheckpointHash":m.native_hash,"audit":checks,"stateBytes":fs::metadata(root.join("participant.sqlite"))?.len(),"coverageComplete":false,"ownershipVerified":false,"executionReady":false}))
+ Ok(json!({"version":VERSION,"attributionRowid":attribution_cursor(&db)?,"startExclusiveRowid":m.start,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"maxObservedSlot":m.max_slot,"sealedThroughSlot":m.max_slot-p::SEAL_LAG,"lateBuyEventsExcludedFromTiming":m.late,"crowdedGroupsExcluded":m.crowded,"sealedGroups":m.sealed,"coentryWitnesses":m.pairs,"nativeStartExclusive":m.native_start,"nativeCursor":m.native_cursor,"nativeRowidDistance":c-m.native_cursor,"nativeUniqueTransactions":m.native_rows,"nativeRefused":m.refused,"nativeDuplicateObservations":m.duplicates,"nativeConflictObservations":m.conflicts,"archiveCheckpointHash":m.hash,"nativeCheckpointHash":m.native_hash,"audit":checks,"stateBytes":fs::metadata(root.join("participant.sqlite"))?.len(),"coverageComplete":false,"ownershipVerified":false,"executionReady":false}))
 }
 pub fn wallet(root:&Path,w:&str,limit:usize)->Result<Value>{
  require(key(w).is_some()&&(1..=100).contains(&limit),"invalid participant wallet query")?;
@@ -262,6 +309,7 @@ pub fn cli()->Result<()>{
  let a:Vec<String>=std::env::args().skip(1).collect();require(a.len()>=3,"usage: meme-participant init DIRECTORY ROOT [ROWS=500000] [RECEIPTS=500000] | canonical|native DIRECTORY ROOT [SECONDS=180] | status|audit DIRECTORY ROOT | wallet DIRECTORY ROOT ADDRESS [LIMIT=20]")?;
  let dir=PathBuf::from(&a[1]).canonicalize()?;let root=PathBuf::from(&a[2]);
  match a[0].as_str(){
+ "upgrade" if a.len()==3=>upgrade(&dir,&root),
  "init" if a.len()<=5=>init(&dir,&root,a.get(3).map(|x|x.parse()).transpose()?.unwrap_or(500000),a.get(4).map(|x|x.parse()).transpose()?.unwrap_or(500000)),
  "canonical"|"native" if a.len()<=4=>run(&dir,&root,a[0]=="native",a.get(3).map(|x|x.parse()).transpose()?.unwrap_or(180),Monitor::default(),None),
  "status"|"audit" if a.len()==3=>{log(status(&dir,&root,a[0]=="audit")?);Ok(())},
