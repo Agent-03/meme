@@ -209,7 +209,23 @@ pub fn status(dir:&Path,root:&Path,audit:bool)->Result<Value>{
      let found=verify.query_row([r.get::<_,i64>(ri)?],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,i64>(3)?,r.get::<_,String>(4)?,r.get::<_,String>(5)?)))?;require(found==expected,"coentry source witness mismatch")?;
     }witnesses+=1;
    }}
-  checks=json!({"samplePairWitnessesVerified":witnesses,"canonicalPopulationExact":true,"walletCountConservation":true,"pairWitnessCountExact":true,"nativeInventoryExact":true,"sourceAnchorsVerified":true,"fullRelationshipReplayVerified":false});
+  let mut native_sample=0i64;
+  {let mut q=db.prepare("SELECT signature,slot,receipt,receipt_hash,fingerprint FROM native_tx WHERE conflict=0 ORDER BY receipt DESC LIMIT 16")?;let mut rs=q.query([])?;
+   while let Some(r)=rs.next()?{
+    let sig:String=r.get(0)?;let slot:i64=r.get(1)?;let receipt:i64=r.get(2)?;let rh:String=r.get(3)?;let fingerprint:String=r.get(4)?;
+    let rec=reader.receipts_after(receipt-1)?.into_iter().next().ok_or("missing sampled native receipt")?;
+    require(rec.id==receipt&&rec.hash==rh&&rec.signature.as_deref()==Some(sig.as_str())&&rec.slot.as_deref().and_then(|v|v.parse::<i64>().ok())==Some(slot),"sample native receipt identity mismatch")?;
+    let raw:Value=serde_json::from_slice(rec.raw.as_deref().ok_or("missing sampled native raw")?)?;
+    let n=p::native(&raw["rawTransaction"],&sig,slot)?;
+    require(hex::encode(Sha256::digest(serde_json::to_vec(&n)?))==fingerprint,"sample native fingerprint mismatch")?;
+    let(mut actual,mut signers)=(Vec::new(),Vec::new());
+    {let mut stmt=db.prepare("SELECT kind,a,b,witness,amount FROM native_link WHERE signature=?1")?;let mut rows=stmt.query([&sig])?;while let Some(x)=rows.next()?{actual.push(p::Link{kind:x.get(0)?,a:x.get(1)?,b:x.get(2)?,witness:x.get(3)?,amount:x.get::<_,Option<String>>(4)?.map(|v|v.parse::<u64>()).transpose()?});}}
+    {let mut stmt=db.prepare("SELECT wallet FROM native_signer WHERE signature=?1 ORDER BY wallet")?;let mut rows=stmt.query([&sig])?;while let Some(x)=rows.next()?{signers.push(x.get::<_,String>(0)?);}}
+    let(mut expected,mut expected_signers)=(n.links,n.signers);actual.sort();expected.sort();expected_signers.sort();
+    let (payer,succeeded):(String,i64)=db.query_row("SELECT payer,succeeded FROM native_tx WHERE signature=?1",[&sig],|x|Ok((x.get(0)?,x.get(1)?)))?;
+    require(actual==expected&&signers==expected_signers&&payer==n.payer&&succeeded==i64::from(n.succeeded),"sample native derived evidence mismatch")?;native_sample+=1;
+   }}
+  checks=json!({"sampleNativeTransactionsVerified":native_sample,"samplePairWitnessesVerified":witnesses,"canonicalPopulationExact":true,"walletCountConservation":true,"pairWitnessCountExact":true,"nativeInventoryExact":true,"sourceAnchorsVerified":true,"fullRelationshipReplayVerified":false});
  }
  Ok(json!({"version":VERSION,"startExclusiveRowid":m.start,"rowid":m.rowid,"sourceHighRowid":high,"rowidDistance":high-m.rowid,"events":m.events,"maxObservedSlot":m.max_slot,"sealedThroughSlot":m.max_slot-p::SEAL_LAG,"lateBuyEventsExcludedFromTiming":m.late,"crowdedGroupsExcluded":m.crowded,"sealedGroups":m.sealed,"coentryWitnesses":m.pairs,"nativeStartExclusive":m.native_start,"nativeCursor":m.native_cursor,"nativeRowidDistance":c-m.native_cursor,"nativeUniqueTransactions":m.native_rows,"nativeRefused":m.refused,"nativeDuplicateObservations":m.duplicates,"nativeConflictObservations":m.conflicts,"archiveCheckpointHash":m.hash,"nativeCheckpointHash":m.native_hash,"audit":checks,"stateBytes":fs::metadata(root.join("participant.sqlite"))?.len(),"coverageComplete":false,"ownershipVerified":false,"executionReady":false}))
 }
@@ -221,8 +237,19 @@ pub fn wallet(root:&Path,w:&str,limit:usize)->Result<Value>{
  let payer:i64=db.query_row("SELECT count(*) FROM native_tx WHERE payer=?1 AND conflict=0",[w],|r|r.get(0))?;
  let mut creators=vec![];{let mut q=db.prepare("SELECT mint,identity_slot,first_rowid,last_rowid,first_receipt_cursor,last_receipt_cursor FROM creator_registry WHERE creator=?1 ORDER BY last_rowid DESC LIMIT ?2")?;let mut rs=q.query(params![w,limit as i64])?;while let Some(r)=rs.next()?{creators.push(json!({"mint":r.get::<_,String>(0)?,"identitySlot":r.get::<_,i64>(1)?,"firstObservedRowid":r.get::<_,i64>(2)?,"lastObservedRowid":r.get::<_,i64>(3)?,"firstObservedReceiptCursor":r.get::<_,i64>(4)?,"lastObservedReceiptCursor":r.get::<_,i64>(5)?,"kind":"DECLARED_CREATOR_REGISTRY_OBSERVATION"}));}}
  let mut peers=vec![];{let mut q=db.prepare("SELECT peer,count(*),count(DISTINCT mint),min(slot),max(slot) FROM (SELECT b AS peer,mint,slot FROM coentry WHERE a=?1 UNION ALL SELECT a,mint,slot FROM coentry WHERE b=?1) GROUP BY peer ORDER BY count(*) DESC,peer LIMIT ?2")?;let mut rs=q.query(params![w,limit as i64])?;while let Some(r)=rs.next()?{peers.push(json!({"peer":r.get::<_,String>(0)?,"coentryWitnesses":r.get::<_,i64>(1)?,"distinctMints":r.get::<_,i64>(2)?,"firstSlot":r.get::<_,i64>(3)?,"lastSlot":r.get::<_,i64>(4)?,"kind":"SAME_SLOT_FIRST_BUY_DIFFERENT_SIGNATURES","coordinationVerified":false}));}}
+ // Only observed successful SOL transfer sources, never inferred funding origins.
+ let mut transfer_sources=vec![];
+ {let mut q=db.prepare("SELECT l.a,count(DISTINCT l.signature),count(*),min(t.slot),max(t.slot) FROM native_link l JOIN native_tx t ON t.signature=l.signature WHERE l.b=?1 AND l.kind='OBSERVED_SOL_TRANSFER' AND t.conflict=0 GROUP BY l.a ORDER BY count(*) DESC,l.a LIMIT ?2")?;
+ let mut rs=q.query(params![w,limit as i64])?;while let Some(r)=rs.next()?{
+  let a:String=r.get(0)?;let fanout:i64=db.query_row("SELECT count(DISTINCT l.b) FROM native_link l JOIN native_tx t ON t.signature=l.signature WHERE l.a=?1 AND l.kind='OBSERVED_SOL_TRANSFER' AND t.conflict=0",[&a],|x|x.get(0))?;
+  let mut recipients=vec![];if fanout<=64{
+   let mut peers=db.prepare("SELECT l.b,count(DISTINCT l.signature) FROM native_link l JOIN native_tx t ON t.signature=l.signature WHERE l.a=?1 AND l.b<>?2 AND l.kind='OBSERVED_SOL_TRANSFER' AND t.conflict=0 GROUP BY l.b ORDER BY count(DISTINCT l.signature) DESC,l.b LIMIT ?3")?;
+   let mut rows=peers.query(params![a,w,limit as i64])?;while let Some(x)=rows.next()?{recipients.push(json!({"wallet":x.get::<_,String>(0)?,"transactions":x.get::<_,i64>(1)?}));}
+  }
+  transfer_sources.push(json!({"source":a,"transactionsToWallet":r.get::<_,i64>(1)?,"transfersToWallet":r.get::<_,i64>(2)?,"firstSlot":r.get::<_,i64>(3)?,"lastSlot":r.get::<_,i64>(4)?,"observedRecipientFanout":fanout,"highFanoutExpansionSuppressed":fanout>64,"otherObservedRecipients":recipients,"fundingOriginVerified":false,"commonOwnershipVerified":false}));
+ }}
  let mut links=vec![];{let mut q=db.prepare("SELECT l.kind,l.a,l.b,l.signature,l.witness,l.amount,t.slot,t.receipt,t.receipt_hash,t.succeeded FROM native_link l JOIN native_tx t ON t.signature=l.signature WHERE (l.a=?1 OR l.b=?1) AND t.conflict=0 ORDER BY t.receipt DESC,l.signature,l.witness LIMIT ?2")?;let mut rs=q.query(params![w,limit as i64])?;while let Some(r)=rs.next()?{links.push(json!({"kind":r.get::<_,String>(0)?,"from":r.get::<_,String>(1)?,"to":r.get::<_,String>(2)?,"signature":r.get::<_,String>(3)?,"instructionWitness":r.get::<_,String>(4)?,"lamports":r.get::<_,Option<String>>(5)?,"slot":r.get::<_,i64>(6)?,"receipt":r.get::<_,i64>(7)?,"receiptHash":r.get::<_,String>(8)?,"transactionSucceeded":r.get::<_,i64>(9)?!=0}));}}
- Ok(json!({"version":VERSION,"wallet":w,"canonicalRowid":m.rowid,"nativeReceiptCursor":m.native_cursor,"activity":activity.map(|(b,s,f,l,c)|json!({"buys":b,"sells":s,"firstSlot":f,"lastSlot":l,"declaredCreatorTrades":c})),"observedNativeSignedTransactions":signer,"observedNativePayerTransactions":payer,"declaredCreatorLinks":creators,"coentryPeers":peers,"nativeLinks":links,"limitPerSection":limit,"coverageComplete":false,"ownershipVerified":false,"independentOwnersVerified":false,"executionReady":false}))
+ Ok(json!({"version":VERSION,"wallet":w,"canonicalRowid":m.rowid,"nativeReceiptCursor":m.native_cursor,"activity":activity.map(|(b,s,f,l,c)|json!({"buys":b,"sells":s,"firstSlot":f,"lastSlot":l,"declaredCreatorTrades":c})),"observedNativeSignedTransactions":signer,"observedNativePayerTransactions":payer,"declaredCreatorLinks":creators,"coentryPeers":peers,"observedSolTransferSources":transfer_sources,"nativeLinks":links,"limitPerSection":limit,"coverageComplete":false,"ownershipVerified":false,"independentOwnersVerified":false,"executionReady":false}))
 }
 pub fn token(root:&Path,mint:&str,limit:usize)->Result<Value>{
  require(key(mint).is_some()&&(1..=100).contains(&limit),"invalid participant token query")?;
@@ -241,5 +268,26 @@ pub fn cli()->Result<()>{
  "token" if (4..=5).contains(&a.len())=>{validate(&dir,&root)?;log(token(&root,&a[3],a.get(4).map(|x|x.parse()).transpose()?.unwrap_or(20))?);Ok(())},
  "wallet" if (4..=5).contains(&a.len())=>{validate(&dir,&root)?;log(wallet(&root,&a[3],a.get(4).map(|x|x.parse()).transpose()?.unwrap_or(20))?);Ok(())},
  _=>Err("invalid participant command".into())
+ }
+}
+
+#[cfg(test)]
+mod tests{
+ use super::*;
+ fn k(n:u8)->String{bs58::encode([n;32]).into_string()}
+ fn trade(id:i64,slot:i64,w:u8,s:u8)->Trade{Trade{rowid:id,slot,mint:k(10),quote:"SOL".into(),wallet:k(w),buy:true,sig:bs58::encode([s;64]).into_string(),creator:Some(k(1)),identity_slot:1}}
+ #[test]fn durable_slot_group_seals_once_and_excludes_late_buy(){
+  let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();let(mut max,mut late)=(-1,0);
+  add_trade(&db,&trade(1,100,1,1),10,&mut max,&mut late).unwrap();add_trade(&db,&trade(2,100,2,2),10,&mut max,&mut late).unwrap();
+  assert_eq!(seal(&db,max).unwrap(),(0,0,0));add_trade(&db,&trade(3,164,3,3),10,&mut max,&mut late).unwrap();
+  assert_eq!(seal(&db,max).unwrap(),(1,0,1));assert_eq!(seal(&db,max).unwrap(),(0,0,0));
+  add_trade(&db,&trade(4,100,4,4),10,&mut max,&mut late).unwrap();assert_eq!(late,1);
+  assert_eq!(db.query_row("SELECT sum(buys) FROM wallets",[],|r|r.get::<_,i64>(0)).unwrap(),4);
+  assert_eq!(db.query_row("SELECT count(*) FROM coentry",[],|r|r.get::<_,i64>(0)).unwrap(),1);
+ }
+ #[test]fn crowded_group_cannot_emit_partial_edges(){
+  let db=Connection::open_in_memory().unwrap();db.execute_batch(SCHEMA).unwrap();let(mut max,mut late)=(-1,0);
+  for i in 1..=9{add_trade(&db,&trade(i,100,i as u8,i as u8),10,&mut max,&mut late).unwrap();}
+  assert_eq!(seal(&db,164).unwrap(),(1,1,0));assert_eq!(db.query_row("SELECT count(*) FROM coentry",[],|r|r.get::<_,i64>(0)).unwrap(),0);
  }
 }

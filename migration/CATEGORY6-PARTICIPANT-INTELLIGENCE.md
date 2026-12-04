@@ -13,3 +13,7 @@ This update introduces a Rust derived participant index with two separately resu
 Collector OFF for build and initial bounded snapshot test. Initialize a new research directory, then run canonical and native workers independently against frozen data; status/audit inspect coverage and pending cursors. Both lanes can resume same root. Live test uses existing wallet-state config plus participant-state config. No historical wallet reseed.
 
 Remaining Category 6 scope: causal canonical-to-native participant attribution, SPL/authority relationships, common funding counterparty and service-hub filtering, repeated coordination matched controls, entity hypothesis graph with reversible/confidence-labelled links, prospective anti-lookahead validation and operational tests. No Category 6 green status yet.
+
+## Extended audit and counterparty view
+
+The audit also reparses up to 16 nonconflicting native transactions directly from their original archive receipts and compares signers, payer, success and all retained links. Wallet queries expose observed incoming SOL transfer sources, recipient fan-out and other observed recipients for sources with at most 64 observed destinations; this is not an ownership graph. Fan-out is relative to sampled archive coverage. Unit tests check sealing across pages, late-event exclusion and crowded-group suppression. Remaining work includes causal funding classification and hub-aware relationship scoring, not simply raw counterparty lookup.
