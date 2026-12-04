@@ -6,6 +6,7 @@ pub mod hot_memory;
 pub mod wallet_hot_memory;
 pub mod wallet_rolling;
 pub mod wallet_runtime;
+pub mod participant;
 pub mod lifecycle;
 pub mod activity;
 pub mod liquidity;
