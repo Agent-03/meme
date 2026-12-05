@@ -309,9 +309,20 @@ async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
         "error": "NOT_IMPLEMENTED_IN_CURRENT_PHASE"
     })))
 }
+// Same-origin read-only observer; embedded assets require no Node process.
+fn observer_asset(content_type:&'static str,body:&'static str)->impl axum::response::IntoResponse{
+    ([(axum::http::header::CONTENT_TYPE,content_type),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],body)
+}
+async fn observer_html()->impl axum::response::IntoResponse{observer_asset("text/html; charset=utf-8",include_str!("../../../mi/web/observer/index.html"))}
+async fn observer_css()->impl axum::response::IntoResponse{observer_asset("text/css; charset=utf-8",include_str!("../../../mi/web/observer/style.css"))}
+async fn observer_js()->impl axum::response::IntoResponse{observer_asset("text/javascript; charset=utf-8",include_str!("../../../mi/web/observer/app.js"))}
 pub fn router(state: EngineState) -> Router {
     Router::new()
         .route("/", get(status))
+        .route("/observer",get(observer_html))
+        .route("/observer/",get(observer_html))
+        .route("/observer/style.css",get(observer_css))
+        .route("/observer/app.js",get(observer_js))
         .route("/health/live", get(status))
         .route("/health/ready", get(readiness))
         .route("/api/mi/health", get(readiness))
@@ -346,6 +357,18 @@ mod tests {
     fn app() -> Router {
         let config = Config::from_map(&Default::default(), 2).unwrap();
         router(EngineState::new(&config, None).unwrap())
+    }
+    #[tokio::test]
+    async fn observer_assets_are_read_only_and_same_origin(){
+        for (uri,kind) in [("/observer","text/html"),("/observer/style.css","text/css"),("/observer/app.js","text/javascript")]{
+            let response=app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(response.status(),StatusCode::OK);
+            assert!(response.headers()[axum::http::header::CONTENT_TYPE].to_str().unwrap().starts_with(kind));
+            assert!(response.headers()[axum::http::header::CONTENT_SECURITY_POLICY].to_str().unwrap().contains("connect-src 'self'"));
+            assert!(!to_bytes(response.into_body(),128*1024).await.unwrap().is_empty());
+            let post=app().oneshot(Request::builder().method("POST").uri(uri).body(Body::empty()).unwrap()).await.unwrap();
+            assert_eq!(post.status(),StatusCode::METHOD_NOT_ALLOWED);
+        }
     }
     #[tokio::test]
     async fn status_is_live_but_never_claims_ingestion_ready() {
