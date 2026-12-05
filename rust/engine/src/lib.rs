@@ -117,9 +117,8 @@ async fn ingestion_status(State(s): State<EngineState>) -> Json<ingestion::Snaps
 struct TokenQuery { q:Option<String>,active:Option<String>,sort:Option<String>,limit:Option<usize> }
 async fn token_list(State(s):State<EngineState>,axum::extract::Query(q):axum::extract::Query<TokenQuery>)->(StatusCode,Json<serde_json::Value>){
     let Some(m)=s.tokens()else{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_OPEN"})));};
-    let status=m.status();
+    let (status,mut list)=m.token_snapshot();
     if !status.healthy{return (StatusCode::SERVICE_UNAVAILABLE,Json(serde_json::json!({"error":"TOKEN_INDEX_NOT_READY","status":status}))); }
-    let mut list=m.tokens();
     let search=q.q.unwrap_or_default().to_lowercase();
     list.retain(|t|(q.active.as_deref()!=Some("1")||t.active)&&(search.is_empty()||t.mint.to_lowercase().contains(&search)||t.name.as_ref().is_some_and(|n|n.to_lowercase().contains(&search))||t.symbol.as_ref().is_some_and(|n|n.to_lowercase().contains(&search))));
     match q.sort.as_deref(){
@@ -311,11 +310,12 @@ async fn not_implemented() -> (StatusCode, Json<serde_json::Value>) {
 }
 // Same-origin read-only observer; embedded assets require no Node process.
 fn observer_asset(content_type:&'static str,body:&'static str)->impl axum::response::IntoResponse{
-    ([(axum::http::header::CONTENT_TYPE,content_type),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],body)
+    ([(axum::http::header::CONTENT_TYPE,content_type),(axum::http::header::CACHE_CONTROL,"no-store"),(axum::http::header::CONTENT_SECURITY_POLICY,"default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' https://pump.mypinata.cloud https://ipfs.io https://gateway.pinata.cloud https://dweb.link https://ipfs.filebase.io https://arweave.net https://j7m.io https://meta.uxento.io https://cdn.tokencdn.xyz https://gateway.irys.xyz https://turbo-gateway.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'"),(axum::http::header::X_CONTENT_TYPE_OPTIONS,"nosniff")],body)
 }
 async fn observer_html()->impl axum::response::IntoResponse{observer_asset("text/html; charset=utf-8",include_str!("../../../mi/web/observer/index.html"))}
 async fn observer_css()->impl axum::response::IntoResponse{observer_asset("text/css; charset=utf-8",include_str!("../../../mi/web/observer/style.css"))}
 async fn observer_js()->impl axum::response::IntoResponse{observer_asset("text/javascript; charset=utf-8",include_str!("../../../mi/web/observer/app.js"))}
+async fn observer_ecosystem()->impl axum::response::IntoResponse{observer_asset("text/javascript; charset=utf-8",include_str!("../../../mi/web/observer/ecosystem.mjs"))}
 pub fn router(state: EngineState) -> Router {
     Router::new()
         .route("/", get(status))
@@ -323,6 +323,7 @@ pub fn router(state: EngineState) -> Router {
         .route("/observer/",get(observer_html))
         .route("/observer/style.css",get(observer_css))
         .route("/observer/app.js",get(observer_js))
+        .route("/observer/ecosystem.mjs",get(observer_ecosystem))
         .route("/health/live", get(status))
         .route("/health/ready", get(readiness))
         .route("/api/mi/health", get(readiness))
@@ -360,7 +361,7 @@ mod tests {
     }
     #[tokio::test]
     async fn observer_assets_are_read_only_and_same_origin(){
-        for (uri,kind) in [("/observer","text/html"),("/observer/style.css","text/css"),("/observer/app.js","text/javascript")]{
+        for (uri,kind) in [("/observer","text/html"),("/observer/style.css","text/css"),("/observer/app.js","text/javascript"),("/observer/ecosystem.mjs","text/javascript")]{
             let response=app().oneshot(Request::builder().uri(uri).body(Body::empty()).unwrap()).await.unwrap();
             assert_eq!(response.status(),StatusCode::OK);
             assert!(response.headers()[axum::http::header::CONTENT_TYPE].to_str().unwrap().starts_with(kind));
