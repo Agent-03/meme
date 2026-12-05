@@ -48,3 +48,5 @@ test('images use existing allowlisted metadata gateways, never arbitrary origins
  assert.ok(safeImage('https://pump.mypinata.cloud/ipfs/example'));
  for(const x of ['http://ipfs.io/ipfs/x','https://localhost/a','https://ipfs.io.evil.test/a','https://user@ipfs.io/a','https://ipfs.io/a?x=1','data:image/png;base64,x'])assert.equal(safeImage(x),null);
 });
+
+test('token images keep a laid-out lazy loading placeholder',()=>{assert.match(css,/img\[data-ready="false"\]\{opacity:0\}/)});

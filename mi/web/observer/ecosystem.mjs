@@ -33,14 +33,14 @@ function node(tag,cls,txt){const n=document.createElement(tag);if(cls)n.classNam
 function makeRow(t,onSelect){
  const row=node('button','token-row');row.type='button';row.dataset.mint=t.mint;
  const ident=node('span','token-identity'),avatar=node('span','token-avatar'),fallback=node('span','',label(t).slice(0,2).toUpperCase()),img=node('img');
- img.alt='';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';img.hidden=true;
- img.addEventListener('load',()=>{img.hidden=false});img.addEventListener('error',()=>{img.hidden=true});
+ img.alt='';img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';img.dataset.ready='false';
+ img.addEventListener('load',()=>{img.dataset.ready='true'});img.addEventListener('error',()=>{img.dataset.ready='false'});
  avatar.append(fallback,img);const labels=node('span','token-label'),name=node('strong'),sub=node('small');labels.append(name,sub);ident.append(avatar,labels);
  const v=node('span','token-number'),vn=node('span'),vs=node('small'),tr=node('span','token-number'),change=node('span','token-number');v.append(vn,vs);row.append(ident,v,tr,change);
  row.addEventListener('click',()=>onSelect(row._token));row._parts={fallback,img,name,sub,vn,vs,tr,change};return row
 }
 function patch(row,t,selected){
- row._token=t;const p=row._parts;const img=safeImage(t.imageUrl);if(row._image!==img){row._image=img;p.img.hidden=true;if(img)p.img.src=img;else p.img.removeAttribute('src')}
+ row._token=t;const p=row._parts;const img=safeImage(t.imageUrl);if(row._image!==img){row._image=img;p.img.dataset.ready='false';if(img)p.img.src=img;else p.img.removeAttribute('src')}
  p.fallback.textContent=label(t).slice(0,2).toUpperCase();p.name.textContent=label(t);
  p.sub.textContent=(t.name&&t.name!==label(t)?t.name+' · ':'')+(t.quoteSymbol||t.protocolState||'Quote unknown');
  const vol=volume(t);p.vn.textContent=usd(vol.value);p.vs.textContent=vol.partial?'PARTIAL':vol.value===null?'UNKNOWN':'5m USD';
@@ -60,12 +60,13 @@ export function createEcosystem({read,select}){
  const liveRoot=$('ecosystem'),search=$('flowSearch'),sort=$('flowSort');
  function detail(){
   const t=current?.map.get(selected);const el=$('flowDetail');
+  if(liveRoot.classList.contains('flow-stale')){el.textContent='Last projection unavailable; current qualification evidence is unknown.';return}
   if(!t){el.textContent='Select a token to inspect its qualification evidence and relationship sensitivity.';return}
   const title=node('strong','',label(t)+' / '+(t.quoteSymbol||'—'));const state=node('div','',t.active?'QUALIFIED · research filter':(t.rejectionReasons??[]).join(' · ')||'Not qualified');
   const fdv=node('div','','FDV '+usd(t.fdvUsd)+' · Mark '+(t.priceStale?'STALE':finite(t.priceUsd)?'$'+t.priceUsd.toPrecision(5):'—'));const mint=node('div','',t.mint);
   el.replaceChildren(title,state,fdv,mint)
  }
- function choose(t){if(!t)return;selected=t.mint;for(const [k,r] of rows)r.setAttribute('aria-pressed',String(k===selected));detail();if(['SOL','USDC'].includes(t.quoteSymbol))select(t);else select(null)}
+ function choose(t){if(!t||liveRoot.classList.contains('flow-stale'))return;selected=t.mint;for(const [k,r] of rows)r.setAttribute('aria-pressed',String(k===selected));detail();if(['SOL','USDC'].includes(t.quoteSymbol))select(t);else select(null)}
  function render(events=[],animate=false){
   if(!current)return;
   const filter=search.value.trim().toLowerCase();const tokens=[...current.map.values()].filter(t=>!filter||[t.mint,t.name,t.symbol].some(x=>typeof x==='string'&&x.toLowerCase().includes(filter)));
@@ -89,13 +90,13 @@ export function createEcosystem({read,select}){
   }
   $('observedCount').textContent=fmt(obs.length);$('qualifiedCount').textContent=fmt(qual.length);
   for(const [id,list]of [['observedEmpty',obs],['qualifiedEmpty',qual]]){$(id).hidden=list.length>0;$(id).textContent=filter?'No matching tokens':'No tokens in this lane'}
-  if(!selected||!current.map.has(selected)){const next=qual[0]??obs.find(t=>['SOL','USDC'].includes(t.quoteSymbol));if(next)choose(next);else{selected=null;select(null)}}
+  if(!selected||!current.map.has(selected)){const next=qual[0]??obs.find(t=>['SOL','USDC'].includes(t.quoteSymbol));if(next)choose(next);else{selected=null;select(null)}}else{const t=current.map.get(selected);if(['SOL','USDC'].includes(t.quoteSymbol))select(t)}
   detail();if(registryPage)renderRegistry()
  }
  function update(result){
   const next=snapshot(result);
   if(!next||current&&(next.at<current.at||next.cursor<current.cursor)){
-   continuous=false;liveRoot.classList.add('flow-stale');$('flowStatus').textContent='STALE / unavailable — retaining last snapshot; no transitions inferred';return
+   continuous=false;liveRoot.classList.add('flow-stale');$('flowStatus').textContent='STALE / unavailable — retaining last snapshot; no transitions inferred';detail();if(registryPage)renderRegistry();select(null);return
   }
   const fresh=continuous&&current&&next.at>current.at&&next.at-current.at<=20000;
   const events=fresh?changes(current.map,next.map):[];
@@ -107,7 +108,7 @@ export function createEcosystem({read,select}){
  }
  search.addEventListener('input',()=>render());sort.addEventListener('change',()=>render());
  function renderRegistry(){
-  const f=document.createDocumentFragment();for(const entry of registryPage?.tokens??[]){const t=current?.map.get(entry.mint);const merged=t&&!liveRoot.classList.contains('flow-stale')?t:{...entry,active:null};const r=makeRow(merged,x=>{if(current?.map.has(x.mint))choose(current.map.get(x.mint));else $('flowDetail').textContent=label(x)+' · '+x.mint+' · Registry identity only; no current qualification or volume.'});patch(r,merged,selected);f.append(r)}$('registryRows').replaceChildren(f)
+  const f=document.createDocumentFragment();for(const entry of registryPage?.tokens??[]){const t=current?.map.get(entry.mint);const merged=t&&!liveRoot.classList.contains('flow-stale')?t:{...entry,active:null};const r=makeRow(merged,x=>{if(current?.map.has(x.mint)&&!liveRoot.classList.contains('flow-stale'))choose(current.map.get(x.mint));else $('flowDetail').textContent=label(x)+' · '+x.mint+' · Registry identity only; no current qualification or volume.'});patch(r,merged,selected);f.append(r)}$('registryRows').replaceChildren(f)
  }
  async function registryLoad(after=null,mint=null){
   if(registryBusy)return false;registryBusy=true;$('registryStatus').textContent='· loading';for(const id of ['registryPrev','registryNext','registryReload','registryFind'])$(id).disabled=true;

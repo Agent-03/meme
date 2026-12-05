@@ -139,7 +139,7 @@ impl Monitor{
     fn publish_writer(&self,w:&ProjectionWriter){self.1.lock().unwrap_or_else(|p|p.into_inner()).writer=w.clone();}
     pub fn tokens(&self)->Vec<Token>{self.0.lock().unwrap_or_else(|p|p.into_inner()).tokens.clone()}
     // One publication supplies both lists and their qualification counts.
-    pub fn token_snapshot(&self)->(Status,Vec<Token>){let s=self.0.lock().unwrap_or_else(|p|p.into_inner());(s.status.clone(),s.tokens.clone())}
+    pub fn token_snapshot(&self)->(Status,Vec<Token>){let(mut status,list)={let s=self.0.lock().unwrap_or_else(|p|p.into_inner());(s.status.clone(),s.tokens.clone())};status.projection_progress=self.1.lock().unwrap_or_else(|p|p.into_inner()).clone();(status,list)}
     pub fn jobs(&self)->Vec<Job>{let snapshot=self.0.lock().unwrap_or_else(|p|p.into_inner());if snapshot.status.healthy{snapshot.jobs.clone()}else{vec![]}}
     fn publish(&self,s:Snapshot){*self.0.lock().unwrap_or_else(|p|p.into_inner())=s;}
     pub fn failed(&self){let mut s=self.0.lock().unwrap_or_else(|p|p.into_inner());s.status.healthy=false;s.status.last_error=Some("TOKEN_INDEX_FAILED");}
